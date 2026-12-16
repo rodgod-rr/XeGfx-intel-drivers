@@ -589,6 +589,31 @@ static bool nvmtl_process_is_allowed(void)
     return ok;
 }
 
+// Full-screen video (QuickTime maximized): QuartzCore hands a covering YCbCr layer to SkyLight as a "detached" surface,
+// and SkyLight converts it with AppleGVACore. That library needs the accelerator's Intel VA driver bundle
+// (IODVDBundleName and a known IOVARendererID); this accelerator has none, and it aborts WindowServer: first on
+// CFRelease(NULL), and with the properties published, on its own "plugin == NULL" assertion. QuartzCore's own option
+// CA_DISABLE_DETACHED keeps the layer in the normal Metal pass, as for a video in a window. The option is found by
+// name, so a macOS that renumbers it is left alone.
+static void nvmtl_ws_keep_video_in_metal(void)
+{
+    const char *me = getprogname();
+    if (!me || strcmp(me, "WindowServer") || nvmtl_vk_vendor() != 0x8086) return;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const char *(*name)(unsigned) = (const char *(*)(unsigned))dlsym(RTLD_DEFAULT, "CAGetDebugOptionEnvVariableName");
+        void (*set)(unsigned, bool) = (void (*)(unsigned, bool))dlsym(RTLD_DEFAULT, "CASetDebugOption");
+        for (unsigned i = 0; name && set && i < 64; i++) {
+            const char *n = name(i);
+            if (!n || strcmp(n, "CA_DISABLE_DETACHED")) continue;
+            set(i, true);
+            nvlog("  WindowServer: detached video layers off (QuartzCore option %u)", i);
+            return;
+        }
+        nvlog("  WindowServer: QuartzCore has no CA_DISABLE_DETACHED; full-screen video may abort in AppleGVACore");
+    });
+}
+
 @implementation NVMTLDevice
 + (void)load {
     char me[1200], ts[40] = "?"; time_t now = time(NULL); struct tm tm;
@@ -637,6 +662,7 @@ static void nvmtl_install_hw_resource_pools(id dev)
     if (!nvmtl_process_is_allowed()) { nvlog("  not allow-listed: no device for %s", getprogname()); return nil; }
     nvlog("MTLIOAccelDevice's initWithAcceleratorPort: -> %p", (__bridge void *)self);
     gNVMTLMainDevice = self;
+    nvmtl_ws_keep_video_in_metal();
     nvmtl_install_hw_resource_pools(self);
     [self nvmtlProbeGPUPass];
     if (nvmtl_vk_init()) {
