@@ -1,0 +1,57 @@
+# Trying a release
+
+**Research code.** A panic or a black screen is possible. Keep a way back that does not depend on this driver: your normal OpenCore EFI on the disk, untouched, plus Recovery.
+
+The idea is to keep your daily drivers as they are. The kexts in the zip match only the fake device ID `ffff`, so on a normal boot none of them takes the GPU. A second EFI, on a USB stick, gives the iGPU that ID. No stick, no XeGfx.
+
+## What you need
+
+- macOS 26 (built and tested on 26.7.3, 25G342) and an Intel iGPU from Tiger Lake on. Only the Dell G15 5530 (`8086:a78b`) was tested with this build.
+- Firmware for your GPU. The zip has the Tiger Lake GuC, which Raptor Lake-S/HX and Alder Lake-S also use. Alder/Raptor Lake-P and Meteor/Arrow Lake need another file and a build from source ([CONTRIBUTING](https://github.com/rodgod-rr/XeGfx-intel-drivers/blob/main/CONTRIBUTING.md)).
+- A way for AMFI to accept the binaries. They are signed ad hoc, so with AMFI fully on the Metal plugin does not load and the screen may stay black. Loading third party kexts also has to be allowed in SIP. This guide does not change either for you.
+- At least one third party kext already in `/Library/Extensions`: the installer compares with the existing auxiliary kernel collection and stops if there is none.
+- For brightness: a `PNLF` device in ACPI (the usual `SSDT-PNLF`).
+
+## 1. Test EFI on a USB stick
+
+Copy your working EFI to a FAT32 stick, then change the copy only (except the last row):
+
+| Where | Change |
+|---|---|
+| `DeviceProperties` > `PciRoot(0x0)/Pci(0x2,0x0)` | only `device-id` = `FFFF0000` (data). Remove `AAPL,ig-platform-id` and the framebuffer properties |
+| `Kernel` > `Add` | disable WhateverGreen, WhateverXe, NootedBlue and XeGuC |
+| `Kernel` > `Block` | `com.apple.iokit.IONDRVSupport` must not be blocked |
+| `boot-args` | add `-xegfxteste xegfxboot=1`; remove the arguments of the kexts above. With an NVIDIA GPU on the NullMoth driver, add `-nvoff nvfb=0 nvaccel=0` |
+| `NVRAM` > `Delete` | list `boot-args` on **both** EFIs, or the normal boot inherits the stick's |
+
+## 2. Install, on the normal boot
+
+```sh
+shasum -a 256 -c XeGfx-<version>.zip.sha256
+unzip XeGfx-<version>.zip && cd XeGfx-<version>
+sudo bash instalar.sh ensaio             # builds the new collection in a temporary folder, installs nothing
+sudo ADHOC=1 bash instalar.sh instalar   # ADHOC=1: you know your AMFI setup accepts ad hoc signatures
+```
+
+It backs up the auxiliary kernel collection, copies four kexts and the Metal plugin, and checks that every kext you already had is still in the new collection. Two kexts of an older port, `NMXGPU` and `NMXAccel`, are moved aside if present. Messages are in Portuguese. It refuses to run on the test boot.
+
+## 3. Boot the stick
+
+The first minutes are slow while shaders are translated. If the screen stays black, hold the power button and start without the stick.
+
+## Going back
+
+`sudo bash instalar.sh voltar` takes everything out and rebuilds the collection. From Recovery: `bash "/Volumes/<data volume>/Library/XeGfx-G15/instalar.sh" voltar "/Volumes/<data volume>"`.
+
+## Tell us how it went
+
+`bash report.sh > report.txt` on the test boot, then open a [test report](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/new/choose). It leaves out serial numbers, UUIDs and user names; read it before you post it. A failure is as useful as a success.
+
+Do not run `spindump` or `stackshot` with the driver loaded: they panicked another G15.
+
+| Boot argument | Effect |
+|---|---|
+| `-xeintelfbnomodes` | only the firmware's resolution and refresh rate |
+| `-xeintelfbnobl` | no brightness control |
+| `xeintelfbblmin=<0-64>` | lowest brightness, in 1/255, instead of the firmware's value |
+| `-xeintelfboff` | the panel stays on Apple's basic framebuffer |

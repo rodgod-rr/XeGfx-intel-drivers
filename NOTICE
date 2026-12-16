@@ -59,3 +59,9 @@ A continuation of gupaixao/xegfx-g15-5530 (https://github.com/gupaixao/xegfx-g15
 itself based on watchthelight-labs/WTLIntelGfx commit 137618a. Changes keep the
 licence of the folder they touch. package/ is gupaixao's installer package, with
 its own copy of this notice and of the licences.
+
+Release zips also contain binaries built elsewhere, under their own licenses:
+  nvmtl-xe/libvulkan.dylib                      Khronos Vulkan loader, Apache-2.0
+  NVMTLDriverXe.bundle .../air-runtime/         LLVM (Apache-2.0 with LLVM exception), zstd (BSD); texts in the bundle's Resources
+  XeGfx.kext/Contents/Resources/*_guc_*, *_huc  Intel GuC/HuC firmware, LICENSE.i915 beside them
+The translator's source, as its LGPL-3.0 asks, is translator/ in this repository at the release's tag.

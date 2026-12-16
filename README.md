@@ -8,13 +8,18 @@ This repository continues [gupaixao/xegfx-g15-5530](https://github.com/gupaixao/
 
 > **Research code.** This driver can panic or leave a black screen. Do not install it on a macOS volume you depend on, and have a way back (a second boot entry, Recovery) before the first try.
 
+## Try it
+
+[Releases](https://github.com/rodgod-rr/XeGfx-intel-drivers/releases) have a zip with the kexts and the Metal plugin. It installs beside your daily drivers and runs only when you boot a separate test EFI from a USB stick: [docs/INSTALL.md](docs/INSTALL.md). To build it yourself, start at [g15/compilar](g15/compilar) and [CONTRIBUTING](CONTRIBUTING.md).
+
 ## Which GPUs
 
 | GPU | From this repository |
 |---|---|
 | Raptor Lake-HX `a78b` | **works on one machine**: desktop, Metal, 120 Hz panel (Dell G15 5530, macOS 26, since 16 Dec 2026) |
 | Meteor Lake, Arrow Lake | not tested here; [WTLIntelGfx reports](docs/README-WTLIntelGfx.md) working desktops with its own builds |
-| Tiger Lake, Alder Lake, other Raptor Lake | not tested here; needs testers |
+| Other Raptor Lake-S/HX, Alder Lake-S, Tiger Lake | not tested; same GuC firmware as the release zip, so the easiest ones to try |
+| Alder Lake-P, Raptor Lake-P | not tested; need another firmware file and a build from source |
 
 A GPU moves to "works" only after someone ran it and reported it. [Tell us about yours](CONTRIBUTING.md), also when it failed.
 
@@ -32,13 +37,16 @@ On the Dell G15 5530, built from this repository:
 | Minimize and restore animations | about 65 fps, on a calm desktop |
 | First minutes after a cold boot | slow: shaders are being translated |
 | Text recognition (Vision) on the GPU | sometimes wrong without an error, cause unknown |
+| Video playback | full screen QuickTime works, decoded by the CPU |
 | Hardware video decode and encode | none |
 | Sleep and wake | not tested |
 | NVIDIA GPU, HDMI | off during these tests |
 | GPU hang from [WhateverXe #239](https://github.com/b00t0x/WhateverXe/issues/239) | not seen in one 10 minute reproducer run |
 | `spindump` / `stackshot` | panicked gupaixao's machine twice, cause unknown |
 
-The display code takes its modes from the panel's own EDID and its limits from what the firmware left running, so it is not tied to this laptop. Brightness also needs a `PNLF` device in ACPI (the usual `SSDT-PNLF`). Results from other Intel machines are welcome, good or bad: run `bash tools/report.sh > report.txt` and open a test report.
+The display code takes its modes from the panel's EDID and its limits from what the firmware left running, not from a list of machines. Brightness also needs a `PNLF` device in ACPI (the usual `SSDT-PNLF`).
+
+Results from other Intel machines are welcome, good or bad: run `bash tools/report.sh > report.txt` and open a [test report](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/new/choose).
 
 What to test next, and in which order: [docs/ROTEIRO.md](docs/ROTEIRO.md) (Portuguese).
 
@@ -76,6 +84,7 @@ Fixes that are not specific to this laptop belong in WTLIntelGfx.
 - [Fromnowon](https://github.com/Fromnowon): the analysis of the window animations ([WTLIntelGfx #30](https://github.com/watchthelight-labs/WTLIntelGfx/issues/30)) behind the descriptor set cache and the queue priority.
 - [NullMoth Systems](https://github.com/nullmoth/nvidia-macos-driver): faster translation of the Core Animation shaders (`ce9fe2a`) and one surface mark per commit (`b7e8013`), ported here.
 - [GeekAudio](https://github.com/GeekAudio): the WindowServer queue priority ([NullMoth PR 739](https://github.com/nullmoth/nvidia-macos-driver/pull/739)).
+- [acidanthera](https://github.com/acidanthera/WhateverGreen): the backlight curve, from WhateverGreen.
 - [rodgod-rr](https://github.com/rodgod-rr): this repository.
 
 The upstream README credits [many more testers and related projects](docs/README-WTLIntelGfx.md).

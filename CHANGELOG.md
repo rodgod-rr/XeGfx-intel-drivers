@@ -2,6 +2,21 @@
 
 Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the test laptop (Legion 5 15IAX10, Arrow Lake iGPU `8086:7D67`); "built" means it compiled and has not been run. Prereleases with a binary: v0.0.27, v0.0.35, v0.0.36, v0.0.38, v0.0.45, v0.0.46 and v0.0.47.
 
+## rodgod-rr 0.1.0 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
+
+First release of this repository, on top of gupaixao's G15 port and WTLIntelGfx `137618a`. Below this section the
+history is WTLIntelGfx's. Kexts: XeGfx 0.0.48, XeGfxAccel 0.9, XeGfxAGDC 0.1.1, XeGfxIntelFB 0.15.
+
+- Runs beside the daily drivers: the kexts match only the fake device ID of a separate test EFI.
+- Brightness on any panel: AppleBacklight gives up on panels outside Apple's table, so the kext adds a curve itself. The
+  lowest step is the minimum in the machine's own VBT, as in i915, instead of the value that switches the screen off.
+- Refresh rates within the EDID's range (120, 90, 60 and 48 Hz here) and smaller resolutions through the pipe scaler.
+- Full screen video no longer takes WindowServer down: the layer stays on the Metal path.
+- Faster start: shader translation folds the QuartzCore constants (NullMoth `ce9fe2a`), one surface mark per commit
+  (NullMoth `b7e8013`), higher WindowServer queue priority (GeekAudio).
+- `tools/report.sh` and issue forms for reports from other machines.
+- Known: Vision text recognition is sometimes wrong; no hardware video; sleep is not tested.
+
 ## Unreleased (plugin, booted: N-384, 2026-11-26)
 
 - Metal plugin: a texture barrier now refreshes the self-read snapshot. The finding is jxy333967's

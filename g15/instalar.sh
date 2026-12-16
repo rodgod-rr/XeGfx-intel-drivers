@@ -11,6 +11,7 @@
 # Nada e apagado: o que sai vai para /Library/XeGfx-G15/retirados.
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 A=$(cd "$(dirname "$0")" && pwd); ACAO=${1:-}; RAIZ=${2:-}; RAIZ=${RAIZ%/}
+[ -f "$A/SHA256SUMS" ] && PACOTE=${PACOTE:-$A}   # rodando de dentro do zip de lancamento
 PACOTE=${PACOTE:-$(cd "$A/../../xegfx-build/pacote" 2>/dev/null && pwd -P)}
 ASSINA=${ASSINA:-$(cd "$A/../../../tools" 2>/dev/null && pwd)/macos-amfi-assina.sh}
 EXT=$RAIZ/Library/Extensions; GB=$RAIZ/Library/GPUBundles; BASE=$RAIZ/Library/XeGfx-G15; BK=$BASE/backup
