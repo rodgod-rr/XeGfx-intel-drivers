@@ -180,11 +180,32 @@ Feito em 16/12:
 
 Regra: só listar como compatível a GPU que alguém testou e relatou. Hoje, deste repositório, só `8086:a78b`.
 
-### Melhorias aplicadas em 16/12 (pacote 20261216-171130, ainda não testado na GPU)
+### Melhorias aplicadas em 16/12 (pacote 20261216-171130)
 
 - **Tradutor** (NullMoth `ce9fe2a`): nos 3 `fixed_frag` deste macOS com 6 conjuntos de constantes cada, 97,4 s -> 38,5 s de CPU. Variantes específicas cerca de 3,7x mais rápidas e ~700 KB -> 20-28 KB; a genérica sai idêntica. `g15/medir/traduz_constantes.py`. Sem `spirv-val` aqui: a validade dos shaders novos se apoia na verificação do NullMoth.
-- **Descritores:** o código já copiava só o que faltava, mas criava um conjunto novo a cada mudança. Agora até 8 recentes são reusados quando o conteúdo confere. Na simulação aleatória, 30% menos conjuntos novos e 27% menos escritas; o ganho em quadros só o teste na máquina diz. `NVMTL_DESC_CACHE=0` desliga.
+- **Descritores:** o código já copiava só o que faltava, mas criava um conjunto novo a cada mudança. Agora até 8 recentes são reusados quando o conteúdo confere. Na simulação aleatória, 30% menos conjuntos novos e 27% menos escritas; o ganho em quadros só o teste na máquina diz. `NVMTL_DESC_CACHE=0` só desliga num plugin compilado sem `RELEASE=1`: a versão instalada apaga as variáveis `NVMTL_*` ao abrir.
 - **Defeito antigo corrigido:** o atalho que troca só a tabela de endereços dava como atuais buffers que tinham mudado. `g15/medir/teste_descritores.py` mostra 564 ligações erradas em 360 mil desenhos no código antigo e 0 no novo. Se isso acontecia na prática, e se tem relação com o OCR errado, não se sabe: refazer o teste de OCR.
 - **Fila `nvmtl.execution`** interativa só no WindowServer; uma marca por superfície por commit (NullMoth `b7e8013`).
 
-Próximo boot pelo pendrive: o primeiro traduz tudo de novo (o tradutor mudou), o segundo prova o cache. Medir `janelas`, `compor` com e sem `NVMTL_DESC_CACHE=0`, estouros de 100 ms e o OCR.
+### Resultado do 1º boot (16/12, 17:13, cache frio)
+
+- Estágio 7, sem falha, hang, reset, quadro preso ou perdido. WindowServer calmo aos ~5 min 25 s (antes 7 min 23 s).
+- `compor 8`: 46 -> 55,6 quadros/s; CPU por quadro 8,1 -> 6,9 ms; aquecimento 26,5 -> 11,7 s. Dentro da GPU continuam ~10 ms por quadro: é o limite agora.
+- `janelas 6`, duas rodadas (ms por quadro): minimizar 15,8 / 16,5 (antes 15,2); restaurar 16,0 / 16,3 (14,9); maximizar 20,7 / 23,4 (24,2); reduzir 20,3 / 20,1 (22,1). Nas animações reais, praticamente igual.
+
+### QuickTime maximizado derrubava o WindowServer
+
+- 17:27:33, SIGILL em `CFRelease(NULL)`, dentro de `AVFPixelProcessCore_PrepareToTransferImages` (AppleGVACore). Mesma pilha da WTL #19, que segue sem causa lá.
+- Causa: o QuartzCore entrega a camada de vídeo que cobre a tela ao SkyLight ("detached"), e este converte YCbCr pelo AppleGVACore. A biblioteca procura no acelerador `IODVDBundleName` (nome do driver VA da Intel) e `IOVARendererID`; o nosso não tem nenhum dos dois.
+- Publicar as propriedades não resolve: sem um driver VA carregável, ou com id desconhecido, a própria biblioteca aborta (`createGPUAccelerator, plugin == NULL`). Lido na desmontagem, não executado.
+- Correção: no WindowServer com GPU Intel, o plugin liga a opção `CA_DISABLE_DETACHED` do QuartzCore, achada pelo nome. A camada fica no desenho Metal normal, como em janela.
+- Testado em processo próprio: liga quando o processo se chama WindowServer, não liga em outro. **Falta o teste real**: QuickTime maximizado e em tela cheia, depois de instalar o pacote 20261216-173409 (só o plugin mudou; o tradutor é o mesmo, então esse boot também prova o cache).
+
+### OCR (Vision) errado na UHD: o que já se sabe (16/12)
+
+- O defeito é do caminho pela GPU. Com a GPU negada só ao processo (`sandbox-exec`, liberando apenas o `IOSurfaceRootUserClient`): 36 de 36 páginas certas, iguais entre si, ~3,4 s cada. Com a GPU: 14 de 72 ruins (menos de 90% das palavras), ~9 s cada.
+- O modo "cpu" do `confere` **não** tira a GPU: os modelos rodam nela do mesmo jeito (Espresso/MPS, chamados pelo TextRecognition). Conclusões antigas baseadas nesse modo não valem.
+- A redução da página (VideoToolbox e CoreImage) sai certa: 0 diferenças em 300 repetições em sequência e em 960 com seis ao mesmo tempo. Mas pelo VideoToolbox custa 538 ms com a GPU e 28 ms sem ela; causa desconhecida.
+- Teste curto (8 linhas por página, 48 leituras por configuração, plugin sem `RELEASE` carregado só no processo). Ruins: normal 5, 9 e 7; `DEBUG_WAIT_EACH=1` 8; `NO_HEAP_ALIAS` 7; `COMMIT_AHEAD=0` 9; `NO_POOL_REUSE`+`NO_BUFREUSE` 10; `NO_RES2` 4; `DESC_CACHE=0` 8. Nenhuma elimina o erro; o 4 está dentro da variação.
+- Ressalva: o plugin instalado também é carregado no processo. O de depuração recebe commits (151 em 4 páginas); os do instalado não foram medidos.
+- Próximo passo: comparar a saída de cada etapa dos modelos com uma referência, para achar a primeira que muda entre repetições.
