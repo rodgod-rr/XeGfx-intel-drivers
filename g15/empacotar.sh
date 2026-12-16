@@ -49,7 +49,7 @@ printf '{\n  "file_format_version": "1.0.1",\n  "ICD": { "library_path": "%s", "
 # prova antes de instalar: o plugin tem de ler a biblioteca do QuartzCore, a primeira que o WindowServer pede
 xcrun clang -arch x86_64 -fobjc-arc -framework Foundation "$R/g15/leitor-teste.m" -o "$XB/leitor-teste"
 # pasta de usuario vazia a cada prova: o plugin guarda o que leu em Library/Caches/nvmtl-xe, e com esse cache um plugin
-# sem leitor tambem passaria (NVMTL_AIRCACHE nao isolou: conferido em 16/12)
+# sem leitor tambem passaria (NVMTL_AIRCACHE nao serve: o build RELEASE apaga NVMTL_* ao abrir)
 CFFIXED_USER_HOME=$(mktemp -d "${TMPDIR:-/tmp}/leitor.XXXXXX") \
 "$XB/leitor-teste" "$P/NVMTLDriverXe.bundle/Contents/MacOS/NVMTLDriverXe" "$P/nvmtl-xe/libnvmtl_translate.dylib" \
   /System/Library/Frameworks/QuartzCore.framework/Resources/default.metallib || { echo "PACOTE RUIM: nao instale"; exit 1; }

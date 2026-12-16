@@ -79,4 +79,13 @@ A base é a ponta do `main` deles em 30/11 (`137618a`). Fora dela há três ramo
   - Causa: o pacote não levava `air-runtime/libLLVM.dylib`, que o plugin usa para ler os shaders. Reproduzido sem GPU: sem ele, 0 funções lidas; com ele, 180 lidas e 179 traduzidas.
   - A recusada é `variable_blur_copy_base_mip_compute` (imageblock). Efeito na tela ainda não conhecido.
 - **2º boot nativo:** recusado pelas guardas da NVRAM, como previsto; por isso subiu sem Metal.
-- **Correção:** `empacotar.sh` copia o `air-runtime` do driver NVIDIA instalado e reprova o pacote se o plugin não ler a biblioteca do QuartzCore (`leitor-teste.m`, com cache vazio). `instalar.sh plugin` troca só o plugin; `estagios.sh metal` testa Metal sem entregar a tela. Ainda não testado na GPU.
+- **Correção:** `empacotar.sh` copia o `air-runtime` do driver NVIDIA instalado e reprova o pacote se o plugin não ler a biblioteca do QuartzCore (`leitor-teste.m`, com cache vazio). `instalar.sh plugin` troca só o plugin; `estagios.sh metal` testa Metal sem entregar a tela.
+- **Metal na UHD, modo manual, plugin corrigido:** `mtlprobe` ok (cálculo 0 de 1024 errados, desenho ok). `mtlbench` ok a 2560×1600, 30 repetições, sem hang nem reset no log:
+
+| Teste | mínimo | médio | máximo |
+|---|---|---|---|
+| limpar | 3,31 ms | 6,59 ms | 83 ms |
+| copiar | 1,81 ms | 2,00 ms | 4,25 ms |
+| desenhar | 3,70 ms | 9,03 ms | 155 ms |
+
+- Falta repetir o boot nativo com o plugin corrigido.

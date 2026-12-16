@@ -20,8 +20,11 @@ case "${1:-}" in
     sync; sysctl debug.xegfx_wdog=60 >/dev/null; [ "$at" -ge 7 ] || sysctl debug.xegfx_stage=7 >/dev/null
     for i in $(seq 1 30); do ioreg -r -c NMXAccel -d1 | grep -q NMXAccel && break; sleep 1; done
     ioreg -r -c NMXAccel -d1 | grep -q NMXAccel || { echo "o acelerador nao apareceu"; exit 1; }
-    for t in mtlprobe mtlbench; do echo "== $t"; NVMTL_ENABLE=1 /Library/XeGfx-G15/$t & p=$!; ( sleep 60; kill -9 $p 2>/dev/null ) & v=$!
-      wait $p; r=$?; kill $v 2>/dev/null; echo "== $t codigo $r"; done 2>&1 | tee "$D/$(date +%Y%m%d-%H%M%S)-metal.txt";;
+    # sem a tela armada o plugin so aceita o nome mtlprobe (o build RELEASE apaga NVMTL_*): o mtlbench roda com esse nome
+    B=$(mktemp -d /private/tmp/xegfx-bench.XXXXXX) && cp /Library/XeGfx-G15/mtlbench "$B/mtlprobe" || exit 1
+    for t in /Library/XeGfx-G15/mtlprobe "$B/mtlprobe"; do n2=mtlprobe; [ "$t" = "$B/mtlprobe" ] && n2=mtlbench; echo "== $n2"
+      "$t" & p=$!; ( sleep 60; kill -9 $p ) >/dev/null 2>&1 & v=$!; disown $v
+      wait $p; r=$?; kill $v 2>/dev/null; echo "== $n2 codigo $r"; done 2>&1 | tee "$D/$(date +%Y%m%d-%H%M%S)-metal.txt";;
   *) sed -n 2,6p "$0"; exit 1;;
 esac
 L="$D/$(date +%Y%m%d-%H%M%S)-$n.log"; sysctl -b debug.xegfx_log > "$L"; chmod -R a+rX /Library/XeGfx-G15/logs; sync
