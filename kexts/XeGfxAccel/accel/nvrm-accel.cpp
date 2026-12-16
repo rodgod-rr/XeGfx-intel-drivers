@@ -1645,7 +1645,9 @@ static bool nvXeWaitVblank(IOPCIDevice *pci, unsigned h)
         if (us > 25000) { gIopVblWaitUs = (int)us; return false; }
         const uint64_t left = (linePipe == p) ? (uint64_t)(h - line) * lineNs / 1000 : 0;
         if (lock && left > 250) {
-            uint64_t dl; clock_interval_to_deadline((uint32_t)(left - 120), kMicrosecondScale, &dl);
+            // timer coalescing may fire up to 1/8 of the interval late (kern.timer_coalesce_*_scale 3), which ran past the
+            // vblank on 7 % of frames: leave that much, and the next pass sleeps the short remainder
+            uint64_t dl; clock_interval_to_deadline((uint32_t)((left - 120) * 7 / 8), kMicrosecondScale, &dl);
             IOLockLock(lock); IOLockSleepDeadline(lock, (void *)&spun, dl, THREAD_UNINT); IOLockUnlock(lock);
         } else if (!left && h - line > h / 3) IOSleep(1);
         else { IODelay(5); spun += 5; }

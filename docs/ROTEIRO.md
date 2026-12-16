@@ -70,7 +70,10 @@ Medido em 16/12 no boot nativo:
 - **A cópia do quadro não é o limite:** cerca de 1 ms, com o vblank acertado em 24642 de 24643 quadros.
 - **O calor vem da CPU.** Parte é o `nvXeWaitVblank`, que girava um núcleo no último terço de cada quadro (até 2,7 ms). Trocado por sono com prazo (`IOLockSleepDeadline`), girando só os 0,25 ms finais. Compilado, ainda não testado; contadores `debug.nvaccel_iop_vbl_spin_us` e `vbl_late`.
 - **Sistema diário** (16/12 13:04 e 13:06, abas do Safari ativas, `g15/medir/consumo.sh`): uso leve 26 a 37 W; animação a 120 Hz em tela cheia 19 e 23 W, WindowServer 35%. No uso leve a diferença para o XeGfx some no ruído das abas; a 120 Hz o XeGfx gastou cerca de 20 W a mais (42 W, WindowServer 65%), ainda com a espera antiga.
-- Falta repetir no XeGfx com a espera nova, e medir a RTX ligada sem driver (o pacote acima não a inclui).
+- **XeGfx com a espera nova** (13:17, uma medida): a 120 Hz em tela cheia 30,2 W e núcleos 19,1 W (antes 42,4 e 31,0), 118,5 quadros/s; em janela 31,4 W e 85 quadros/s; uso leve 23 a 25 W. O giro por quadro caiu para dezenas de µs. As abas do Safari não eram idênticas entre as medidas.
+  - Efeito colateral: 904 de 13.699 quadros (6,6%) acordaram depois do vblank, pela folga de 1/8 dos temporizadores do macOS. Corrigido dormindo em duas etapas; compilado, não instalado.
+  - Ainda cerca de 7 a 11 W acima do sistema diário a 120 Hz, com WindowServer em 68 a 80% contra 35%.
+- Falta medir a RTX ligada sem driver (o pacote acima não a inclui).
 - Depois disso: flip sem cópia (`xe-zerocopy-flip`).
 
 ## 6. Depois
@@ -106,4 +109,4 @@ A base é a ponta do `main` deles em 30/11 (`137618a`). Fora dela há três ramo
 - **4º boot nativo: `CONFIRMADO` às 12:37:31**, sem hang. Fase pesada do WindowServer até 2 min 40 s de vida (cerca de 175 s de CPU, contra 410 s no anterior); depois, 3% a 7%. O cache ajuda, mas não cobre tudo; o que sobra ainda não foi medido (suspeita: compilação dos pipelines na ANV, que o plugin não guarda).
 - **#239, `xe-visiondoc 8 10 intel`:** 615 s, 165 pedidos, 0 erros, nenhum hang ou reset no log do i915, GPU a 1450 MHz. Uma rodada só; falta a versão com duas cópias.
 - **Resultado errado sem aviso (aberto):** lendo as mesmas 4 imagens, a CPU acertou 12 de 12 leituras. A UHD teve 2 leituras vazias e 2 bem piores em 14. O `xe-visiondoc` não percebe isso, porque só conta pedidos sem erro. Prova: `confere.swift` em `xegfx-build/testes/`.
-- Falta mais um boot `CONFIRMADO`. Os relatórios `shutdown_stall` já existiam em 15/12, antes da instalação.
+- **5º boot nativo: `CONFIRMADO` às 13:14:37.** Três confirmados, sem hang; a meta da etapa 2 está cumprida. A fase pesada do WindowServer voltou a durar cerca de 6 min (com o Safari abrindo junto): o cache não está resolvendo. Os relatórios `shutdown_stall` já existiam em 15/12, antes da instalação.
