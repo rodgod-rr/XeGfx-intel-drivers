@@ -165,3 +165,17 @@ Lidos: as 25 issues e os 2 PRs abertos do `watchthelight-labs/WTLIntelGfx`, e o 
 - PR 28 (futex abaixo do macOS 14.4): não serve ao Tahoe. PR 25 (cursor por hardware): só interessa se o nosso cursor estiver por software; conferir.
 - Os patches do `Fromnowon/ThinkBook-14-G7-IAH-Hackintosh` (37, vários de animação) não têm licença declarada pela API do GitHub: usar a ideia e reescrever, com crédito, ou pedir permissão.
 - Aviso da WTL #31: aumentar a espera de 100 para 250 ms piorou (fantasmas). Não fazer.
+
+## Decisão de 16/12: driver para outras máquinas Intel, não só o G15
+
+Mais gente testando dá mais dados, mais depuração e mais sugestões. O código comum não leva nada fixo do G15; o que for da máquina vai para um perfil.
+
+O que ainda prende ao G15:
+
+1. Os quatro kexts casam só com `0xffff8086` (o id falso da EFI do pendrive). Outra máquina precisa do mesmo truque ou de um pacote com os ids reais.
+2. Boot-arg `-g15xegfx` e textos `g15:` no código comum: trocar por nome neutro, aceitando o antigo.
+3. `g15/instalar.sh` depende de um assinador que está fora do repositório e trata kexts que só existem aqui (`NMXGPU`, `NMXAccel`).
+4. README fala de uma máquina só e ainda diz que nada foi compilado nem testado deste repositório (falso desde 16/12).
+5. O modelo de issue precisa pedir id da GPU, geração, painel, macOS e os contadores `debug.xegfx_*`/`debug.nvaccel_*`.
+
+Regra: só listar como compatível a GPU que alguém testou e relatou. Hoje, deste repositório, só `8086:a78b`.
