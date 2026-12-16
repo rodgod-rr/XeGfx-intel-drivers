@@ -2295,7 +2295,24 @@ typedef struct { nvmtl_slot s[2][NVMTL_NBIND];
                  uint64_t lasttb[2][4];   /* the texel-buffer mask the last set was written with */
                  /* samplers a shader brought itself, parked in sampler slots it leaves free, and what each displaced */
                  uint32_t park_mask[2]; uint8_t park_kind[2][NVMTL_NSAMP], park_saved_kind[2][NVMTL_NSAMP];
-                 void *park_h[2][NVMTL_NSAMP], *park_saved[2][NVMTL_NSAMP]; } nvmtl_bindtable;
+                 void *park_h[2][NVMTL_NSAMP], *park_saved[2][NVMTL_NSAMP];
+                 struct nvmtl_desc_cache *dc;   /* <wtl> recent sets of this command buffer; freed with the table */ } nvmtl_bindtable;
+// <wtl> Core Animation alternates a few bindings (A, B, A, B) and every change built a whole new descriptor set. The last
+// sets of the command buffer are kept with what each one was written with; a draw whose bindings match one binds it again.
+// Idea from Fromnowon's report (WTLIntelGfx #30); this implementation is our own. NVMTL_DESC_CACHE=0 turns it off.
+#define NVMTL_DC_WAYS 8
+#define NVMTL_DC_SLOTS 48
+typedef struct { uint16_t i; uint8_t kind; void *h; size_t off; } nvmtl_dc_slot;
+typedef struct { VkDescriptorSet set; unsigned idx; uint32_t hi, n; uint64_t w[4], tb[4]; void *tab; nvmtl_dc_slot s[NVMTL_DC_SLOTS]; } nvmtl_dc_entry;
+typedef struct nvmtl_desc_cache { nvmtl_dc_entry e[2][NVMTL_DC_WAYS]; unsigned next[2]; } nvmtl_desc_cache;
+static int nvmtl_desc_cache_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("NVMTL_DESC_CACHE"); on = !(e && *e == '0');
+        nvlog("vk: recent descriptor sets are %s (NVMTL_DESC_CACHE=%s)", on ? "bound again when their bindings match" : "not kept", e ? e : "unset"); }
+    return on;
+}
+// </wtl>
 
 static VkDescriptorSetLayout g_setLayout;
 #define NVMTL_MAX_POOLS 64
@@ -3171,6 +3188,55 @@ static VkDescriptorSet nvmtl_snapshot_set_md(nvk_cmdbuf *c, uint32_t which, uint
     pvkUpdateDescriptorSets(g_dev, nw, w, ncp, cp);
     return set;
 }
+// <wtl> recent descriptor sets (see nvmtl_desc_cache)
+static void nvmtl_dc_store(nvk_cmdbuf *c, nvmtl_bindtable *t, uint32_t which, VkDescriptorSet set, uint32_t hi, const uint64_t *m, const uint64_t *tb)
+{
+    if (!nvmtl_desc_cache_on() || (NVMTL_E78_HAS(m, NVMTL_ADDRESS_BINDING) && !nvmtl_table_ubo()) || hi > 256 - NVMTL_STEX_BASE) return;
+    nvmtl_dc_slot sl[NVMTL_DC_SLOTS]; uint32_t n = 0;
+    for (uint32_t i = 0; i < NVMTL_STEX_BASE + hi; i++) {
+        if (i == NVMTL_ADDRESS_BINDING || (i < NVMTL_STEX_BASE && !NVMTL_E78_HAS(m, i))) continue;
+        if (n == NVMTL_DC_SLOTS) return;
+        const nvmtl_slot *b = &t->s[which][i];
+        sl[n++] = (nvmtl_dc_slot){ (uint16_t)i, b->kind, b->h, b->off };
+    }
+    if (!t->dc && !(t->dc = calloc(1, sizeof *t->dc))) return;
+    nvmtl_dc_entry *e = &t->dc->e[which][t->dc->next[which]++ % NVMTL_DC_WAYS];
+    e->set = set; e->idx = c->nsets - 1; e->hi = hi; e->n = n; e->tab = c->tab_out[which];
+    memcpy(e->w, m, sizeof e->w); memcpy(e->tb, tb, sizeof e->tb); memcpy(e->s, sl, n * sizeof *sl);
+}
+static VkDescriptorSet nvmtl_dc_find(nvk_cmdbuf *c, nvmtl_bindtable *t, uint32_t which, uint32_t hi, const uint64_t *pm, const uint64_t *tb)
+{
+    if (!t->dc || !nvmtl_desc_cache_on()) return VK_NULL_HANDLE;
+    const int table = !!NVMTL_E78_HAS(pm, NVMTL_ADDRESS_BINDING);
+    const nvmtl_address_page *page = (const nvmtl_address_page *)c->address_pages;
+    // the set describes one table page; only a table on that page can be reached with a new dynamic offset
+    if (table && (!page || c->address_count % NVMTL_TABLES_PER_PAGE == 0)) return VK_NULL_HANDLE;
+    for (unsigned k = 0; k < NVMTL_DC_WAYS; k++) {
+        const nvmtl_dc_entry *e = &t->dc->e[which][k];
+        if (!e->set || hi > e->hi || e->idx >= c->nsets || (VkDescriptorSet)c->sets[e->idx].set != e->set) continue;
+        if (table && e->tab != (void *)page->buffer.buf) continue;
+        if (memcmp(e->tb, tb, sizeof e->tb)) continue;
+        if ((pm[0] & ~e->w[0]) | (pm[1] & ~e->w[1]) | (pm[2] & ~e->w[2]) | (pm[3] & ~e->w[3])) continue;
+        uint32_t n = 0;
+        for (; n < e->n; n++) {
+            const nvmtl_dc_slot *a = &e->s[n]; const uint32_t i = a->i;
+            if (i >= NVMTL_STEX_BASE ? i - NVMTL_STEX_BASE >= hi : !NVMTL_E78_HAS(pm, i)) continue;
+            const nvmtl_slot *b = &t->s[which][i];
+            if (a->kind != b->kind || a->h != b->h || a->off != b->off) break;
+        }
+        if (n < e->n) continue;
+        uint32_t dyn = 0;
+        if (table) { VkDescriptorBufferInfo ai; if (nvmtl_address_snapshot(c, which, &ai)) return VK_NULL_HANDLE; dyn = (uint32_t)ai.offset; }
+        // only what this pipeline reads was compared, so only that counts as current in the set
+        t->last[which] = e->set; t->last_idx[which] = e->idx; t->last_hi[which] = hi; t->dirty[which] = 0;
+        memcpy(t->lastw[which], pm, sizeof t->lastw[which]); memcpy(t->lasttb[which], tb, sizeof t->lasttb[which]);
+        memset(t->chg[which], 0, sizeof t->chg[which]);
+        t->lastdyn[which] = c->dyn_out[which] = dyn; t->lasttab[which] = c->tab_out[which] = table ? e->tab : NULL;
+        return e->set;
+    }
+    return VK_NULL_HANDLE;
+}
+// </wtl>
 static VkDescriptorSet nvmtl_snapshot_set_c(nvk_cmdbuf *c, uint32_t which, const nvk_pipeline *p)
 {
     nvmtl_bindtable *t = (nvmtl_bindtable *)c->table;
@@ -3211,12 +3277,19 @@ static VkDescriptorSet nvmtl_snapshot_set_c(nvk_cmdbuf *c, uint32_t which, const
         VkDescriptorBufferInfo ai;
         if (covered && samePage && (!table || !nvmtl_address_snapshot(c, which, &ai))) {
             if (table) t->lastdyn[which] = (uint32_t)ai.offset;
+            // <wtl> the buffers that changed are not in this set, and without a table neither is the new table: a later
+            // pipeline that reads them must not take the set as current.
+            t->lastw[which][0] &= ~(t->chg[which][0] & 0xffffffffull);
+            if (!table) t->lastw[which][NVMTL_ADDRESS_BINDING >> 6] &= ~(1ull << (NVMTL_ADDRESS_BINDING & 63));
+            // </wtl>
             t->dirty[which] = 0; memset(t->chg[which], 0, sizeof t->chg[which]);
             c->dyn_out[which] = t->lastdyn[which]; c->tab_out[which] = t->lasttab[which];
             nvmtl_enc78_count(E78C_SETREUSE, 1);
             return t->last[which];
         }
     }
+    { VkDescriptorSet again = nvmtl_dc_find(c, t, which, hi, pm, tb);   // <wtl>
+      if (again) { nvmtl_enc78_count(E78C_SETCACHE, 1); return again; } }
     uint64_t m[4];
     for (int k = 0; k < 4; k++) m[k] = pm[k] | (live ? t->lastw[which][k] : 0);
     if (live && t->last_hi[which] > hi) hi = t->last_hi[which];
@@ -3237,6 +3310,7 @@ static VkDescriptorSet nvmtl_snapshot_set_c(nvk_cmdbuf *c, uint32_t which, const
     t->lastdyn[which] = c->dyn_out[which]; t->lasttab[which] = c->tab_out[which];
     memset(t->chg[which], 0, sizeof t->chg[which]);
     memcpy(t->lastw[which], m, sizeof m);
+    nvmtl_dc_store(c, t, which, s, hi, m, tb);   // <wtl>
     nvmtl_enc78_count(E78C_SETNEW, 1);
     return s;
 }
@@ -5907,6 +5981,7 @@ static void nvmtl_cmd_retire(nvk_cmdbuf *c)
     }
     free(c->sets); c->sets = NULL; c->nsets = c->capsets = 0; c->nobind = 0; c->skipped = 0;
     c->fetch_last_set = NULL;   // <wtl> freed with the sets above
+    if (c->table) free(((nvmtl_bindtable *)c->table)->dc);   // <wtl>
     free(c->table); c->table = NULL;
     nvmtl_address_page *page = c->address_pages;
     const int keep = nvmtl_keep_verdict(c->wseq);
