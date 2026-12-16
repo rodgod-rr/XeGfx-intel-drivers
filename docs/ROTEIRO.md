@@ -103,6 +103,14 @@ Medido em 16/12 no boot nativo:
     perder o firmware no Deep Idle), o provável é acordar com a tela preta. Ordem: suspender/retomar o i915 sem dormir; salvar e
     repor a tela; só então tirar a marca, com boot-arg e desligada por padrão.
   - Registros: `xegfx-build/testes/repouso-20261216/`.
+  - **Como o NullMoth 3.4.1 faz (lido em 16/12):** os kexts de tela dele herdam de `IOFramebuffer`, registram 2 estados de
+    energia próprios (`registerPowerDriver`), sem a marca que proíbe o repouso, e respondem na hora (`kIOPMAckImplied`). O NVRM
+    suspende e retoma a placa pelo gerenciador da NVIDIA, com um portão que segura os apps no meio. Na volta, a tela refaz o
+    aviso `DidWake` do IOGraphics, senão o WindowServer espera para sempre (`docs/SLEEP-WAKE.md` de lá).
+  - **Painel Intel:** `kexts/NVRM/accel/nm_hybrid_resume.h` + `NMIntelFB` guardam e refazem o painel eDP na ordem do i915
+    (display 12 a 14, opção `nmhybridresume=1`). Serve de base para nós, com crédito, mas eles dizem que nunca rodou em hardware.
+  - A espera de 30 s do WindowServer também acontece com o NullMoth neste G15 (`SONO-MACOS.md`): não é só nossa.
+  - O nosso `XeGfx` já traz compiladas as funções do i915 (`i915_drm_suspend`, `i915_drm_resume`, `intel_uc_resume`); ninguém as chama.
 - **Vídeo por hardware:** não existe em nenhuma camada; a Mesa é compilada sem codecs. É o item mais caro e o que mais pesa no uso diário.
 - **Panic do `spindump`:** uma CPU não responde ao NMI. O WTLIntelGfx tem um panic parecido em aberto (CPU com interrupções desligadas).
 
@@ -187,7 +195,7 @@ reconhecida (EDID completo, 120 Hz); faltava o kext oferecer o resto.
 
 ## O que aproveitar de fora (levantamento de 16/12)
 
-Lidos: as 25 issues e os 2 PRs abertos do `watchthelight-labs/WTLIntelGfx`, e o `nullmoth/nvidia-macos-driver` 3.4.1. Nosso plugin e o tradutor vêm dele, da época da 2.3.x. Nosso ramo já contém todo o `main` da base. Os itens 1, 2, 3 e 7 foram aplicados em 16/12 (seção seguinte); os outros, não.
+Lidos: as 25 issues e os 2 PRs abertos do `watchthelight-labs/WTLIntelGfx`, e o `nullmoth/nvidia-macos-driver` 3.4.1. Nosso plugin e o tradutor vêm dele, da 2.6.2 (NOTICE; 96% e 99% das linhas em comum, medido em 16/12). Nosso ramo já contém todo o `main` da base. Os itens 1, 2, 3 e 7 foram aplicados em 16/12 (seção seguinte); os outros, não.
 
 | # | O quê | Origem | Estado no nosso código |
 |---|---|---|---|
