@@ -17,8 +17,9 @@ if [ -n "${XEGFX_IDS:-}" ]; then
     casa="$casa${casa:+ }0x$(echo "$i" | tr A-F a-f)8086"; done
   n=0; for k in "$P"/kexts/*.kext; do f=$k/Contents/Info.plist; plutil -convert xml1 "$f"
     for c in $(/usr/libexec/PlistBuddy -c 'Print :IOKitPersonalities' "$f" | sed -n 's/^    \([A-Za-z0-9]*\) = Dict {$/\1/p'); do
-      [ "$(/usr/libexec/PlistBuddy -c "Print :IOKitPersonalities:$c:IOPCIPrimaryMatch" "$f" 2>/dev/null)" = 0xffff8086 ] || continue
-      /usr/libexec/PlistBuddy -c "Set :IOKitPersonalities:$c:IOPCIPrimaryMatch $casa" "$f"; n=$((n+1)); done; done
+      for campo in IOPCIPrimaryMatch IOPCIMatch; do   # a tela usa IOPCIMatch
+        [ "$(/usr/libexec/PlistBuddy -c "Print :IOKitPersonalities:$c:$campo" "$f" 2>/dev/null)" = 0xffff8086 ] || continue
+        /usr/libexec/PlistBuddy -c "Set :IOKitPersonalities:$c:$campo $casa" "$f"; n=$((n+1)); done; done; done
   [ "$n" = 4 ] || { echo "esperava 4 kexts com o id ffff, achei $n"; exit 1; }
   echo "ids: $casa (o acelerador casa em todo boot; a tela e o nucleo so com xegfxboot=1)"
 fi
