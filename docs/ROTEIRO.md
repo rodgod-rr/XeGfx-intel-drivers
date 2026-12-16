@@ -199,7 +199,9 @@ Regra: só listar como compatível a GPU que alguém testou e relatou. Hoje, des
 - Causa: o QuartzCore entrega a camada de vídeo que cobre a tela ao SkyLight ("detached"), e este converte YCbCr pelo AppleGVACore. A biblioteca procura no acelerador `IODVDBundleName` (nome do driver VA da Intel) e `IOVARendererID`; o nosso não tem nenhum dos dois.
 - Publicar as propriedades não resolve: sem um driver VA carregável, ou com id desconhecido, a própria biblioteca aborta (`createGPUAccelerator, plugin == NULL`). Lido na desmontagem, não executado.
 - Correção: no WindowServer com GPU Intel, o plugin liga a opção `CA_DISABLE_DETACHED` do QuartzCore, achada pelo nome. A camada fica no desenho Metal normal, como em janela.
-- Testado em processo próprio: liga quando o processo se chama WindowServer, não liga em outro. **Falta o teste real**: QuickTime maximizado e em tela cheia, depois de instalar o pacote 20261216-173409 (só o plugin mudou; o tradutor é o mesmo, então esse boot também prova o cache).
+- Testado em processo próprio: liga quando o processo se chama WindowServer, não liga em outro. Depois confirmado na máquina (abaixo).
+- **2º boot (16/12, 18:38, pacote 20261216-173409):** o usuário repetiu o teste do QuickTime e funcionou. O WindowServer seguiu o mesmo processo desde a entrada, sem relatório de queda, sem hang e sem quadro perdido. Testado com um vídeo só; formatos e HDR não foram variados.
+- Nesse boot o WindowServer estava em ~30-35% de CPU a menos de 3 min do boot (no anterior só baixou de 30% aos ~5 min 25 s). Combina com o cache de shaders valendo entre boots; o cache em si não foi medido.
 
 ### OCR (Vision) errado na UHD: o que já se sabe (16/12)
 
