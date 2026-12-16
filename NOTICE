@@ -48,3 +48,11 @@ keep the notices. translator/ is a fork of steelbrain's metal2vulkan.
 XeGfxAccel compiles against headers from NVIDIA's open-gpu-kernel-modules
 (MIT, licenses/NVIDIA-open-gpu-kernel-modules-COPYING.txt), fetched
 separately like drm-kmod. Mesa's licence is in licenses/Mesa-license.rst.
+
+This repository
+---------------
+
+A continuation of gupaixao/xegfx-g15-5530 (https://github.com/gupaixao/xegfx-g15-5530),
+itself based on watchthelight-labs/WTLIntelGfx commit 137618a. Changes keep the
+licence of the folder they touch. package/ is gupaixao's installer package, with
+its own copy of this notice and of the licences.

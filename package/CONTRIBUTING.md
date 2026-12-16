@@ -22,7 +22,7 @@ Do not run `spindump` or `stackshot` with this driver loaded: it has panicked th
 | What you are changing | Branch |
 |---|---|
 | Installer, scripts, documentation | `main` |
-| Driver, Metal plugin, framebuffer kexts | [`source`](../../tree/source) (WTLIntelGfx `137618a` plus the changes here) |
+| Driver, Metal plugin, framebuffer kexts | [`source`](https://github.com/gupaixao/xegfx-g15-5530/tree/source) (WTLIntelGfx `137618a` plus the changes here) |
 
 One topic per pull request. Say what you tested, on which GPU ID and macOS build, and what you did not test.
 
