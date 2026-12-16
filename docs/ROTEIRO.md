@@ -57,9 +57,20 @@ O código de tela do i915 fica desligado, então é provável que ninguém cuide
 
 Se o consumo ficar muito acima do diário e a causa for a tela, o uso em bateria depende de ligar o código de tela do i915, que é trabalho grande.
 
-## 5. Fluidez: de 37 para 120 fps
+## 5. Fluidez e calor
 
-Cada quadro é copiado para o framebuffer do firmware. Começar pelo ramo `xe-zerocopy-flip` do WTLIntelGfx (1 commit, 30/10, flip sem cópia atrás de `xezcflip`), usando `debug.xegfx_eb` para medir antes e depois.
+Medido em 16/12 no boot nativo:
+
+| Situação | Quadros/s | Pacote | Núcleos | UHD |
+|---|---|---|---|---|
+| Uso leve (app do Claude animando, abas do Safari abertas) | 30 | 26,8 W | 15,7 W | 0,6 W |
+| Animação em tela cheia a 120 Hz | 118 | 42,4 W | 31,0 W | 0,5 W |
+
+- **O painel chega a 120 quadros/s** em tela cheia (119 na 1ª medida). Numa janela pequena foram 89: ainda sem explicação.
+- **A cópia do quadro não é o limite:** cerca de 1 ms, com o vblank acertado em 24642 de 24643 quadros.
+- **O calor vem da CPU.** Parte é o `nvXeWaitVblank`, que girava um núcleo no último terço de cada quadro (até 2,7 ms). Trocado por sono com prazo (`IOLockSleepDeadline`), girando só os 0,25 ms finais. Compilado, ainda não testado; contadores `debug.nvaccel_iop_vbl_spin_us` e `vbl_late`.
+- Falta medir o mesmo uso no sistema diário, com as mesmas abas, e o efeito da RTX ligada sem driver (`-nvoff` não a põe em GC6).
+- Depois disso: flip sem cópia (`xe-zerocopy-flip`).
 
 ## 6. Depois
 
@@ -92,4 +103,6 @@ A base é a ponta do `main` deles em 30/11 (`137618a`). Fora dela há três ramo
   - WindowServer entre 120% e 170% de CPU nos primeiros 5 minutos, depois cerca de 27%. No relatório do macOS (primeiros 100 s), 37 de 44 amostras são tradução de shaders. No boot seguinte caiu pela metade.
   - Cerca de 32 quadros/s com a tela em uso. 
 - **4º boot nativo: `CONFIRMADO` às 12:37:31**, sem hang. Fase pesada do WindowServer até 2 min 40 s de vida (cerca de 175 s de CPU, contra 410 s no anterior); depois, 3% a 7%. O cache ajuda, mas não cobre tudo; o que sobra ainda não foi medido (suspeita: compilação dos pipelines na ANV, que o plugin não guarda).
+- **#239, `xe-visiondoc 8 10 intel`:** 615 s, 165 pedidos, 0 erros, nenhum hang ou reset no log do i915, GPU a 1450 MHz. Uma rodada só; falta a versão com duas cópias.
+- **Resultado errado sem aviso (aberto):** lendo as mesmas 4 imagens, a CPU acertou 12 de 12 leituras. A UHD teve 2 leituras vazias e 2 bem piores em 14. O `xe-visiondoc` não percebe isso, porque só conta pedidos sem erro. Prova: `confere.swift` em `xegfx-build/testes/`.
 - Falta mais um boot `CONFIRMADO`. Os relatórios `shutdown_stall` já existiam em 15/12, antes da instalação.

@@ -1433,6 +1433,9 @@ static void nvAccelIopHome(IOService *fb, unsigned head);
 // scrolling. The copy now starts in the pipe's vblank and runs as one bulk copy that stays ahead of the scan.
 static int gIopVblSync = 1;
 static int gIopCopyUs, gIopCopyUsMax, gIopVblWaitUs, gIopVblPipe = -1;
+static int gIopVblSpinUs; static SInt64 gCntIopVblLate;
+SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_vbl_spin_us, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gIopVblSpinUs, 0, "part of the last vblank wait spent spinning, us");
+SYSCTL_QUAD(_debug, OID_AUTO, nvaccel_iop_vbl_late, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gCntIopVblLate, "frames copied after the sleep ran past the vblank");
 static SInt64 gCntIopVblHit, gCntIopVblMiss;
 SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_vblsync, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gIopVblSync, 0,
            "1 = copy an Intel panel frame at the start of its vblank, in one bulk copy; 0 = the old word copy at any time");
@@ -1595,6 +1598,7 @@ static void nvXeVblSysctls(void)
     sysctl_register_oid(&sysctl__debug_nvaccel_iop_copy_us_max); sysctl_register_oid(&sysctl__debug_nvaccel_iop_vbl_wait_us);
     sysctl_register_oid(&sysctl__debug_nvaccel_iop_vbl_pipe);  sysctl_register_oid(&sysctl__debug_nvaccel_iop_vbl_hit);
     sysctl_register_oid(&sysctl__debug_nvaccel_iop_vbl_miss);
+    sysctl_register_oid(&sysctl__debug_nvaccel_iop_vbl_spin_us); sysctl_register_oid(&sysctl__debug_nvaccel_iop_vbl_late);
     sysctl_register_oid(&sysctl__debug_nvaccel_mmio_addr);     sysctl_register_oid(&sysctl__debug_nvaccel_mmio_win); sysctl_register_oid(&sysctl__debug_nvaccel_fb_pat); sysctl_register_oid(&sysctl__debug_nvaccel_dpcd_addr); sysctl_register_oid(&sysctl__debug_nvaccel_dpcd);
 }
 static uint64_t nvXeUs(uint64_t t0) { uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns); return ns / 1000; }
@@ -1617,14 +1621,36 @@ static bool nvXeWaitVblank(IOPCIDevice *pci, unsigned h)
     }
     volatile uint32_t *dsl = &r[(0x70000 + p * 0x1000) / 4];
     const uint64_t t0 = mach_absolute_time();
+    // g15: spinning through the last third of every frame kept a core busy about 2.7 ms per frame at 120 Hz. Sleep to a
+    // deadline just before the vblank instead and spin only the rest. Time per line is measured once per pipe.
+    static IOLock *lock; static unsigned lineNs; static int linePipe = -1;
+    if (!lock) {
+        IOLock *l = IOLockAlloc();
+        if (l && !OSCompareAndSwapPtr(nullptr, l, &lock)) IOLockFree(l);
+    }
+    if (linePipe != p) {
+        const unsigned l0 = *dsl & 0xfffff; const uint64_t m0 = mach_absolute_time();
+        IODelay(300);
+        const unsigned l1 = *dsl & 0xfffff; uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time() - m0, &ns);
+        if (l1 > l0 + 4 && l1 < h) { lineNs = (unsigned)(ns / (l1 - l0)); linePipe = p; ALOG("iop: %u ns per scanline", lineNs); }
+    }
+    unsigned last = 0;
+    uint64_t spun = 0;
     for (;;) {
         const unsigned line = *dsl & 0xfffff;
         if (line >= h) break;
+        if (line < last) { OSAddAtomic64(1, &gCntIopVblLate); break; }   // slept through the vblank: copy now, not a frame later
+        last = line;
         const uint64_t us = nvXeUs(t0);
         if (us > 25000) { gIopVblWaitUs = (int)us; return false; }
-        // the vblank is a few dozen lines: sleep only while it is far away
-        if (h - line > h / 3) IOSleep(1); else IODelay(5);
+        const uint64_t left = (linePipe == p) ? (uint64_t)(h - line) * lineNs / 1000 : 0;
+        if (lock && left > 250) {
+            uint64_t dl; clock_interval_to_deadline((uint32_t)(left - 120), kMicrosecondScale, &dl);
+            IOLockLock(lock); IOLockSleepDeadline(lock, (void *)&spun, dl, THREAD_UNINT); IOLockUnlock(lock);
+        } else if (!left && h - line > h / 3) IOSleep(1);
+        else { IODelay(5); spun += 5; }
     }
+    gIopVblSpinUs = (int)spun;
     gIopVblWaitUs = (int)nvXeUs(t0);
     return true;
 }
