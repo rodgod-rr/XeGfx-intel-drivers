@@ -88,7 +88,7 @@ Medido em 16/12 no boot nativo:
 - Dá 35 a 42 quadros/s, com buracos de 40 a 100 ms. Para 120 seriam 8,3 ms por quadro.
 - **Causa provável: CPU e GPU em fila.** O WindowServer prepara o quadro, e a troca (`NVDisplayPipe::performTransaction`, síncrona, `async_flips` 0) espera a GPU, o vblank e copia na mesma thread; só então começa o próximo.
 - Na imitação (`compor`, CARenderer 1920×1080, cache quente): 22,4 ms por quadro, com 8,1 ms de CPU, 10,3 ms dentro da GPU e 16,7 ms do commit ao aviso de fim. Sobram cerca de 6 ms de atraso fora da GPU, ainda sem explicação. Nos apps quem espera é o `commit` do plugin (I-119, contra faixas; bit 64 do `xe-live` desliga).
-- **Fase pesada do início:** 62% da CPU da imitação com cache frio é tradução de shaders com constantes, e só o `_szone_free` soma 28%. Com cache, o aquecimento cai de 26,5 para 6 s num app comum; no WindowServer isso não se repete entre boots. Suspeita: ele não consegue gravar o cache.
+- **Fase pesada do início:** 62% da CPU da imitação com cache frio é tradução de shaders com constantes, e só o `_szone_free` soma 28%. Com cache, o aquecimento cai de 26,5 para 6 s num app comum; no WindowServer ele se perdia a cada reinstalação (ver "Correções de 16/12").
 
 ## 6. Depois
 
@@ -124,3 +124,11 @@ A base é a ponta do `main` deles em 30/11 (`137618a`). Fora dela há três ramo
 - **#239, `xe-visiondoc 8 10 intel`:** 615 s, 165 pedidos, 0 erros, nenhum hang ou reset no log do i915, GPU a 1450 MHz. Uma rodada só; falta a versão com duas cópias.
 - **Resultado errado sem aviso (aberto):** lendo as mesmas 4 imagens, a CPU acertou 12 de 12 leituras. A UHD teve 2 leituras vazias e 2 bem piores em 14. O `xe-visiondoc` não percebe isso, porque só conta pedidos sem erro. Prova: `confere.swift` em `xegfx-build/testes/`.
 - **5º boot nativo: `CONFIRMADO` às 13:14:37.** Três confirmados, sem hang; a meta da etapa 2 está cumprida. A fase pesada do WindowServer voltou a durar cerca de 6 min (com o Safari abrindo junto): o cache não está resolvendo. Os relatórios `shutdown_stall` já existiam em 15/12, antes da instalação.
+
+### Correções de 16/12, 13:45 (compiladas, ainda não testadas no hardware)
+
+- **Troca assíncrona no painel Intel** (`nvXeSwap*` em `nvrm-accel.cpp`): esperar a GPU, esperar o vblank e copiar saem de `performTransaction` para um trabalhador, que avisa o pipe no fim. A `IOAcceleratorFamily2` marca a troca como pendente antes de chamar o driver e só executa a próxima quando esta termina (`event_interrupt_gated`, desmontada), então a superfície não volta cedo.
+  - Volta ao modo antigo na hora: `sudo sysctl debug.nvaccel_iop_xe_async=0`.
+  - Conferir: `debug.nvaccel_iop_xe_async_ok` sobe; `_stuck` e `_lost` ficam em 0.
+- **Cache de shaders:** correção do diagnóstico anterior. O nome das entradas levava o SHA da `libnvmtl_translate` já assinada; cada instalação assina de novo e invalidava o cache inteiro. Agora usa o `LC_UUID`, igual antes e depois da assinatura. O primeiro boot depois da troca ainda é frio. Falta confirmar no WindowServer.
+- **Tradutor:** no `g15/medir/traduz.c`, `_szone_free` aparece em 49% da CPU (o macOS zera cada bloco liberado). Um alocador próprio no tradutor deve cortar boa parte disso; não aplicado.

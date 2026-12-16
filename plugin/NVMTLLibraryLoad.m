@@ -8,6 +8,7 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <dirent.h>
+#import <mach-o/loader.h>
 #import "NVMTLObjects.h"
 #include <dlfcn.h>
 #include <stdatomic.h>
@@ -50,6 +51,25 @@ typedef int (*nvmtl_to_uniform_fn)(const uint8_t *, size_t, uint8_t **, size_t *
 static nvmtl_to_uniform_fn xlate_to_uniform;   /* the table of an unlowered module moved to a Uniform block */
 static nvmtl_translate_fn xlate;
 static char gXlateTag[80] = "untagged";
+// The tag names the translator build. Hashing the installed file named the signature too: every install signs the dylib
+// again, so each reinstall of the same build threw away WindowServer's whole shader cache and the next login translated
+// everything again (about 6 minutes of one core). The linker's LC_UUID is a hash of the linked contents and stays through
+// strip and codesign. A dylib without one keeps the file hash.
+static BOOL nvmtl_translator_uuid_tag(const void *symbol, char *tag, size_t capacity) {
+    Dl_info info;
+    if (!symbol || !dladdr(symbol, &info) || !info.dli_fbase) return NO;
+    const struct mach_header_64 *mh = info.dli_fbase;
+    if (mh->magic != MH_MAGIC_64) return NO;
+    const struct load_command *lc = (const struct load_command *)(mh + 1);
+    for (uint32_t i = 0; i < mh->ncmds; i++, lc = (const struct load_command *)((const char *)lc + lc->cmdsize)) {
+        if (lc->cmd != LC_UUID || lc->cmdsize < sizeof(struct uuid_command)) continue;
+        const uint8_t *u = ((const struct uuid_command *)lc)->uuid; char hex[33];
+        for (int k = 0; k < 16; k++) snprintf(hex + 2 * k, 3, "%02x", u[k]);
+        snprintf(tag, capacity, "uuid-%s", hex);
+        return YES;
+    }
+    return NO;
+}
 static void nvmtl_translator_cache_tag(const char *path, char *tag, size_t capacity) {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     CC_SHA256_CTX context; CC_SHA256_Init(&context);
@@ -107,7 +127,8 @@ static int nvmtl_xlate_ready(void) {
             bundled = [[@(info.dli_fname) stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"libnvmtl_translate.dylib"];
         const char *xpath = bundled && access(bundled.fileSystemRepresentation,R_OK)==0 ? bundled.fileSystemRepresentation : NVMTL_XLATE_LIB;
         void *h = dlopen(xpath, RTLD_NOW | RTLD_LOCAL);
-        if (h) nvmtl_translator_cache_tag(xpath, gXlateTag, sizeof gXlateTag);
+        if (h && !nvmtl_translator_uuid_tag(dlsym(h, "nvmtl_translate"), gXlateTag, sizeof gXlateTag))
+            nvmtl_translator_cache_tag(xpath, gXlateTag, sizeof gXlateTag);
         if (!getenv("NVMTL_NO_AIR_UNROLL")) strlcat(gXlateTag, "-u2", sizeof gXlateTag);
         if (!h) { nvlog("translate: dlopen(%s): %s", NVMTL_XLATE_LIB, dlerror()); return; }
         xlate = (nvmtl_translate_fn)dlsym(h, "nvmtl_translate");

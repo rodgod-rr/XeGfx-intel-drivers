@@ -1415,9 +1415,15 @@ IOReturn NVDisplayPipe::validateTransaction(IOAccelDisplayPipeTransaction2 *)
 }
 
 static bool nvAccelIopAsyncBusy(const void *pipe);
+#ifdef NMX_XEGFX
+static bool nvXeSwapBusy(const void *pipe);
+#endif
 bool NVDisplayPipe::isTransactionComplete(IOAccelDisplayPipeTransaction2 *)
 {
     NVPIPE_CNT(gCntPipeComplete);
+#ifdef NMX_XEGFX
+    if (nvXeSwapBusy(this)) return false;   // its worker signals the pipe when the copy is on the panel
+#endif
     return gNvIop != 0 && !nvAccelIopAsyncBusy(this);
 }
 
@@ -1587,6 +1593,15 @@ static int nvaccel_dpcd_sysctl SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_debug, OID_AUTO, nvaccel_dpcd, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0, nvaccel_dpcd_sysctl, "S", "256 DPCD bytes from dpcd_addr, then 16 status bytes");
 
+static int gXeSwapAsync = 1;
+static int gXeSwapUs, gXeSwapUsMax;
+static SInt64 gCntXeSwap, gCntXeSwapStuck, gCntXeSwapLost;
+SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_xe_async, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeSwapAsync, 0, "1 = Intel panel swaps wait and copy on a worker, 0 = on WindowServer's thread");
+SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_xe_async_us, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeSwapUs, 0, "last worker swap, hand-over to panel, us");
+SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_xe_async_us_max, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeSwapUsMax, 0, "longest worker swap, us (write 0 to reset)");
+SYSCTL_QUAD(_debug, OID_AUTO, nvaccel_iop_xe_async_ok, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXeSwap, "frames the worker copied to the Intel panel");
+SYSCTL_QUAD(_debug, OID_AUTO, nvaccel_iop_xe_async_stuck, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXeSwapStuck, "swaps refused because the worker had not finished the last one");
+SYSCTL_QUAD(_debug, OID_AUTO, nvaccel_iop_xe_async_lost, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXeSwapLost, "worker frames that did not reach the panel");
 static void nvXeVblSysctls(void)
 {
     sysctl_register_oid(&sysctl__debug_nvaccel_iop_vblsync);   sysctl_register_oid(&sysctl__debug_nvaccel_iop_copy_us);
@@ -1598,6 +1613,7 @@ static void nvXeVblSysctls(void)
     sysctl_register_oid(&sysctl__debug_nvaccel_iop_copy_us_max); sysctl_register_oid(&sysctl__debug_nvaccel_iop_vbl_wait_us);
     sysctl_register_oid(&sysctl__debug_nvaccel_iop_vbl_pipe);  sysctl_register_oid(&sysctl__debug_nvaccel_iop_vbl_hit);
     sysctl_register_oid(&sysctl__debug_nvaccel_iop_vbl_miss);
+    sysctl_register_oid(&sysctl__debug_nvaccel_iop_xe_async); sysctl_register_oid(&sysctl__debug_nvaccel_iop_xe_async_us); sysctl_register_oid(&sysctl__debug_nvaccel_iop_xe_async_us_max); sysctl_register_oid(&sysctl__debug_nvaccel_iop_xe_async_ok); sysctl_register_oid(&sysctl__debug_nvaccel_iop_xe_async_stuck); sysctl_register_oid(&sysctl__debug_nvaccel_iop_xe_async_lost);
     sysctl_register_oid(&sysctl__debug_nvaccel_iop_vbl_spin_us); sysctl_register_oid(&sysctl__debug_nvaccel_iop_vbl_late);
     sysctl_register_oid(&sysctl__debug_nvaccel_mmio_addr);     sysctl_register_oid(&sysctl__debug_nvaccel_mmio_win); sysctl_register_oid(&sysctl__debug_nvaccel_fb_pat); sysctl_register_oid(&sysctl__debug_nvaccel_dpcd_addr); sysctl_register_oid(&sysctl__debug_nvaccel_dpcd);
 }
@@ -1657,6 +1673,96 @@ static bool nvXeWaitVblank(IOPCIDevice *pci, unsigned h)
     return true;
 }
 // </wtl>
+// The Intel panel's swap off the caller's thread. Waiting for the composite, then for the vblank, then copying, all
+// inside performTransaction, held WindowServer until its own frame was on the panel: CPU and GPU took turns, and window
+// animations ran near 40 frames/s at 120 Hz. The worker does those steps in the same order and then signals the pipe.
+// IOAcceleratorFamily2 marks the transaction live before it calls performTransaction, handles the signal on the same
+// work loop, and performs the next queued transaction only when this one is complete (event_interrupt_gated), so the
+// surface is not handed back early and one frame at a time is in flight. debug.nvaccel_iop_xe_async=0 goes back to the
+// copy on the caller's thread, live.
+extern "C" {
+void _ZN18IOAccelDisplayPipe26signalTransactionInterruptEPv(void *pipe, void *arg);
+struct thread_call *thread_call_allocate(void (*func)(void *, void *), void *param0);
+int thread_call_enter(struct thread_call *call);
+}
+static struct { NVDisplayPipe *pipe; IOService *fb; IOSurface *s; const unsigned *src; unsigned w, h, pitch, head;
+                uint64_t t0; volatile SInt32 busy; struct thread_call *call; } gXeSwap;
+static IOLock *gXeSwapLock;
+static bool nvXeSwapBusy(const void *pipe)
+{
+    return __atomic_load_n(&gXeSwap.busy, __ATOMIC_ACQUIRE) && gXeSwap.pipe == pipe;
+}
+// The worker is bounded (100 ms for the GPU, 25 ms for the vblank, 8 ms for the accelerator lock); the family does not
+// perform a second transaction before the first completes, so this only waits when the pipe changed under a swap.
+static bool nvXeSwapIdle(void)
+{
+    if (!gXeSwapLock || !__atomic_load_n(&gXeSwap.busy, __ATOMIC_ACQUIRE)) return true;
+    uint64_t end = 0; clock_interval_to_deadline(300, kMillisecondScale, &end);
+    IOLockLock(gXeSwapLock);
+    while (__atomic_load_n(&gXeSwap.busy, __ATOMIC_ACQUIRE) && mach_absolute_time() < end)
+        IOLockSleepDeadline(gXeSwapLock, (event_t)&gXeSwap.busy, end, THREAD_UNINT);
+    const bool idle = !__atomic_load_n(&gXeSwap.busy, __ATOMIC_ACQUIRE);
+    IOLockUnlock(gXeSwapLock);
+    return idle;
+}
+static bool nvXeSwapCopy(void)
+{
+    const unsigned w = gXeSwap.w, h = gXeSwap.h, pitch = gXeSwap.pitch, head = gXeSwap.head;
+    const unsigned *src = gXeSwap.src;
+    NVAccel *a = NVAccel::gAccel;
+    nvSurfWaitReady(gXeSwap.s->getSurfaceID());
+    if (!a || !nvAccelSurfCopyReady(gXeSwap.s, head)) return false;
+    struct NVRMVramRequest q;
+    for (unsigned i = 0; i < sizeof q; i++) ((volatile unsigned char *)&q)[i] = 0;
+    q.version = NVRM_VRAM_ABI_VERSION;
+    const IOReturn ret = a->askFramebufferForScanout(&q, gXeSwap.fb);
+    if (ret != kIOReturnSuccess || !q.kva || q.pitch < 4 || w != q.width || h != q.height) {
+        NVIOPLOG("worker: scanout 0x%x kva %p %ux%u pitch %u for a %ux%u frame", (unsigned)ret, q.kva, q.width, q.height, q.pitch, w, h);
+        return false;
+    }
+    OSAddAtomic64(1, nvXeWaitVblank(a->fPCI, h) ? &gCntIopVblHit : &gCntIopVblMiss);
+    const uint64_t t0 = mach_absolute_time();
+    unsigned char *d = (unsigned char *)q.kva;
+    if (pitch == q.pitch) memcpy(d, src, (size_t)h * pitch);
+    else {
+        const size_t row = ((pitch < q.pitch) ? pitch : q.pitch) & ~3u;
+        for (unsigned y = 0; y < h; y++) memcpy(d + (size_t)y * q.pitch, (const unsigned char *)src + (size_t)y * pitch, row);
+    }
+    gIopCopyUs = (int)nvXeUs(t0);
+    if (gIopCopyUs > gIopCopyUsMax) gIopCopyUsMax = gIopCopyUs;
+    return true;
+}
+static void nvXeSwapRun(void *, void *)
+{
+    NVDisplayPipe *pipe = gXeSwap.pipe; IOService *fb = gXeSwap.fb; IOSurface *s = gXeSwap.s;
+    if (nvXeSwapCopy()) {
+        OSAddAtomic64(1, &gCntIopSrcSurf); OSAddAtomic64(1, &gCntIopOk); OSAddAtomic64(1, &gCntIopOkHead[gXeSwap.head]);
+        OSAddAtomic64(1, &gCntXeSwap);
+    } else OSAddAtomic64(1, &gCntXeSwapLost);
+    gXeSwapUs = (int)nvXeUs(gXeSwap.t0);
+    if (gXeSwapUs > gXeSwapUsMax) gXeSwapUsMax = gXeSwapUs;
+    // Not busy before the signal: the family asks isTransactionComplete while it handles it.
+    IOLockLock(gXeSwapLock);
+    __atomic_store_n(&gXeSwap.busy, 0, __ATOMIC_RELEASE);
+    IOLockWakeup(gXeSwapLock, (event_t)&gXeSwap.busy, false);
+    IOLockUnlock(gXeSwapLock);
+    _ZN18IOAccelDisplayPipe26signalTransactionInterruptEPv(pipe, nullptr);
+    ((OSObject *)s)->release(); fb->release(); pipe->release();
+}
+// src is the pipe's cached mapping (iopMapSurface): it stays while the pipe is retained and no other frame is mapped,
+// and performTransaction waits for the worker before it maps one.
+static bool nvXeSwapStart(NVDisplayPipe *pipe, IOService *fb, unsigned head, IOSurface *s, const void *src, unsigned w, unsigned h, unsigned pitch)
+{
+    if (!gXeSwapLock) gXeSwapLock = IOLockAlloc();   // the pipe's work loop serialises performTransaction
+    if (!gXeSwap.call) gXeSwap.call = thread_call_allocate(nvXeSwapRun, nullptr);
+    if (!gXeSwapLock || !gXeSwap.call) return false;
+    pipe->retain(); fb->retain(); ((OSObject *)s)->retain();
+    gXeSwap.pipe = pipe; gXeSwap.fb = fb; gXeSwap.s = s; gXeSwap.src = (const unsigned *)src;
+    gXeSwap.w = w; gXeSwap.h = h; gXeSwap.pitch = pitch; gXeSwap.head = head; gXeSwap.t0 = mach_absolute_time();
+    __atomic_store_n(&gXeSwap.busy, 1, __ATOMIC_RELEASE);
+    thread_call_enter(gXeSwap.call);
+    return true;
+}
 #endif
 IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
 {
@@ -1684,6 +1790,16 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
                          txn->getPlaneTransactionOptions(pl), s ? s->getSurfaceID() : 0u);
     }
 
+#ifdef NMX_XEGFX
+    if (head == 4 && !nvXeSwapIdle()) {
+        OSAddAtomic64(1, &gCntXeSwapStuck);
+        NVIOP_FAIL(kIOReturnBusy, "the swap worker still holds the last frame");
+    }
+    // the crop and cache-flush probes keep the copy on this thread
+    const bool worker = head == 4 && s && gXeSwapAsync && gIopVblSync && !gIopCapArm && !gIopClflush;
+#else
+    const bool worker = false;
+#endif
     const volatile unsigned int *src = nullptr; unsigned w = 0, h = 0, pitch = 0; bool fromRes = false;
     NVResource *res = OSDynamicCast(NVResource, ro);
     NVVidMemory *vm = res ? nvres_vidmem(res) : nullptr;
@@ -1715,8 +1831,10 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
         // stale, one-colour buffer on the panel every other frame: full-screen flicker, 5 of 40 flicker recordings
         // (1.13-1.14.1), nvaccel_iop_blank about half of every copied frame, never on machines whose frames all flip.
         // Such a frame now keeps the previous picture on the panel instead.
-        nvSurfWaitReady(s->getSurfaceID());   // a copied frame is read here, so its GPU work must be done first
-        if (!nvAccelSurfCopyReady(s, head)) return kIOReturnSuccess;
+        if (!worker) {
+            nvSurfWaitReady(s->getSurfaceID());   // a copied frame is read here, so its GPU work must be done first
+            if (!nvAccelSurfCopyReady(s, head)) return kIOReturnSuccess;
+        }
         const unsigned fmt = s->getPixelFormat();
         if (fmt != 0x42475241u) NVIOP_FAIL(kIOReturnUnsupported, "surface 0x%x format 0x%08x is not BGRA", s->getSurfaceID(), fmt);
         const unsigned long long W = s->getWidth(), H = s->getHeight(), P = s->getBytesPerRow();
@@ -1727,6 +1845,13 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
         src = (const volatile unsigned int *)iopMapSurface(s->getSurfaceID(), md, H * P);
         if (!src) NVIOP_FAIL(kIOReturnVMError, "surface 0x%x would not prepare/map %llu bytes", s->getSurfaceID(), H * P);
         w = (unsigned)W; h = (unsigned)H; pitch = (unsigned)P;
+#ifdef NMX_XEGFX
+        if (worker) {
+            if (nvXeSwapStart(this, fb, head, s, (const void *)src, w, h, pitch)) return kIOReturnSuccess;
+            nvSurfWaitReady(s->getSurfaceID());   // no worker: the copy below, as before
+            if (!nvAccelSurfCopyReady(s, head)) return kIOReturnSuccess;
+        }
+#endif
     } else {
         NVIOP_FAIL(kIOReturnUnsupported, "plane resource %p is not an NVResource with a CPU mapping, and there is no IOSurface", ro);
     }
