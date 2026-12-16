@@ -88,4 +88,6 @@ A base é a ponta do `main` deles em 30/11 (`137618a`). Fora dela há três ramo
 | copiar | 1,81 ms | 2,00 ms | 4,25 ms |
 | desenhar | 3,70 ms | 9,03 ms | 155 ms |
 
-- Falta repetir o boot nativo com o plugin corrigido.
+- **3º boot nativo (plugin corrigido): `CONFIRMADO` às 12:28:54.** 1920×1080 a 120 Hz, Metal 3, sem hang, reset ou queda do WindowServer. Estágios 1 a 7 em 135 ms; tela armada aos 54,7 s.
+  - WindowServer entre 120% e 170% de CPU nos primeiros 5 minutos, depois cerca de 27%. No relatório do macOS (primeiros 100 s), 37 de 44 amostras são tradução de shaders. Falta ver se o cache evita isso no próximo boot.
+  - Cerca de 32 quadros/s com a tela em uso. Faltam mais dois boots `CONFIRMADO`.
