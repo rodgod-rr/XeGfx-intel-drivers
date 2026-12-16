@@ -125,10 +125,24 @@ A base é a ponta do `main` deles em 30/11 (`137618a`). Fora dela há três ramo
 - **Resultado errado sem aviso (aberto):** lendo as mesmas 4 imagens, a CPU acertou 12 de 12 leituras. A UHD teve 2 leituras vazias e 2 bem piores em 14. O `xe-visiondoc` não percebe isso, porque só conta pedidos sem erro. Prova: `confere.swift` em `xegfx-build/testes/`.
 - **5º boot nativo: `CONFIRMADO` às 13:14:37.** Três confirmados, sem hang; a meta da etapa 2 está cumprida. A fase pesada do WindowServer voltou a durar cerca de 6 min (com o Safari abrindo junto): o cache não está resolvendo. Os relatórios `shutdown_stall` já existiam em 15/12, antes da instalação.
 
-### Correções de 16/12, 13:45 (compiladas, ainda não testadas no hardware)
+### Correções de 16/12, 13:45 (instaladas às 14:04; troca assíncrona medida às 14:20)
 
 - **Troca assíncrona no painel Intel** (`nvXeSwap*` em `nvrm-accel.cpp`): esperar a GPU, esperar o vblank e copiar saem de `performTransaction` para um trabalhador, que avisa o pipe no fim. A `IOAcceleratorFamily2` marca a troca como pendente antes de chamar o driver e só executa a próxima quando esta termina (`event_interrupt_gated`, desmontada), então a superfície não volta cedo.
   - Volta ao modo antigo na hora: `sudo sysctl debug.nvaccel_iop_xe_async=0`.
   - Conferir: `debug.nvaccel_iop_xe_async_ok` sobe; `_stuck` e `_lost` ficam em 0.
 - **Cache de shaders:** correção do diagnóstico anterior. O nome das entradas levava o SHA da `libnvmtl_translate` já assinada; cada instalação assina de novo e invalidava o cache inteiro. Agora usa o `LC_UUID`, igual antes e depois da assinatura. O primeiro boot depois da troca ainda é frio. Falta confirmar no WindowServer.
 - **Tradutor:** no `g15/medir/traduz.c`, `_szone_free` aparece em 49% da CPU (o macOS zera cada bloco liberado). Um alocador próprio no tradutor deve cortar boa parte disso; não aplicado.
+
+Mesmo boot, sistema calmo, uma rodada de 6 repetições por modo (`janelas 6`), tempo médio por quadro:
+
+| Animação | Síncrona (`xe_async=0`) | Assíncrona (`=1`) |
+|---|---|---|
+| minimizar | 18,8 ms (53/s) | 15,2 ms (66/s) |
+| restaurar | 18,2 ms (55/s) | 14,9 ms (67/s) |
+| maximizar | 28,4 ms (35/s) | 24,2 ms (41/s) |
+| reduzir | 20,7 ms (48/s) | 22,1 ms (45/s) |
+
+- 2.686 quadros pelo trabalhador, 0 presos, 0 perdidos, 0 resets. `vbl_late` 0 (antes cerca de 6,6%): o sono em duas etapas funcionou.
+- A mediana fica em 17 ms, dois vblanks: o quadro não fecha em 8,3 ms. Suspeita: tempo de GPU (cerca de 10 ms na imitação). A conferir.
+- No início pesado a espera pela GPU estourou 100 ms 62 vezes (também acontecia antes); nesses casos o quadro vai para a tela possivelmente incompleto.
+- Boot frio, com a etiqueta nova do cache: WindowServer calmo só aos 7 min 23 s. Falta o segundo boot para provar o cache.
