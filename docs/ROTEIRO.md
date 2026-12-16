@@ -149,7 +149,7 @@ Mesmo boot, sistema calmo, uma rodada de 6 repetições por modo (`janelas 6`), 
 
 ## O que aproveitar de fora (levantamento de 16/12)
 
-Lidos: as 25 issues e os 2 PRs abertos do `watchthelight-labs/WTLIntelGfx`, e o `nullmoth/nvidia-macos-driver` 3.4.1. Nosso plugin e o tradutor vêm dele, da época da 2.3.x. Nosso ramo já contém todo o `main` da base. Nada abaixo foi aplicado.
+Lidos: as 25 issues e os 2 PRs abertos do `watchthelight-labs/WTLIntelGfx`, e o `nullmoth/nvidia-macos-driver` 3.4.1. Nosso plugin e o tradutor vêm dele, da época da 2.3.x. Nosso ramo já contém todo o `main` da base. Os itens 1, 2, 3 e 7 foram aplicados em 16/12 (seção seguinte); os outros, não.
 
 | # | O quê | Origem | Estado no nosso código |
 |---|---|---|---|
@@ -170,12 +170,21 @@ Lidos: as 25 issues e os 2 PRs abertos do `watchthelight-labs/WTLIntelGfx`, e o 
 
 Mais gente testando dá mais dados, mais depuração e mais sugestões. O código comum não leva nada fixo do G15; o que for da máquina vai para um perfil.
 
-O que ainda prende ao G15:
+Feito em 16/12:
 
-1. Os quatro kexts casam só com `0xffff8086` (o id falso da EFI do pendrive). Outra máquina precisa do mesmo truque ou de um pacote com os ids reais.
-2. Boot-arg `-g15xegfx` e textos `g15:` no código comum: trocar por nome neutro, aceitando o antigo.
-3. `g15/instalar.sh` depende de um assinador que está fora do repositório e trata kexts que só existem aqui (`NMXGPU`, `NMXAccel`).
-4. README fala de uma máquina só e ainda diz que nada foi compilado nem testado deste repositório (falso desde 16/12).
-5. O modelo de issue precisa pedir id da GPU, geração, painel, macOS e os contadores `debug.xegfx_*`/`debug.nvaccel_*`.
+1. Ids: `XEGFX_IDS="a7a0 46a6" bash g15/empacotar.sh` grava os ids reais nos quatro kexts. Sem isso continua o `ffff`, o modo seguro.
+2. O código comum já usava só `xegfxboot=1`; os scripts aceitam `-xegfxteste` além de `-g15xegfx`.
+3. `g15/instalar.sh` sem o assinador só segue com `ADHOC=1`. Ainda não foi usado em outra máquina: exige uma coleção auxiliar já existente e kexts do dia a dia para comparar.
+4. README, CONTRIBUTING, modelos de relato e `tools/report.sh` (sem dados pessoais).
+5. Firmware `adlp_guc_70.bin` entra se estiver na pasta; nesta máquina só há o de Tiger Lake, então o pacote daqui não serve a Alder/Raptor Lake-P nem a Meteor/Arrow Lake.
 
 Regra: só listar como compatível a GPU que alguém testou e relatou. Hoje, deste repositório, só `8086:a78b`.
+
+### Melhorias aplicadas em 16/12 (pacote 20261216-171130, ainda não testado na GPU)
+
+- **Tradutor** (NullMoth `ce9fe2a`): nos 3 `fixed_frag` deste macOS com 6 conjuntos de constantes cada, 97,4 s -> 38,5 s de CPU. Variantes específicas cerca de 3,7x mais rápidas e ~700 KB -> 20-28 KB; a genérica sai idêntica. `g15/medir/traduz_constantes.py`. Sem `spirv-val` aqui: a validade dos shaders novos se apoia na verificação do NullMoth.
+- **Descritores:** o código já copiava só o que faltava, mas criava um conjunto novo a cada mudança. Agora até 8 recentes são reusados quando o conteúdo confere. Na simulação aleatória, 30% menos conjuntos novos e 27% menos escritas; o ganho em quadros só o teste na máquina diz. `NVMTL_DESC_CACHE=0` desliga.
+- **Defeito antigo corrigido:** o atalho que troca só a tabela de endereços dava como atuais buffers que tinham mudado. `g15/medir/teste_descritores.py` mostra 564 ligações erradas em 360 mil desenhos no código antigo e 0 no novo. Se isso acontecia na prática, e se tem relação com o OCR errado, não se sabe: refazer o teste de OCR.
+- **Fila `nvmtl.execution`** interativa só no WindowServer; uma marca por superfície por commit (NullMoth `b7e8013`).
+
+Próximo boot pelo pendrive: o primeiro traduz tudo de novo (o tradutor mudou), o segundo prova o cache. Medir `janelas`, `compor` com e sem `NVMTL_DESC_CACHE=0`, estouros de 100 ms e o OCR.

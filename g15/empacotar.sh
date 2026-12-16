@@ -21,7 +21,7 @@ if [ -n "${XEGFX_IDS:-}" ]; then
         [ "$(/usr/libexec/PlistBuddy -c "Print :IOKitPersonalities:$c:$campo" "$f" 2>/dev/null)" = 0xffff8086 ] || continue
         /usr/libexec/PlistBuddy -c "Set :IOKitPersonalities:$c:$campo $casa" "$f"; n=$((n+1)); done; done; done
   [ "$n" = 4 ] || { echo "esperava 4 kexts com o id ffff, achei $n"; exit 1; }
-  echo "ids: $casa (o acelerador casa em todo boot; a tela e o nucleo so com xegfxboot=1)"
+  echo "ids: $casa (nucleo e tela so entram com xegfxboot=1; o acelerador, so depois que o nucleo reserva a GPU)"
 fi
 cp "$R/out/xgprobe" "$P/xgprobe"
 for t in mtlprobe mtlbench; do
