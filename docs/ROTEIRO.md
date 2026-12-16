@@ -6,7 +6,7 @@ Proposta de 16/12/2026. As etapas 0 e 1 estão prontas no ramo `g15-pendrive`; n
 
 O teste usa o mesmo macOS do dia a dia (26.7.3, 25G342). Não use `package/install.sh`: ele retira os drivers da Apple e desliga o AMFI.
 
-- **Casamento:** os quatro kexts só casam com `IOPCIPrimaryMatch 0xffff8086`. A EFI do pendrive põe esse `device-id` falso na UHD; o driver lê o ID real (`A78B`) no espaço PCI. No boot normal nenhum deles é carregado. Segunda trava: sem `xegfxboot=1`, tela e AGDC recusam iniciar.
+- **Casamento:** os quatro kexts só casam com `IOPCIPrimaryMatch 0xffff8086`. A EFI do pendrive põe esse `device-id` falso na UHD; o driver lê o ID real (`A78B`) no espaço PCI. No boot normal nenhum deles casa com a placa. Em 16/12, logo após o `instalar` num boot normal com a coleção já contendo o XeGfx, três apareceram carregados (estágio 0, sem tocar na GPU), junto com os da HighPoint: provável carga em lote do macOS quando a coleção muda; a confirmar no próximo boot normal. Segunda trava: sem `xegfxboot=1`, tela e AGDC recusam iniciar.
 - **Separado da RTX:** plugin `NVMTLDriverXe`, pasta `/Library/GPUBundles/nvmtl-xe`, lista e caches próprios. No pendrive a RTX fica sem driver (`-nvoff`).
 - **O que é compartilhado:** a coleção auxiliar de kexts. O instalador guarda a anterior, confere que nenhum kext do dia a dia sumiu e desfaz se algo falhar. `NMXGPU`/`NMXAccel` (porte de 08/12) saem, porque usam a mesma classe, e voltam com `voltar`.
 - **AMFI:** continua ligado; tudo é assinado com a CA do G15.
@@ -69,7 +69,8 @@ Medido em 16/12 no boot nativo:
 - **O painel chega a 120 quadros/s** em tela cheia (119 na 1ª medida). Numa janela pequena foram 89: ainda sem explicação.
 - **A cópia do quadro não é o limite:** cerca de 1 ms, com o vblank acertado em 24642 de 24643 quadros.
 - **O calor vem da CPU.** Parte é o `nvXeWaitVblank`, que girava um núcleo no último terço de cada quadro (até 2,7 ms). Trocado por sono com prazo (`IOLockSleepDeadline`), girando só os 0,25 ms finais. Compilado, ainda não testado; contadores `debug.nvaccel_iop_vbl_spin_us` e `vbl_late`.
-- Falta medir o mesmo uso no sistema diário, com as mesmas abas, e o efeito da RTX ligada sem driver (`-nvoff` não a põe em GC6).
+- **Sistema diário** (16/12 13:04 e 13:06, abas do Safari ativas, `g15/medir/consumo.sh`): uso leve 26 a 37 W; animação a 120 Hz em tela cheia 19 e 23 W, WindowServer 35%. No uso leve a diferença para o XeGfx some no ruído das abas; a 120 Hz o XeGfx gastou cerca de 20 W a mais (42 W, WindowServer 65%), ainda com a espera antiga.
+- Falta repetir no XeGfx com a espera nova, e medir a RTX ligada sem driver (o pacote acima não a inclui).
 - Depois disso: flip sem cópia (`xe-zerocopy-flip`).
 
 ## 6. Depois
