@@ -76,6 +76,20 @@ Medido em 16/12 no boot nativo:
 - Falta medir a RTX ligada sem driver (o pacote acima não a inclui).
 - Depois disso: flip sem cópia (`xe-zerocopy-flip`).
 
+### Minimizar e maximizar (16/12, `g15/medir/janelas.swift` e `compor.m`)
+
+| Animação | Quadro médio | Preparo + GPU | Espera da tela | Cópia |
+|---|---|---|---|---|
+| minimizar | 25,6 ms | 20,8 | 3,9 | 1,0 |
+| restaurar | 24,4 ms | 19,1 | 4,4 | 1,0 |
+| maximizar | 23,6 ms | 18,6 | 4,0 | 1,0 |
+| reduzir | 28,2 ms | 22,9 | 4,4 | 1,0 |
+
+- Dá 35 a 42 quadros/s, com buracos de 40 a 100 ms. Para 120 seriam 8,3 ms por quadro.
+- **Causa provável: CPU e GPU em fila.** O WindowServer prepara o quadro, e a troca (`nvAccelIopTransaction…` síncrona, `async_flips` 0) espera a GPU, o vblank e copia na mesma thread; só então começa o próximo.
+- Na imitação (`compor`, CARenderer 1920×1080, cache quente): 22,4 ms por quadro, com 8,1 ms de CPU, 10,3 ms dentro da GPU e 16,7 ms do commit ao aviso de fim. Sobram cerca de 6 ms de atraso fora da GPU, ainda sem explicação. Nos apps quem espera é o `commit` do plugin (I-119, contra faixas; bit 64 do `xe-live` desliga).
+- **Fase pesada do início:** 62% da CPU da imitação com cache frio é tradução de shaders com constantes, e só o `_szone_free` soma 28%. Com cache, o aquecimento cai de 26,5 para 6 s num app comum; no WindowServer isso não se repete entre boots. Suspeita: ele não consegue gravar o cache.
+
 ## 6. Depois
 
 - **RTX junto:** tirar `-nvoff` e ver se o driver da NVIDIA e o XeGfx convivem (dois aceleradores, dois plugins Metal). Sem isso não há HDMI.
