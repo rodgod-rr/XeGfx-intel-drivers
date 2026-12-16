@@ -53,5 +53,5 @@ Do not run `spindump` or `stackshot` with the driver loaded: they panicked anoth
 |---|---|
 | `-xeintelfbnomodes` | only the firmware's resolution and refresh rate |
 | `-xeintelfbnobl` | no brightness control |
-| `xeintelfbblmin=<0-64>` | lowest brightness, in 1/255, instead of the firmware's value |
+| `xeintelfbblmin=<0-64>` | lowest brightness, in 1/255 (13 unless the firmware's table gives another) |
 | `-xeintelfboff` | the panel stays on Apple's basic framebuffer |

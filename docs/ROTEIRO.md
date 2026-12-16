@@ -166,9 +166,10 @@ reconhecida (EDID completo, 120 Hz); faltava o kext oferecer o resto.
 - **Resultado (3º boot, 19:07):** brilho, troca de Hz e de resolução funcionam; o usuário achou o sistema bem mais
   responsivo desde o início. Registro: `F19T0738: generic curve added`, 5 tamanhos e 4 taxas, o painel aceita ignorar o MSA
   (DPCD 007 = c0). 0 quadros recusados, 0 hang. Defeito: no mínimo da barra a tela apagava.
-- **Mínimo do brilho (0.15, falta testar):** o primeiro nível da curva era 0, o mesmo valor que desliga a tela. Agora é 1,
+- **Mínimo do brilho (0.15, confirmado pelo usuário no boot de 16/12):** o primeiro nível da curva era 0, o mesmo valor que desliga a tela. Agora é 1,
   e os níveis começam no mínimo que o firmware da máquina declara na VBT, lida do OpRegion (aqui 13/255, o mesmo do i915);
-  sem VBT legível, 13/255. Ajuste manual: boot-arg `xeintelfbblmin=<0-64>`. Teste fora do kernel: `harness/vbt_min.cpp`.
+  sem VBT legível, 13/255. No boot, a leitura da VBT falhou (`firmware table -1`) e valeu o 13/255 de reserva, igual ao
+  da tabela. Suspeita: o teste de alinhamento do ASLS em `vbtMinBrightness`, que o i915 não faz. Corrigir na próxima versão. Ajuste manual: boot-arg `xeintelfbblmin=<0-64>`. Teste fora do kernel: `harness/vbt_min.cpp`.
 - **Outras placas (0.14):** o brilho só ligava em display 12 (Tiger/Rocket Lake, Alder/Raptor Lake-S).
   Agora vale para todas as gerações do kext: usa o controlador PWM que o firmware deixou ligado (são dois do Ice Point em
   diante). Painel com brilho só por AUX ainda não é atendido. O `tools/report.sh` passou a trazer o que o kext decidiu.

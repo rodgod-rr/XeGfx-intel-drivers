@@ -9,7 +9,9 @@ history is WTLIntelGfx's. Kexts: XeGfx 0.0.48, XeGfxAccel 0.9, XeGfxAGDC 0.1.1, 
 
 - Runs beside the daily drivers: the kexts match only the fake device ID of a separate test EFI.
 - Brightness on any panel: AppleBacklight gives up on panels outside Apple's table, so the kext adds a curve itself. The
-  lowest step is the minimum in the machine's own VBT, as in i915, instead of the value that switches the screen off.
+  lowest step no longer switches the screen off: it is 13/255. The kext should take the minimum from the machine's VBT, as
+  i915 does, but could not read that table on the G15, so it used its built-in 13/255, which is also what the G15's table
+  says. `XeFBBrightnessMin` in the I/O registry shows "firmware table -1" when this happens.
 - Refresh rates within the EDID's range (120, 90, 60 and 48 Hz here) and smaller resolutions through the pipe scaler.
 - Full screen video no longer takes WindowServer down: the layer stays on the Metal path.
 - Faster start: shader translation folds the QuartzCore constants (NullMoth `ce9fe2a`), one surface mark per commit
