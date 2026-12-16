@@ -64,7 +64,7 @@ static void xifbGuardClear()
 // kmutil places a kext in a kernel collection only with a _kmod_info symbol (Xcode generates it; this build does not)
 #include <mach/kmod.h>
 extern "C" kern_return_t _start(kmod_info_t *ki, void *d); extern "C" kern_return_t _stop(kmod_info_t *ki, void *d);
-extern "C" { KMOD_EXPLICIT_DECL(org.watchthelight.XeGfxIntelFB, "0.14", _start, _stop) }
+extern "C" { KMOD_EXPLICIT_DECL(org.watchthelight.XeGfxIntelFB, "0.15", _start, _stop) }
 extern "C" kern_return_t _start(kmod_info_t *ki, void *d) { return KERN_SUCCESS; }
 extern "C" kern_return_t _stop(kmod_info_t *ki, void *d)  { return KERN_SUCCESS; }
 
@@ -138,6 +138,7 @@ static bool xifbReadEdid(uint8_t *edid, int *len)
     *len = want;
     return true;
 }
+#include "xifb_vbt.h"
 #include "../XeGfxAGDC/nvrm-agdc-k5.h"   // the timing record XeGfxAGDC reads from this framebuffer ("NVRMTiming")
 
 // pipe A's frame counter over about half a second: the refresh rate the firmware's mode runs at, in 16.16
@@ -226,9 +227,10 @@ static void xifbTimingRecord(const uint8_t *d, uint32_t *t)
 // Apple's own panels. Any other panel falls to the 8 byte "Default" entry, and there AppleIntelPanel::setDisplay (180.12)
 // hands a null object to its ApplePanel dictionary and returns false: no "brightness" parameter, so no slider and dead
 // keys. The entry has to exist before that lookup, and 'bklt' is asked just before it. This is WhateverGreen's generic
-// 16 bit curve for PNLF _UID 19 (kern_weg.cpp, BSD-3-Clause, acidanthera; see NOTICE): a count, then 17 levels.
+// 16 bit curve for PNLF _UID 19 (kern_weg.cpp, BSD-3-Clause, acidanthera; see NOTICE): a count, then 17 levels. Its lowest level was 0, which is also what macOS sends to switch the
+// panel off, so the slider's bottom went dark; it is 1 here, and blDuty() turns 1 into the panel's own minimum.
 static const uint8_t xifbBlCurve[] = {
-    0x00, 0x11, 0x00, 0x00, 0x02, 0x8f, 0x03, 0x53, 0x04, 0x5a, 0x05, 0xa1, 0x07, 0xae, 0x0a, 0x3d, 0x0e, 0x14,
+    0x00, 0x11, 0x00, 0x01, 0x02, 0x8f, 0x03, 0x53, 0x04, 0x5a, 0x05, 0xa1, 0x07, 0xae, 0x0a, 0x3d, 0x0e, 0x14,
     0x13, 0x74, 0x1a, 0x5e, 0x24, 0x18, 0x31, 0xa9, 0x44, 0x59, 0x5e, 0x76, 0x83, 0x11, 0xb6, 0xc7, 0xff, 0x7b };
 
 // Display modes. The boot NDRV knows one, the firmware's. Two things can change without a modeset, both latched at the
@@ -355,7 +357,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         wr(XIFB_CUR_BASE, XIFB_CUR_GGTT);                // arms CTL, POS, WM and BUF_CFG
     }
     SInt32 fCurX = 0, fCurY = 0; bool fCurVis = false, fCurImg = false;
-    uint32_t fBlCtl = XIFB_BL_CTL, fBlPeriod = 0;                          // 0: no backlight control, the display stays an external one
+    uint32_t fBlCtl = XIFB_BL_CTL, fBlPeriod = 0, fBlMin = 0;                          // 0: no backlight control, the display stays an external one
     uint32_t fT[NVK5_TIMING_WORDS] = {};             // the panel's detailed timing from its EDID
     bool fTimingOk = false;
     struct Vbl { IOFBInterruptProc proc; OSObject *target; void *ref; volatile bool on; };
@@ -533,9 +535,45 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
              ((fRate[m & 15].hz16 & 0xffff) * 100) >> 16);
         return kIOReturnSuccess;
     }
+    // levels 1-65535 spread over what the panel can show, from the firmware's minimum up; 0 is off (i915's scale())
+    uint32_t blDuty(uint64_t level) const {
+        if (!level) return 0;
+        return fBlMin + (uint32_t)((level > XIFB_BL_MAX ? XIFB_BL_MAX : level) * (fBlPeriod - fBlMin) / XIFB_BL_MAX);
+    }
+    uint32_t blLevel(uint32_t duty) const {
+        if (!duty) return 0;
+        if (duty > fBlPeriod) duty = fBlPeriod;
+        const uint32_t l = duty <= fBlMin ? 1 : (uint32_t)((uint64_t)(duty - fBlMin) * XIFB_BL_MAX / (fBlPeriod - fBlMin));
+        return l ? l : 1;
+    }
+    static bool physCopy(uint64_t pa, uint8_t *to, uint32_t n) {
+        IODeviceMemory *m = IODeviceMemory::withRange(pa, n); if (!m) return false;
+        IOMemoryMap *map = m->map(kIOMapReadOnly); m->release(); if (!map) return false;
+        volatile const uint8_t *s = (volatile const uint8_t *)map->getVirtualAddress();
+        for (uint32_t i = 0; i < n; i++) to[i] = s[i];
+        map->release(); return true;
+    }
+    // the VBT in the firmware's OpRegion: at its raw VBT address when it gives one, else in mailbox 4 (intel_opregion_setup)
+    int vbtMinBrightness(IOPCIDevice *pci) {
+        const uint32_t asls = pci ? pci->configRead32(0xfc) : 0;
+        if (!asls || asls == ~0u || (asls & 0xfff)) return -1;
+        const uint32_t rs = 8192; int min = -1;
+        uint8_t *r = (uint8_t *)IOMalloc(rs); if (!r) return -1;
+        if (physCopy(asls, r, rs) && !memcmp(r, "IntelGraphicsMem", 16)) {
+            const uint32_t major = r[0x17], minor = r[0x16], n = xifbLe(r + 0x3c2, 4);
+            uint64_t pa = (uint64_t)xifbLe(r + 0x3be, 4) << 32 | xifbLe(r + 0x3ba, 4);
+            if (major >= 2 && (xifbLe(r + 0x58, 4) & 4) && pa && n >= 64 && n <= (1u << 20)) {
+                if (major > 2 || minor >= 1) pa += asls;             // 2.0 gives a physical address, later ones an offset
+                if (uint8_t *v = (uint8_t *)IOMalloc(n)) { if (physCopy(pa, v, n)) min = xifbVbtMinBrightness(v, n); IOFree(v, n); }
+            }
+            if (min < 0) min = xifbVbtMinBrightness(r + 0x400, 0x1800);
+        }
+        IOFree(r, rs);
+        return min;
+    }
     // every generation this kext matches has this PWM (i915: cnp_pwm_funcs from Cannon Point on). What decides is what the
     // firmware left running, not the model: no PWM running means a panel dimmed another way, or no panel
-    void blSetup() {
+    void blSetup(IOPCIDevice *pci) {
         int off = 0;
         if (PE_parse_boot_argn("-xeintelfbnobl", &off, sizeof off)) { note("XeFBBrightness", "off by boot-arg"); return; }
         if (!fR) return;
@@ -543,6 +581,12 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
             const uint32_t ctl = rd(b), period = rd(b + 4);
             if (ctl == ~0u || !(ctl & (1u << 31)) || !period || period == ~0u) continue;
             fBlCtl = b; fBlPeriod = period;
+            // at most a quarter, as i915 guards against tables that say 255; 13/255 where the firmware says nothing
+            const int vbt = vbtMinBrightness(pci); uint32_t min = vbt < 0 ? 13 : (uint32_t)vbt;
+            PE_parse_boot_argn("xeintelfbblmin", &min, sizeof min);
+            if (min > 64) min = 64;
+            fBlMin = (uint32_t)((uint64_t)min * period / 255);
+            note("XeFBBrightnessMin", "%u/255 (firmware table %d), duty %u", min, vbt, fBlMin);
             note("XeFBBrightness", "PWM %05x ready: period %u, duty %u; waiting for AppleBacklight (PNLF device)", b, period, rd(b + 8));
             return;
         }
@@ -600,8 +644,7 @@ public:
     IOReturn getAttribute(IOSelect attr, uintptr_t *value) override {
         if (attr == kIOHardwareCursorAttribute) { if (value) *value = fCurReady; return kIOReturnSuccess; }
         if (fBlPeriod && attr == XIFB_ATTR_BKSV && value) {
-            uint64_t duty = rd(fBlCtl + 8); if (duty > fBlPeriod) duty = fBlPeriod;
-            *value = (uintptr_t)(duty * XIFB_BL_MAX / fBlPeriod);
+            *value = blLevel(rd(fBlCtl + 8));
             return kIOReturnSuccess;
         }
         return IONDRVFramebuffer::getAttribute(attr, value);
@@ -708,7 +751,7 @@ public:
                 }
         }
         if (!curSetup()) fCurReady = false;
-        blSetup();
+        blSetup(OSDynamicCast(IOPCIDevice, provider));
         modeSetup();
         if (!fVblLock) fVblLock = IOLockAlloc();
         return IONDRVFramebuffer::start(provider);
@@ -789,8 +832,7 @@ public:
     }
     IOReturn setAttributeForConnection(IOIndex ci, IOSelect attr, uintptr_t value) override {
         if (fBlPeriod && attr == XIFB_ATTR_BKLT) {
-            const uint64_t level = value > XIFB_BL_MAX ? XIFB_BL_MAX : value;
-            wr(fBlCtl + 8, (uint32_t)(level * fBlPeriod / XIFB_BL_MAX));
+            wr(fBlCtl + 8, blDuty(value));
             return kIOReturnSuccess;
         }
         return IONDRVFramebuffer::setAttributeForConnection(ci, attr, value);

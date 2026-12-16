@@ -147,7 +147,7 @@ Mesmo boot, sistema calmo, uma rodada de 6 repetições por modo (`janelas 6`), 
 - No início pesado a espera pela GPU estourou 100 ms 62 vezes (também acontecia antes); nesses casos o quadro vai para a tela possivelmente incompleto.
 - Boot frio, com a etiqueta nova do cache: WindowServer calmo só aos 7 min 23 s. Falta o segundo boot para provar o cache.
 
-### Tela: brilho, Hz e resoluções (XeGfxIntelFB 0.13, compilado, falta testar no boot)
+### Tela: brilho, Hz e resoluções (XeGfxIntelFB 0.13, confirmado pelo usuário no 3º boot)
 
 No 2º boot a barra de brilho não mexia, só havia 1920x1080 e 960x540 e não dava para escolher Hz. A tela era
 reconhecida (EDID completo, 120 Hz); faltava o kext oferecer o resto.
@@ -163,7 +163,13 @@ reconhecida (EDID completo, 120 Hz); faltava o kext oferecer o resto.
   mesma memória e com a mesma largura de linha; o escalador do pipe A amplia. O XeGfxAccel passou a perguntar o tamanho
   atual a cada quadro. HiDPI continua só no tamanho nativo (960x540): um intermediário, como 1280x720 HiDPI, pede um
   quadro maior que o painel e memória nova.
-- **Outras placas (0.14, ainda não instalada):** o brilho só ligava em display 12 (Tiger/Rocket Lake, Alder/Raptor Lake-S).
+- **Resultado (3º boot, 19:07):** brilho, troca de Hz e de resolução funcionam; o usuário achou o sistema bem mais
+  responsivo desde o início. Registro: `F19T0738: generic curve added`, 5 tamanhos e 4 taxas, o painel aceita ignorar o MSA
+  (DPCD 007 = c0). 0 quadros recusados, 0 hang. Defeito: no mínimo da barra a tela apagava.
+- **Mínimo do brilho (0.15, falta testar):** o primeiro nível da curva era 0, o mesmo valor que desliga a tela. Agora é 1,
+  e os níveis começam no mínimo que o firmware da máquina declara na VBT, lida do OpRegion (aqui 13/255, o mesmo do i915);
+  sem VBT legível, 13/255. Ajuste manual: boot-arg `xeintelfbblmin=<0-64>`. Teste fora do kernel: `harness/vbt_min.cpp`.
+- **Outras placas (0.14):** o brilho só ligava em display 12 (Tiger/Rocket Lake, Alder/Raptor Lake-S).
   Agora vale para todas as gerações do kext: usa o controlador PWM que o firmware deixou ligado (são dois do Ice Point em
   diante). Painel com brilho só por AUX ainda não é atendido. O `tools/report.sh` passou a trazer o que o kext decidiu.
 - **Para ler o resultado:** `ioreg -lw0 -r -c XeGfxIntelFramebuffer -d1 | grep XeFB`.
