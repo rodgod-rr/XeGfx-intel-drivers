@@ -163,6 +163,9 @@ reconhecida (EDID completo, 120 Hz); faltava o kext oferecer o resto.
   mesma memória e com a mesma largura de linha; o escalador do pipe A amplia. O XeGfxAccel passou a perguntar o tamanho
   atual a cada quadro. HiDPI continua só no tamanho nativo (960x540): um intermediário, como 1280x720 HiDPI, pede um
   quadro maior que o painel e memória nova.
+- **Outras placas (0.14, ainda não instalada):** o brilho só ligava em display 12 (Tiger/Rocket Lake, Alder/Raptor Lake-S).
+  Agora vale para todas as gerações do kext: usa o controlador PWM que o firmware deixou ligado (são dois do Ice Point em
+  diante). Painel com brilho só por AUX ainda não é atendido. O `tools/report.sh` passou a trazer o que o kext decidiu.
 - **Para ler o resultado:** `ioreg -lw0 -r -c XeGfxIntelFramebuffer -d1 | grep XeFB`.
 - **Saída de emergência:** ligar sem o pendrive, ou boot-args `-xeintelfbnomodes` (modos) e `-xeintelfbnobl` (brilho).
 

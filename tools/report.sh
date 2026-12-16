@@ -9,6 +9,8 @@ echo "macOS    $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
 echo "GPUs"; ioreg -r -c IOPCIDevice -d1 -w0 2>/dev/null | awk '/<class IOPCIDevice/{v=d=c=""} /"vendor-id" =/{v=$NF} /"device-id" =/{d=$NF} /"class-code" =/{c=$NF}
   /^[ |]*}$/{ if (c ~ /^<0000(03|38)/ || c ~ /^<00[0-9a-f][0-9a-f]03/) print "  vendor " v " device " d " class " c }' | sort -u
 echo "screens"; system_profiler SPDisplaysDataType 2>/dev/null | grep -E '^ +(Resolution|UI Looks like|Connection Type|Metal Support|Metal|Chipset Model|Device ID):' | sed 's/^ */  /'
+echo "panel"; ioreg -lw0 -r -c XeGfxIntelFramebuffer -d1 2>/dev/null | grep -oE '"XeFB[A-Za-z]+" = "[^"]*"' | sed 's/^/  /'
+ioreg -rc AppleIntelPanelA -d1 2>/dev/null | grep -q AppleIntelPanelA && echo "  PNLF backlight device: yes" || echo "  PNLF backlight device: no"
 echo "boot args (xegfx only): $(s kern.bootargs | tr ' ' '\n' | grep -E '^-?xe(gfx|intelfb)' | tr '\n' ' ')"
 echo "kexts"; kmutil showloaded 2>/dev/null | grep -oE '(org\.watchthelight|com\.nullmoth)\.[A-Za-z.]+ \([^)]*\)' | sed 's/^/  /'
 echo "counters"; sysctl -a 2>/dev/null | grep -E '^debug\.(xegfx|nvaccel)_' | grep -vE '^debug\.xegfx_log' | cut -c1-200 | sed 's/^/  /'

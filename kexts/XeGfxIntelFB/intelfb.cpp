@@ -64,7 +64,7 @@ static void xifbGuardClear()
 // kmutil places a kext in a kernel collection only with a _kmod_info symbol (Xcode generates it; this build does not)
 #include <mach/kmod.h>
 extern "C" kern_return_t _start(kmod_info_t *ki, void *d); extern "C" kern_return_t _stop(kmod_info_t *ki, void *d);
-extern "C" { KMOD_EXPLICIT_DECL(org.watchthelight.XeGfxIntelFB, "0.13", _start, _stop) }
+extern "C" { KMOD_EXPLICIT_DECL(org.watchthelight.XeGfxIntelFB, "0.14", _start, _stop) }
 extern "C" kern_return_t _start(kmod_info_t *ki, void *d) { return KERN_SUCCESS; }
 extern "C" kern_return_t _stop(kmod_info_t *ki, void *d)  { return KERN_SUCCESS; }
 
@@ -216,9 +216,8 @@ static void xifbTimingRecord(const uint8_t *d, uint32_t *t)
 // framebuffer says it has a built-in LCD: IOGraphics attaches AppleBacklightDisplay, and AppleBacklight's panel
 // handler (matched on the PNLF ACPI device) talks to the framebuffer through the 'bklt' and 'bksv' attributes.
 // Brightness keys, the Displays slider and dimming all go through that.
-#define XIFB_BL_CTL     0xc8250                      // bit 31: PWM enabled
-#define XIFB_BL_PERIOD  0xc8254
-#define XIFB_BL_DUTY    0xc8258
+#define XIFB_BL_CTL     0xc8250                      // bit 31: PWM enabled; period at +4, duty at +8
+#define XIFB_BL_STEP    0x100                        // a second controller on Ice Point and later PCHs
 #define XIFB_BL_MAX     0xffffu                      // AppleBacklight keeps its level table in 16 bits
 #define XIFB_ATTR_BKLT  0x626b6c74u                  // 'bklt'
 #define XIFB_ATTR_BKSV  0x626b7376u                  // 'bksv'
@@ -356,7 +355,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         wr(XIFB_CUR_BASE, XIFB_CUR_GGTT);                // arms CTL, POS, WM and BUF_CFG
     }
     SInt32 fCurX = 0, fCurY = 0; bool fCurVis = false, fCurImg = false;
-    uint32_t fBlPeriod = 0;                          // 0: no backlight control, the display stays an external one
+    uint32_t fBlCtl = XIFB_BL_CTL, fBlPeriod = 0;                          // 0: no backlight control, the display stays an external one
     uint32_t fT[NVK5_TIMING_WORDS] = {};             // the panel's detailed timing from its EDID
     bool fTimingOk = false;
     struct Vbl { IOFBInterruptProc proc; OSObject *target; void *ref; volatile bool on; };
@@ -534,17 +533,20 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
              ((fRate[m & 15].hz16 & 0xffff) * 100) >> 16);
         return kIOReturnSuccess;
     }
-    // only where it was verified (display 12) and only if the firmware left the PWM running
+    // every generation this kext matches has this PWM (i915: cnp_pwm_funcs from Cannon Point on). What decides is what the
+    // firmware left running, not the model: no PWM running means a panel dimmed another way, or no panel
     void blSetup() {
         int off = 0;
-        if (PE_parse_boot_argn("-xeintelfbnobl", &off, sizeof off) || !fR || !isDisplay12()) return;
-        const uint32_t ctl = rd(XIFB_BL_CTL), period = rd(XIFB_BL_PERIOD);
-        if (!(ctl & (1u << 31)) || !period || period == ~0u) {
-            XIFBLOG("backlight off: PWM not as expected (ctl %08x period %u)", ctl, period);
+        if (PE_parse_boot_argn("-xeintelfbnobl", &off, sizeof off)) { note("XeFBBrightness", "off by boot-arg"); return; }
+        if (!fR) return;
+        for (uint32_t b = XIFB_BL_CTL; b <= XIFB_BL_CTL + XIFB_BL_STEP; b += XIFB_BL_STEP) {
+            const uint32_t ctl = rd(b), period = rd(b + 4);
+            if (ctl == ~0u || !(ctl & (1u << 31)) || !period || period == ~0u) continue;
+            fBlCtl = b; fBlPeriod = period;
+            note("XeFBBrightness", "PWM %05x ready: period %u, duty %u; waiting for AppleBacklight (PNLF device)", b, period, rd(b + 8));
             return;
         }
-        fBlPeriod = period;
-        XIFBLOG("backlight ready: PWM period %u, duty %u", period, rd(XIFB_BL_DUTY));
+        note("XeFBBrightness", "off: no PWM left running by the firmware (%08x, %08x)", rd(XIFB_BL_CTL), rd(XIFB_BL_CTL + XIFB_BL_STEP));
     }
 public:
     IOItemCount getDisplayModeCount() override { return modesOn() ? fSizes * fRates : IONDRVFramebuffer::getDisplayModeCount(); }
@@ -598,7 +600,7 @@ public:
     IOReturn getAttribute(IOSelect attr, uintptr_t *value) override {
         if (attr == kIOHardwareCursorAttribute) { if (value) *value = fCurReady; return kIOReturnSuccess; }
         if (fBlPeriod && attr == XIFB_ATTR_BKSV && value) {
-            uint64_t duty = rd(XIFB_BL_DUTY); if (duty > fBlPeriod) duty = fBlPeriod;
+            uint64_t duty = rd(fBlCtl + 8); if (duty > fBlPeriod) duty = fBlPeriod;
             *value = (uintptr_t)(duty * XIFB_BL_MAX / fBlPeriod);
             return kIOReturnSuccess;
         }
@@ -788,7 +790,7 @@ public:
     IOReturn setAttributeForConnection(IOIndex ci, IOSelect attr, uintptr_t value) override {
         if (fBlPeriod && attr == XIFB_ATTR_BKLT) {
             const uint64_t level = value > XIFB_BL_MAX ? XIFB_BL_MAX : value;
-            wr(XIFB_BL_DUTY, (uint32_t)(level * fBlPeriod / XIFB_BL_MAX));
+            wr(fBlCtl + 8, (uint32_t)(level * fBlPeriod / XIFB_BL_MAX));
             return kIOReturnSuccess;
         }
         return IONDRVFramebuffer::setAttributeForConnection(ci, attr, value);

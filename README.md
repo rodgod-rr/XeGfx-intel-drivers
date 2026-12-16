@@ -38,6 +38,8 @@ On the Dell G15 5530, built from this repository:
 | GPU hang from [WhateverXe #239](https://github.com/b00t0x/WhateverXe/issues/239) | not seen in one 10 minute reproducer run |
 | `spindump` / `stackshot` | panicked gupaixao's machine twice, cause unknown |
 
+The display code takes its modes from the panel's own EDID and its limits from what the firmware left running, so it is not tied to this laptop. Brightness also needs a `PNLF` device in ACPI (the usual `SSDT-PNLF`). Results from other Intel machines are welcome, good or bad: run `bash tools/report.sh > report.txt` and open a test report.
+
 What to test next, and in which order: [docs/ROTEIRO.md](docs/ROTEIRO.md) (Portuguese).
 
 ## What is here
