@@ -17,7 +17,7 @@ if os.environ.get("NO_LINKCHECK"):
     if new:
         sys.exit("STOP: not in the saved export list, the kernel collection has to be read for: " + " ".join(new))
 else:
-    sys.path.insert(0, os.path.expanduser("~/src/kcabi"))
+    sys.path.insert(0, os.environ.get("XEGFX_KCABI", os.path.expanduser("~/src/kcabi")))
     import kcfile, linkcheck
     exp = linkcheck.exported(kcfile.KC("/System/Library/KernelCollections/BootKernelExtensions.kc"))
     os.makedirs(os.path.dirname(CACHE), exist_ok=True)

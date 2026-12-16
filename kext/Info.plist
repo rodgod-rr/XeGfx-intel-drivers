@@ -29,7 +29,7 @@
 			<key>IOProviderClass</key>
 			<string>IOPCIDevice</string>
 			<key>IOPCIPrimaryMatch</key>
-			<string>0xa78b8086</string>
+			<string>0xffff8086</string>
 		</dict>
 		<key>XeGfxResident</key>
 		<dict>

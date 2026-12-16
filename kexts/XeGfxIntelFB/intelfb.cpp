@@ -398,8 +398,10 @@ public:
         return kIOReturnSuccess;
     }
     IOService *probe(IOService *provider, SInt32 *score) override {
-        int off = 0;
+        int off = 0, on = 0;
         if (PE_parse_boot_argn("-xeintelfboff", &off, sizeof off)) { XIFBLOG("off by boot-arg"); return nullptr; }
+        // g15: the kexts stay installed beside Apple's Intel driver, which owns the panel on a normal boot
+        if (!PE_parse_boot_argn("xegfxboot", &on, sizeof on) || on != 1) return nullptr;
         if (xifbGuardTripped()) { XIFBLOG("boot guard tripped (two starts without WindowServer): declining"); return nullptr; }
         return IONDRVFramebuffer::probe(provider, score);
     }

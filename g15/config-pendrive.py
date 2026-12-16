@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""config.plist do pendrive do XeGfx a partir do config do dia a dia (que so e lido).
+config-pendrive.py preparar|manual|nativo|arg|sem-arg|ver <entrada> <saida> [boot-arg]"""
+import os, plistlib, sys
+modo, ent, sai = sys.argv[1:4]
+extra = sys.argv[4] if len(sys.argv) > 4 else ''
+G = '7C436110-AB2A-4BBB-A880-FE41995C9F82'; IG = 'PciRoot(0x0)/Pci(0x2,0x0)'; LPC = 'PciRoot(0x0)/Pci(0x1F,0x0)'
+with open(ent, 'rb') as f: d = plistlib.load(f)
+nv = d['NVRAM']['Add'][G]; dp = d.setdefault('DeviceProperties', {}).setdefault('Add', {})
+ba = nv.get('boot-args', '').split()
+nome = lambda x: x.split('=')[0]
+pronto = '-g15xegfx' in ba
+if modo != 'preparar' and not pronto:
+    sys.exit('este config nao e o do pendrive do XeGfx')
+if modo == 'preparar':
+    if pronto: sys.exit('a EFI do disco esta com o config do XeGfx? pare e confira')
+    # sem isto o boot normal herdaria pela NVRAM os boot-args do pendrive
+    if 'boot-args' not in d['NVRAM'].get('Delete', {}).get(G, []):
+        sys.exit('a EFI do disco nao lista boot-args em NVRAM/Delete: o boot normal herdaria os do pendrive. Parei.')
+    for k in d['Kernel']['Add']:
+        if k['BundlePath'].startswith(('WhateverXe', 'WhateverGreen', 'XeGuC', 'NootedBlue')) and k.get('Enabled'):
+            k['Enabled'] = False; print('desligado:', k['BundlePath'])
+    for b in d['Kernel'].get('Block', []):
+        if b.get('Identifier') == 'com.apple.iokit.IONDRVSupport' and b.get('Enabled'):
+            b['Enabled'] = False; print('liberado: IONDRVSupport')
+    # nenhum driver da Apple casa com ffff; os do XeGfx so casam com ele e leem o ID real (A78B) no espaco PCI
+    dp[IG] = {'device-id': b'\xff\xff\x00\x00'}
+    dp.setdefault(LPC, {})['g15-origem'] = 'pendrive-xegfx'
+    d['Misc']['Boot']['LauncherOption'] = 'Disabled'
+    fora = ('wex', '-wex', 'xeguc', '-xeguc', 'igfx', '-igfx', 'nvfb', 'nvaccel', 'nvrm', 'nvreg', '-nvoff', '-g15egpu', '-g15fan-rtxpm', '-allow3d')
+    ba = [x for x in ba if not x.startswith(fora)] + ['-nvoff', 'nvfb=0', 'nvaccel=0', '-g15xegfx']
+elif modo == 'manual': ba = [x for x in ba if nome(x) != 'xegfxboot']
+elif modo == 'nativo': ba = [x for x in ba if nome(x) != 'xegfxboot'] + ['xegfxboot=1']
+elif modo in ('arg', 'sem-arg'):
+    if not extra or ' ' in extra or nome(extra) in ('-g15xegfx', 'xegfxboot'): sys.exit('diga um boot-arg')
+    ba = [x for x in ba if nome(x) != nome(extra)] + ([extra] if modo == 'arg' else [])
+print('modo:', 'nativo' if 'xegfxboot=1' in ba else 'manual'); print('boot-args:', ' '.join(ba)); print('UHD:', dp.get(IG))
+if modo != 'ver':
+    nv['boot-args'] = ' '.join(ba); t = sai + '.novo'
+    with open(t, 'wb') as f: plistlib.dump(d, f, sort_keys=False)
+    os.replace(t, sai)

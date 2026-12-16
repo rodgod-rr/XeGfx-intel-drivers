@@ -30,12 +30,12 @@
 			<key>IOProviderClass</key><string>IOPCIDevice</string>
 			<!-- Intel display functions only, and only once XeGfx has set nmxgpu-claimed: without the property the
 			     personality never matches, so the live iGPU nub never gets a client that starts and fails (FLR risk). -->
-			<key>IOPCIPrimaryMatch</key><string>0x00008086&amp;0x0000ffff</string>
+			<key>IOPCIPrimaryMatch</key><string>0xffff8086</string>
 			<key>IOPCIClassMatch</key><string>0x03000000&amp;0xff000000</string>
 			<key>IOPropertyMatch</key><dict><key>nmxgpu-claimed</key><true/></dict>
 			<key>IOMatchCategory</key><string>IOAccelerator</string>
 			<key>IOProbeScore</key><integer>100</integer>
-			<key>MetalPluginName</key><string>../../../Library/GPUBundles/NVMTLDriver</string>
+			<key>MetalPluginName</key><string>../../../Library/GPUBundles/NVMTLDriverXe</string>
 			<key>MetalPluginClassName</key><string>NVMTLDevice</string>
 		</dict>
 	</dict>

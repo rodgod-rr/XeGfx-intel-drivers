@@ -110,7 +110,7 @@ __attribute__((constructor)) static void nvmtl_conf_knobs(void)
           free(dup); }
       unsetenv("NVMTL_CONF_SET"); }
     char recbuf[2048]; size_t recn = 0; recbuf[0] = 0;
-    FILE *f = fopen("/Library/GPUBundles/nvmtl/nvrm610.conf", "r");
+    FILE *f = fopen("/Library/GPUBundles/nvmtl-xe/nvrm610.conf", "r");
     if (!f) { if (forgot) nvlog("conf: forgot %u inherited knob(s); no conf file", forgot); return; }
     char line[512];
     unsigned took = 0;
@@ -134,7 +134,7 @@ __attribute__((constructor)) static void nvmtl_conf_knobs(void)
     }
     fclose(f);
     if (recn) setenv("NVMTL_CONF_SET", recbuf, 1);
-    if (took || forgot) nvlog("conf: %u knob(s) read from /Library/GPUBundles/nvmtl/nvrm610.conf, %u inherited conf knob(s) forgotten first (the environment still wins)", took, forgot);
+    if (took || forgot) nvlog("conf: %u knob(s) read from /Library/GPUBundles/nvmtl-xe/nvrm610.conf, %u inherited conf knob(s) forgotten first (the environment still wins)", took, forgot);
 }
 static int nvmtl_dontcare_clears(void) {
     static int on = -1;
@@ -3101,7 +3101,7 @@ static BOOL nvmtl_pixel_sampler_update(NSMutableDictionary *states, NSString *in
               if (s) hf = h; else hv = h;
               static NSMutableSet *saved; static os_unfair_lock sl = OS_UNFAIR_LOCK_INIT; BOOL fresh = NO;
               os_unfair_lock_lock(&sl); if (!saved) saved = [NSMutableSet new]; if (![saved containsObject:@(h)]) { [saved addObject:@(h)]; fresh = YES; } os_unfair_lock_unlock(&sl);
-              if (fresh) { NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/nvmtl/pstat"];
+              if (fresh) { NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/nvmtl-xe/pstat"];
                   [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
                   NSString *pth = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"%08x.%s.spv", h, s ? "frag" : "vert"]];
                   if (![[NSFileManager defaultManager] fileExistsAtPath:pth]) [d writeToFile:pth atomically:YES]; }
@@ -3145,7 +3145,7 @@ static BOOL nvmtl_pixel_sampler_update(NSMutableDictionary *states, NSString *in
                 NSData *d = ((NVMTLFunction *)f)->_spirv; if (!d.length) continue;
                 uint32_t h = 2166136261u; const uint8_t *b = d.bytes; for (NSUInteger i = 0; i < d.length; i++) { h ^= b[i]; h *= 16777619u; }
                 if (s) hf = h; else hv = h;
-                NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/nvmtl/pstat"];
+                NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/nvmtl-xe/pstat"];
                 NSString *pth = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"%08x.%s.spv", h, s ? "frag" : "vert"]];
                 if (![[NSFileManager defaultManager] fileExistsAtPath:pth]) {
                     [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
@@ -5343,9 +5343,9 @@ static unsigned nvmtl_xe_live_mask_r(int raw) {
     if (now - atomic_load(&checked) > 250000000ull) {
         atomic_store(&checked, now);
         struct stat st; unsigned m = 0; int fresh = 1;
-        if (stat("/Library/GPUBundles/nvmtl/xe-live", &st) == 0) {
+        if (stat("/Library/GPUBundles/nvmtl-xe/xe-live", &st) == 0) {
             if ((long)st.st_mtime == mt) fresh = 0;
-            else { mt = (long)st.st_mtime; FILE *f = fopen("/Library/GPUBundles/nvmtl/xe-live", "r");
+            else { mt = (long)st.st_mtime; FILE *f = fopen("/Library/GPUBundles/nvmtl-xe/xe-live", "r");
                    if (f) { if (fscanf(f, "%u", &m) != 1) m = 0; fclose(f); } }
         } else mt = -1;
         if (fresh && m != atomic_exchange(&mask, m)) nvlog("xe-live wait mask %u", m);

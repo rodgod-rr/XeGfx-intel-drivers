@@ -17,7 +17,7 @@ for cpp in "$ROOT"/shim/src/xnu/*.cpp; do
     -O2 -Wall -Wno-inconsistent-missing-override -Wno-deprecated-declarations -c "$cpp" -o "$O/$(basename "$cpp").o"
 done
 # firmware linked into the binary, so no daemon round trip is needed (empty table without linux-firmware)
-FW=${XEGFX_FW:-$HOME/src/xe-src/linux-firmware}
+FW=${XEGFX_FW:-${XEGFX_SRC:-$HOME/src/xe-src}/linux-firmware}
 FWS="mtl_guc_70.bin tgl_guc_70.bin tgl_huc.bin"
 { printf '.section __DATA,__const\n.p2align 3\n.globl _xg_fw_embedded\n_xg_fw_embedded:\n'
   i=0; for f in $FWS; do [ -f "$FW/$f" ] || continue
@@ -35,17 +35,16 @@ xcrun clang++ -arch x86_64 -mmacosx-version-min=15.0 -fapple-kext -nostdlib -Xli
 cp "$ROOT/kext/Info.plist" "$B/Info.plist"
 # GuC only for now: HuC and GSC need MEI (none on macOS), DMC only matters once i915 owns the display.
 # Blobs come from linux-firmware (LICENSE.i915, redistributable) and are not in this repo.
-if [ -f "$FW/mtl_guc_70.bin" ]; then
-  mkdir -p "$B/Resources"
-  cp "$FW/mtl_guc_70.bin" "$FW/tgl_guc_70.bin" "$FW/tgl_huc.bin" "$FW/LICENSE.i915" "$B/Resources/"
-fi
+for f in $FWS LICENSE.i915; do
+  [ -f "$FW/$f" ] && { mkdir -p "$B/Resources"; cp "$FW/$f" "$B/Resources/"; }
+done
 codesign -s - -f "$ROOT/out/XeGfx.kext" >/dev/null 2>&1 || true
 echo "XeGfx.kext $(stat -f %z "$B/MacOS/XeGfx") B"
 # NO_LINKCHECK=1 skips the checks that read kernel collections: none of those reads while an XeGfx kext is loaded
 # (I-116). kpi_split.py above then works from the export list it saved on an earlier run. Compare `nm -u` and
 # `nm -gU` with the last checked build instead.
 if [ -z "${NO_LINKCHECK:-}" ]; then
-python3 ~/src/kcabi/linkcheck.py "$ROOT/out/XeGfx.kext" | tail -25
+python3 "${XEGFX_KCABI:-$HOME/src/kcabi}/linkcheck.py" "$ROOT/out/XeGfx.kext" | tail -25
 # every undefined symbol must resolve from a declared, public KPI library (kmutil enforces this when it builds a
 # collection; linkcheck only knows what the kernel exports)
 python3 "$ROOT/tools/kpi_check.py" "$ROOT/out/XeGfx.kext" || exit 1
@@ -54,7 +53,7 @@ python3 "$ROOT/tools/shadow_check.py" "$ROOT/out/XeGfx.kext" || exit 1
 # and against every other macOS build's collection we have (~/abi-src/<build>/kc, see kcabi)
 for kc in "$HOME"/abi-src/*/kc/BootKernelExtensions.kc; do
   [ -f "$kc" ] || continue
-  echo -n "$(basename "$(dirname "$(dirname "$kc")")"): "; python3 ~/src/kcabi/linkcheck.py "$ROOT/out/XeGfx.kext" --kc "$kc" | tail -1
+  echo -n "$(basename "$(dirname "$(dirname "$kc")")"): "; python3 "${XEGFX_KCABI:-$HOME/src/kcabi}/linkcheck.py" "$ROOT/out/XeGfx.kext" --kc "$kc" | tail -1
   python3 "$ROOT/tools/shadow_check.py" "$ROOT/out/XeGfx.kext" --kc "$kc" | tail -1 | grep -q "ok" || {
     python3 "$ROOT/tools/shadow_check.py" "$ROOT/out/XeGfx.kext" --kc "$kc"; exit 1; }
 done

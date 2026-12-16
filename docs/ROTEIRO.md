@@ -1,41 +1,42 @@
 # Roteiro de investigação — Dell G15 5530 (`8086:a78b`)
 
-Proposta de 16/12/2026. Nada daqui foi executado ainda. Cada etapa tem um critério de saída; as etapas 3 e 4 decidem se o projeto continua.
+Proposta de 16/12/2026. As etapas 0 e 1 estão prontas no ramo `g15-pendrive`; nada foi instalado nem ligado ainda. Cada etapa tem um critério de saída; as etapas 3 e 4 decidem se o projeto continua.
 
-## 0. Isolar antes de instalar
+## 0. Isolar: só funciona pelo pendrive
 
-Não use `package/install.sh` no macOS diário, nem apontando para a EFI de um pendrive: só o `config.plist` fica no pendrive, o resto muda o volume que está rodando.
+O teste usa o mesmo macOS do dia a dia (26.7.3, 25G342). Não use `package/install.sh`: ele retira os drivers da Apple e desliga o AMFI.
 
-- **Volume:** um segundo macOS 26.7.3 (25G342) em outro volume APFS. O instalador foi testado só nesse build.
-- **EFI:** um pendrive só de teste, separado do pendrive de socorro.
-- **Kexts da NullMoth fora desse volume.** O `XeGfxAccel` declara a mesma classe (`NMXAccel`) do `NMXAccel.kext` da NullMoth e casa com a mesma GPU; os dois juntos devem colidir.
-- **AMFI:** o `set-config.py` põe `amfi=0x80` e `amfi_get_out_of_my_way=0x1`. Num sistema que usa AMFIAnchor, rever isso antes.
-- **Reinício automático:** o LaunchDaemon `com.local.g15-xegfx` restaura e reinicia sozinho se não houver imagem ou se o driver acusar hang nos 3 primeiros minutos.
+- **Casamento:** os quatro kexts só casam com `IOPCIPrimaryMatch 0xffff8086`. A EFI do pendrive põe esse `device-id` falso na UHD; o driver lê o ID real (`A78B`) no espaço PCI. No boot normal nenhum deles é carregado. Segunda trava: sem `xegfxboot=1`, tela e AGDC recusam iniciar.
+- **Separado da RTX:** plugin `NVMTLDriverXe`, pasta `/Library/GPUBundles/nvmtl-xe`, lista e caches próprios. No pendrive a RTX fica sem driver (`-nvoff`).
+- **O que é compartilhado:** a coleção auxiliar de kexts. O instalador guarda a anterior, confere que nenhum kext do dia a dia sumiu e desfaz se algo falhar. `NMXGPU`/`NMXAccel` (porte de 08/12) saem, porque usam a mesma classe, e voltam com `voltar`.
+- **AMFI:** continua ligado; tudo é assinado com a CA do G15.
 
-Pronto quando: o volume de teste inicia pelo pendrive de teste sem o XeGfx, e o diário inicia igual sem o pendrive.
-
-## 1. Compilar daqui (sem reiniciar)
+## 1. Compilar (sem reiniciar) — feito em 16/12
 
 | Fonte | Revisão |
 |---|---|
 | drm-kmod | `c16de0f` |
 | freebsd-src | `d2145e9` |
-| Mesa / libdrm | `bffd919` / `b97cbde` |
-| SDK | 15.4 (o gupaixao trocou o 15.5) |
+| Mesa / libdrm | `bffd919` / `b97cbde` + patches de `package/patches` |
+| open-gpu-kernel-modules | `615.78.08` |
+| SDK | 15.4 |
 
-- O repositório não traz as fontes nem um script que as baixe: os caminhos `~/src/xe-src` e `~/src/xe-userland` são fixos. Primeiro commit útil: um script de fontes com as revisões fixadas.
-- O `tools/link.sh` chama `~/src/kcabi/linkcheck.py`, do [WTLKcAbi](https://github.com/watchthelight-labs/WTLKcAbi): clonar ali também.
+`g15/compilar/fontes.sh`, `build/*.sh`, `g15/compilar/mesa.sh` e `g15/empacotar.sh`. Resultado: 424/424 fontes do driver, 0 arquivo só GPL, checagens de link ok; a Mesa reconhece a `8086:a78b` numa GPU simulada.
 
-Pronto quando: todas as fontes compilam, as checagens de link passam e o kext exporta os mesmos símbolos do pacote do gupaixao.
+O `mesa-on-bffd919.patch` do pacote não traz o arquivo novo `drm_shim_darwin.c`; o `fontes.sh` o tira de `userland/patches`.
 
 ## 2. Primeiro boot
 
-1. Estágios 1 a 6 à mão (`debug.xegfx_stage=N`), um por vez, guardando `debug.xegfx_log`.
-2. Depois o boot nativo (`xegfxboot=1`).
+1. `g15/instalar.sh ensaio`, depois `instalar`.
+2. Reiniciar **sem** o pendrive e conferir o uso normal (UHD, RTX, brilho, áudio).
+3. `g15/pendrive.sh formatar` e `preparar`; F12 → pendrive, modo manual: estágios 1 a 6, um por vez (`g15/estagios.sh N`).
+4. `g15/pendrive.sh nativo` e novo boot pelo pendrive.
 
-Não rodar `spindump` nem `stackshot`: houve dois panics.
+Logs em `/Library/XeGfx-G15/logs`. Não rodar `spindump` nem `stackshot`: houve dois panics.
 
-Pronto quando: três boots seguidos chegam à área de trabalho com `CONFIRMADO` no `ativo.log`, sem `GPU HANG`, `wedged` ou `resetting`.
+Para voltar: ligar sem o pendrive. Para tirar tudo: `g15/instalar.sh voltar`, que também roda no Recovery e no modo seguro.
+
+Pronto quando: três boots nativos seguidos têm `CONFIRMADO` no `guarda.log`, sem `GPU HANG`, `wedged` ou `resetting`.
 
 ## 3. O hang da #239 acontece aqui? (decide)
 

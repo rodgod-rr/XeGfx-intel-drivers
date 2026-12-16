@@ -60,8 +60,8 @@ static pthread_mutex_t g_gpu_clock_lock = PTHREAD_MUTEX_INITIALIZER;
 static inline const char *nvmtl_pick_vk(const char *staged, const char *dev) {
     return access(staged, R_OK) == 0 ? staged : dev;
 }
-#define NVMTL_LOADER nvmtl_pick_vk("/Library/GPUBundles/nvmtl/libvulkan.dylib", \
-                                   "/Library/GPUBundles/nvmtl/libvulkan.dylib")
+#define NVMTL_LOADER nvmtl_pick_vk("/Library/GPUBundles/nvmtl-xe/libvulkan.dylib", \
+                                   "/Library/GPUBundles/nvmtl-xe/libvulkan.dylib")
 /*
  * The Vulkan driver under this process's Metal device follows the GPU it runs on: NVK for NVIDIA (the NVAccel
  * accelerator), RADV for AMD and ANV for Intel (NMXAccel, the accelerator for the GPUs NMXGPU drives).
@@ -103,18 +103,18 @@ uint16_t nvmtl_vk_vendor(void)
 }
 static const char *nvmtl_vk_icd_json(void) {
     switch (nvmtl_vk_vendor()) {
-    case 0x1002: return "/Library/GPUBundles/nvmtl/radeon_icd.json";
-    case 0x8086: return "/Library/GPUBundles/nvmtl/intel_icd.json";
-    default:     return "/Library/GPUBundles/nvmtl/nvk_icd.json";
+    case 0x1002: return "/Library/GPUBundles/nvmtl-xe/radeon_icd.json";
+    case 0x8086: return "/Library/GPUBundles/nvmtl-xe/intel_icd.json";
+    default:     return "/Library/GPUBundles/nvmtl-xe/nvk_icd.json";
     }
 }
 #define NVMTL_ICD    nvmtl_vk_icd_json()
 static inline const char *nvmtl_icd_lib_path(void) {
     const char *e = getenv("NVMTL_ICD_LIB"); if (e && access(e, R_OK) == 0) return e;
     switch (nvmtl_vk_vendor()) {
-    case 0x1002: return "/Library/GPUBundles/nvmtl/libvulkan_radeon.dylib";
-    case 0x8086: return "/Library/GPUBundles/nvmtl/libvulkan_intel.dylib";
-    default:     return "/Library/GPUBundles/nvmtl/libvulkan_nouveau.dylib";
+    case 0x1002: return "/Library/GPUBundles/nvmtl-xe/libvulkan_radeon.dylib";
+    case 0x8086: return "/Library/GPUBundles/nvmtl-xe/libvulkan_intel.dylib";
+    default:     return "/Library/GPUBundles/nvmtl-xe/libvulkan_nouveau.dylib";
     }
 }
 #define NVMTL_ICD_LIB nvmtl_icd_lib_path()
@@ -4709,7 +4709,7 @@ int nvmtl_vk_cmd_dispatch_sass(nvk_cmdbuf *c,
     if (!looked) {
 
         const char *path = getenv("NVMTL_NVK_DYLIB");
-        void *h = dlopen(path && *path ? path : "/Library/GPUBundles/nvmtl/libvulkan_nouveau.dylib",
+        void *h = dlopen(path && *path ? path : "/Library/GPUBundles/nvmtl-xe/libvulkan_nouveau.dylib",
                          RTLD_NOW | RTLD_LOCAL);
         looked = 1;
         if (!h) nvlog("sass dispatch: cannot open NVK: %s", dlerror());

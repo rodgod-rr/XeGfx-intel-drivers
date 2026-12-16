@@ -4,7 +4,7 @@
 # zeroed, aligned block instead. The panic message names the next function to write.
 import os, re, subprocess
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC = os.path.expanduser("~/src/xe-src")
+SRC = os.environ.get("XEGFX_SRC", os.path.expanduser("~/src/xe-src"))
 HDRS = [os.path.join(SRC, "freebsd/sys/sys"), os.path.join(SRC, "freebsd/sys/vm"), os.path.join(SRC, "freebsd/sys/amd64/include"),
         os.path.join(SRC, "freebsd/sys/x86/include"), os.path.join(SRC, "freebsd/sys/compat/linuxkpi/common/include"),
         os.path.join(SRC, "drm-kmod/linuxkpi"), os.path.join(SRC, "drm-kmod/drivers/gpu/drm"), os.path.join(SRC, "freebsd/sys/dev/pci")]

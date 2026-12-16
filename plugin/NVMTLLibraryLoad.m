@@ -23,14 +23,14 @@ extern char **environ;
 void nvlog(const char *fmt, ...);
 
 #import <CommonCrypto/CommonDigest.h>
-#define NVMTL_AIR_OPT   "/Library/GPUBundles/nvmtl/air-opt"
+#define NVMTL_AIR_OPT   "/Library/GPUBundles/nvmtl-xe/air-opt"
 #include <unistd.h>
 static inline const char *nvmtl_pick_ll(const char *staged, const char *dev) {
     return access(staged, R_OK) == 0 ? staged : dev;
 }
 #ifndef NVMTL_XLATE_LIB
-#define NVMTL_XLATE_LIB nvmtl_pick_ll("/Library/GPUBundles/nvmtl/libnvmtl_translate.dylib", \
-                                      "/Library/GPUBundles/nvmtl/libnvmtl_translate.dylib")
+#define NVMTL_XLATE_LIB nvmtl_pick_ll("/Library/GPUBundles/nvmtl-xe/libnvmtl_translate.dylib", \
+                                      "/Library/GPUBundles/nvmtl-xe/libnvmtl_translate.dylib")
 #endif
 
 typedef int (*nvmtl_translate_fn)(const char *ll, const char *stage, uint8_t **out, size_t *out_len, char *err, size_t err_len);
@@ -145,7 +145,7 @@ static int nvmtl_xlate_ready(void) {
 }
 
 #ifndef NVMTL_AIRCACHE_DIR
-#define NVMTL_AIRCACHE_DIR "/Library/GPUBundles/nvmtl/aircache"
+#define NVMTL_AIRCACHE_DIR "/Library/GPUBundles/nvmtl-xe/aircache"
 #endif
 
 static _Atomic unsigned long gAirHit, gAirMiss, gAirStored;
@@ -158,16 +158,16 @@ static NSString *nvmtl_aircache_dir(void) {
         if (access(NVMTL_AIRCACHE_DIR, W_OK) == 0) { dir = @NVMTL_AIRCACHE_DIR; return; }
         NSArray *c = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
         NSString *base = c.count ? c[0] : NSTemporaryDirectory();
-        dir = [base stringByAppendingPathComponent:@"nvmtl/aircache"];
+        dir = [base stringByAppendingPathComponent:@"nvmtl-xe/aircache"];
         [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
         if (access(dir.fileSystemRepresentation, W_OK) != 0) {
             char ucd[PATH_MAX];
             const size_t n = confstr(_CS_DARWIN_USER_CACHE_DIR, ucd, sizeof ucd);
-            NSString *alt = (n > 0 && n <= sizeof ucd) ? [@(ucd) stringByAppendingPathComponent:@"nvmtl/aircache"] : nil;
+            NSString *alt = (n > 0 && n <= sizeof ucd) ? [@(ucd) stringByAppendingPathComponent:@"nvmtl-xe/aircache"] : nil;
             if (alt) [[NSFileManager defaultManager] createDirectoryAtPath:alt withIntermediateDirectories:YES attributes:nil error:nil];
             if (alt && access(alt.fileSystemRepresentation, W_OK) == 0) dir = alt;
             else {
-                dir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"nvmtl/aircache"];
+                dir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"nvmtl-xe/aircache"];
                 [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
             }
         }
@@ -403,13 +403,13 @@ static NSString *nvmtl_spvcache_dir(void) {
     static NSString *dir; static dispatch_once_t once;
     dispatch_once(&once, ^{
         NSString *beside = [[nvmtl_aircache_dir() stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"spvcache"];
-        NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:@"nvmtl/spvcache"];
+        NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:@"nvmtl-xe/spvcache"];
         // <wtl>
         // WindowServer's sandbox allows writes only inside its own named folders (…/C/WindowServer, …/T/WindowServer):
         // both folders above refused it, so it translated every CoreAnimation shader again on each boot (seen on Tahoe).
         NSString *own = nil;
         { char ucd[PATH_MAX]; const size_t n = confstr(_CS_DARWIN_USER_CACHE_DIR, ucd, sizeof ucd);
-          if (n > 0 && n <= sizeof ucd) own = [[@(ucd) stringByAppendingPathComponent:@(getprogname())] stringByAppendingPathComponent:@"nvmtl/spvcache"]; }
+          if (n > 0 && n <= sizeof ucd) own = [[@(ucd) stringByAppendingPathComponent:@(getprogname())] stringByAppendingPathComponent:@"nvmtl-xe/spvcache"]; }
         if (nvmtl_dir_writable(beside)) { dir = beside; nvlog("spvcache: caching in %s", beside.UTF8String); }   // <wtl>
         else if (nvmtl_dir_writable(own)) { dir = own; nvlog("spvcache: %s is not writable here - caching in %s", beside.UTF8String, own.UTF8String); }
         // </wtl>

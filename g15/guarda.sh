@@ -1,0 +1,29 @@
+#!/bin/bash
+# Servico do boot pelo pendrive do XeGfx (boot-arg -g15xegfx). No boot normal sai logo, sem fazer nada.
+# Guarda os logs em /Library/XeGfx-G15/logs e, no boot nativo, confirma o boot quando ha quadros na tela por 3 min.
+# Nunca reinicia a maquina: para voltar ao normal, basta ligar sem o pendrive.
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+BA=" $(sysctl -n kern.bootargs) "
+case "$BA" in *" -g15xegfx "*) ;; *) exit 0;; esac
+D=/Library/XeGfx-G15/logs/$(date +%Y%m%d-%H%M%S); mkdir -p "$D"
+diz() { echo "$(date '+%T') $*" >> "$D/guarda.log"; }
+# a guarda de boot da NVIDIA contaria as quedas do WindowServer daqui contra a RTX e a desligaria no boot normal
+launchctl bootout system/com.nullmoth.bootguard 2>/dev/null
+diz "boot-args:$BA"; diz "guardas: $(nvram -p | grep -E 'xegfx|nullmoth-nv' | tr '\t\n' '= ')"
+kmutil showloaded 2>/dev/null | grep -vE 'com\.apple\.(iokit|driver|kpi|kec|filesystems)' > "$D/kexts.txt"
+s() { sysctl -n "$1" 2>/dev/null; }
+bons=0; ws0=; case "$BA" in *" xegfxboot=1 "*) NAT=1;; *) NAT=;; esac
+for i in $(seq 1 720); do
+  ws=$(pgrep -x WindowServer | head -1); q=$(s debug.nvaccel_iop_ok)
+  sysctl -b debug.xegfx_log > "$D/xegfx.log.n" 2>/dev/null && mv -f "$D/xegfx.log.n" "$D/xegfx.log"
+  ruim=$(grep -aciE 'GPU HANG|wedged|resetting' "$D/xegfx.log" 2>/dev/null)
+  diz "estagio=$(s debug.xegfx_stage) quadros=$q falhas=$(s debug.nvaccel_iop_fail) windowserver=$ws hang=${ruim:-0}"
+  dmesg > "$D/dmesg.n" 2>/dev/null && mv -f "$D/dmesg.n" "$D/dmesg.txt"
+  if [ -n "$NAT" ]; then
+    if [ -n "$ws" ] && [ "$ws" = "$ws0" ] && [ "${q:-0}" -ge 60 ] && [ "${ruim:-0}" = 0 ]; then bons=$((bons+1)); else bons=0; fi
+    [ "$bons" = 36 ] && { nvram -d xegfx-boot-starts 2>/dev/null; diz "CONFIRMADO: area de trabalho no XeGfx por 3 min"; }
+  fi
+  ws0=$ws; [ $((i % 6)) = 0 ] && { cp /private/tmp/nvmtl*.log "$D/" 2>/dev/null
+    ioreg -r -c XeGfxBoot -d1 > "$D/boot-nativo.txt" 2>/dev/null; ioreg -r -c XeGfxResident -d1 -w0 > "$D/residente.txt" 2>/dev/null; }
+  chmod -R a+rX /Library/XeGfx-G15/logs; sync; sleep 5
+done

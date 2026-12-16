@@ -3,7 +3,7 @@
 # breaks: missing headers first, then the most common first errors. The scoreboard is the X1 progress measure.
 import argparse, collections, concurrent.futures as cf, glob, json, os, re, shlex, subprocess, sys
 
-SRC = os.path.expanduser("~/src/xe-src")
+SRC = os.environ.get("XEGFX_SRC", os.path.expanduser("~/src/xe-src"))
 KMOD = os.path.join(SRC, "drm-kmod")
 LKPI = os.path.join(SRC, "freebsd/sys/compat/linuxkpi")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -284,7 +284,7 @@ def main():
     if a.obj:
         OBJ = os.path.join(ROOT, "out/obj")
     jobs = [(m, p) for m in a.mods.split(",") for p in sources(m)]
-    with cf.ThreadPoolExecutor(max_workers=os.cpu_count()) as ex:
+    with cf.ThreadPoolExecutor(max_workers=int(os.environ.get("XEGFX_JOBS", os.cpu_count()))) as ex:
         res = list(ex.map(compile_one, jobs))
     if OBJ:
         bad = licence_gate(jobs)
