@@ -64,7 +64,7 @@ static void xifbGuardClear()
 // kmutil places a kext in a kernel collection only with a _kmod_info symbol (Xcode generates it; this build does not)
 #include <mach/kmod.h>
 extern "C" kern_return_t _start(kmod_info_t *ki, void *d); extern "C" kern_return_t _stop(kmod_info_t *ki, void *d);
-extern "C" { KMOD_EXPLICIT_DECL(org.watchthelight.XeGfxIntelFB, "0.12", _start, _stop) }
+extern "C" { KMOD_EXPLICIT_DECL(org.watchthelight.XeGfxIntelFB, "0.13", _start, _stop) }
 extern "C" kern_return_t _start(kmod_info_t *ki, void *d) { return KERN_SUCCESS; }
 extern "C" kern_return_t _stop(kmod_info_t *ki, void *d)  { return KERN_SUCCESS; }
 
@@ -109,6 +109,17 @@ static int xifbI2c(uint8_t req, const uint8_t *data, int nd, uint8_t *rx, int nr
         IODelay(500);
     }
     return -1;
+}
+// one DPCD byte over native AUX; false when the sink does not acknowledge
+static bool xifbDpcd(uint32_t addr, uint8_t *v, bool write)
+{
+    uint8_t tx[5] = { (uint8_t)((write ? 0x80 : 0x90) | (addr >> 16 & 0xf)), (uint8_t)(addr >> 8), (uint8_t)addr, 0, *v }, rx[2];
+    for (int t = 0; t < 7; t++) {
+        int n = xifbAux(tx, write ? 5 : 4, rx, write ? 1 : 2);
+        if (n >= 1 && !(rx[0] & 0xf0)) { if (write) return true; if (n == 2) { *v = rx[1]; return true; } }
+        IODelay(500);
+    }
+    return false;
 }
 static bool xifbReadEdid(uint8_t *edid, int *len)
 {
@@ -211,6 +222,48 @@ static void xifbTimingRecord(const uint8_t *d, uint32_t *t)
 #define XIFB_BL_MAX     0xffffu                      // AppleBacklight keeps its level table in 16 bits
 #define XIFB_ATTR_BKLT  0x626b6c74u                  // 'bklt'
 #define XIFB_ATTR_BKSV  0x626b7376u                  // 'bksv'
+
+// AppleIntelPanelA looks its level curve up as "F<_UID of PNLF>T<EDID product>" in its ApplePanels table, which lists
+// Apple's own panels. Any other panel falls to the 8 byte "Default" entry, and there AppleIntelPanel::setDisplay (180.12)
+// hands a null object to its ApplePanel dictionary and returns false: no "brightness" parameter, so no slider and dead
+// keys. The entry has to exist before that lookup, and 'bklt' is asked just before it. This is WhateverGreen's generic
+// 16 bit curve for PNLF _UID 19 (kern_weg.cpp, BSD-3-Clause, acidanthera; see NOTICE): a count, then 17 levels.
+static const uint8_t xifbBlCurve[] = {
+    0x00, 0x11, 0x00, 0x00, 0x02, 0x8f, 0x03, 0x53, 0x04, 0x5a, 0x05, 0xa1, 0x07, 0xae, 0x0a, 0x3d, 0x0e, 0x14,
+    0x13, 0x74, 0x1a, 0x5e, 0x24, 0x18, 0x31, 0xa9, 0x44, 0x59, 0x5e, 0x76, 0x83, 0x11, 0xb6, 0xc7, 0xff, 0x7b };
+
+// Display modes. The boot NDRV knows one, the firmware's. Two things can change without a modeset, both latched at the
+// vertical blank, so this file offers them as modes of its own:
+//  - refresh rates inside the EDID's range, by moving only the vertical total at the same pixel clock and line rate
+//    (i915's LRR path, intel_set_transcoder_timings_lrr, display 12 and later);
+//  - smaller desktops of the panel's shape, read by plane 1 from the same memory with the same pitch and enlarged to the
+//    panel by pipe A's first scaler (i915's skl_pfit_enable).
+// Boot-arg -xeintelfbnomodes leaves only the firmware's mode.
+#define XIFB_MODE_ID    0x2000                       // ours: XIFB_MODE_ID + size * 16 + rate
+#define XIFB_MAX_SIZES  5
+#define XIFB_MAX_RATES  4
+#define XIFB_HTOTAL     0x60000
+#define XIFB_VTOTAL     0x6000c
+#define XIFB_VBLANK     0x60010
+#define XIFB_PIPESRC    0x6001c
+#define XIFB_VRR_CTL    0x60420
+#define XIFB_PSR_CTL    0x60800
+#define XIFB_PSR2_CTL   0x60900
+#define XIFB_SCANLINE   0x70000
+#define XIFB_TRANSCONF  0x70008
+#define XIFB_P1_OFFSET  0x701a4
+#define XIFB_PS_POS     0x68170
+#define XIFB_PS_SIZE    0x68174
+#define XIFB_PS_CTRL    0x68180
+#define XIFB_PS_VPHASE  0x68188
+#define XIFB_PS_HPHASE  0x68194
+#define XIFB_PS2_CTRL   0x68280
+// the scaler's initial phase for one axis (skl_scaler_calc_phase, sub 1)
+static uint32_t xifbPhase(uint32_t src, uint32_t dst)
+{
+    const int32_t ph = -0x8000 + (int32_t)(((uint64_t)src << 16) / dst / 2);
+    return ph < 0 ? (((uint32_t)(0x10000 + ph) >> 2) & 0xfffeu) : ((((uint32_t)ph >> 2) & 0xfffeu) | 1u);
+}
 
 // Vblank. Apple's boot NDRV has no vertical blank interrupt, so IOGraphics never got one and macOS paced the whole
 // desktop at its 30 Hz fallback. The GPU's interrupt belongs to XeGfx, which enables pipe A's vblank for us and calls
@@ -334,6 +387,153 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         return fXe && fXeVblank && fXe->callPlatformFunction(fXeVblank, false, (void *)&XeGfxIntelFramebuffer::vblIrq, this,
                                                              (void *)(uintptr_t)on, nullptr) == kIOReturnSuccess;
     }
+    // what this driver decided about the panel, readable with ioreg (the kernel log wraps within minutes)
+    void note(const char *key, const char *fmt, ...) __attribute__((format(printf, 3, 4))) {
+        char b[160]; va_list ap; va_start(ap, fmt); vsnprintf(b, sizeof b, fmt, ap); va_end(ap);
+        setProperty(key, b); XIFBLOG("%s: %s", key, b);
+    }
+    OSDictionary *fBlPanels = nullptr;   // kept: AppleIntelPanel drops its table while it still points into it
+    void blProfile() {
+        if (fBlPanels || fEdidLen < 128) return;
+        OSDictionary *m = serviceMatching("AppleIntelPanel"); if (!m) return;
+        IOService *p = copyMatchingService(m); m->release();
+        if (!p) { note("XeFBBrightness", "no AppleIntelPanel service (PNLF device missing?)"); return; }
+        OSDictionary *tab = OSDynamicCast(OSDictionary, p->getProperty("ApplePanels"));
+        uint32_t uid = 1;                                        // what AppleIntelPanel::start uses without a _UID
+        if (IOService *dev = p->getProvider())
+            if (OSString *u = OSDynamicCast(OSString, dev->getProperty("_UID"))) uid = (uint32_t)strtoul(u->getCStringNoCopy(), nullptr, 10);
+        char key[32]; snprintf(key, sizeof key, "F%uT%04x", uid, fEdid[10] | fEdid[11] << 8);
+        if (!tab) note("XeFBBrightness", "%s: the panel table is already gone", key);
+        else if (tab->getObject(key)) note("XeFBBrightness", "%s: listed by AppleBacklight", key);
+        else {
+            OSDictionary *c = OSDictionary::withDictionary(tab);
+            OSData *d = OSData::withBytes(xifbBlCurve, sizeof xifbBlCurve);
+            if (c && d && c->setObject(key, d) && p->setProperty("ApplePanels", c)) {
+                fBlPanels = c; c->retain();
+                note("XeFBBrightness", "%s: generic curve added, PWM period %u", key, fBlPeriod);
+            }
+            if (d) d->release();
+            if (c) c->release();
+        }
+        p->release();
+    }
+
+    // --- modes (see XIFB_MODE_ID) ---
+    struct Size { uint16_t w, h; } fSize[XIFB_MAX_SIZES] = {};
+    struct Rate { uint32_t vtot, hz16; } fRate[XIFB_MAX_RATES] = {};
+    unsigned fSizes = 0, fRates = 0;             // 0 sizes: only the boot driver's mode
+    IODisplayModeID fBase = 0;                   // the boot driver's mode: size 0 at rate 0
+    IOPixelInformation fBasePi = {};
+    volatile uint32_t fMode = 0;                 // size * 16 + rate on the panel now
+    bool fMsaIgnore = false, fAsking = false;
+    IOSimpleLock *fModeLock = nullptr;
+    // EDID display range limits, only as i915 takes them: EDID 1.4 with continuous frequency, plain range limits
+    bool rangeHz(uint32_t *lo, uint32_t *hi) const {
+        if (fEdidLen < 128 || fEdid[18] != 1 || fEdid[19] < 4 || !(fEdid[24] & 1)) return false;
+        for (int o = 54; o <= 108; o += 18) {
+            const uint8_t *d = fEdid + o;
+            if (d[0] || d[1] || d[2] || d[3] != 0xfd || d[10] != 1) continue;
+            *lo = d[5] + ((d[4] & 3) == 3 ? 255 : 0); *hi = d[6] + ((d[4] & 2) ? 255 : 0);
+            return *lo && *hi > *lo;
+        }
+        return false;
+    }
+    void modeSetup() {
+        int off = 0;
+        if (PE_parse_boot_argn("-xeintelfbnomodes", &off, sizeof off)) { note("XeFBModes", "off by boot-arg"); return; }
+        if (!fR || !fTimingOk) { note("XeFBModes", "firmware mode only: no detailed timing"); return; }
+        const uint32_t W = fT[NVK5_T_HVIS], H = fT[NVK5_T_VVIS], src = ((W - 1) << 16) | (H - 1), pl = ((H - 1) << 16) | (W - 1);
+        // the firmware's plain layout: pipe A on this timing, plane 1 linear over the whole panel, no scaler in use
+        if (!(rd(XIFB_TRANSCONF) & (1u << 31)) || rd(XIFB_HTOTAL) != (((fT[NVK5_T_HTOT] - 1) << 16) | (W - 1)) ||
+            rd(XIFB_VTOTAL) != (((fT[NVK5_T_VTOT] - 1) << 16) | (H - 1)) || rd(XIFB_PIPESRC) != src || rd(XIFB_P1_SIZE) != pl ||
+            !(rd(XIFB_P1_CTL) & (1u << 31)) || (rd(XIFB_P1_CTL) & (7u << 10)) || rd(XIFB_P1_OFFSET) ||
+            (rd(XIFB_PS_CTRL) & (1u << 31)) || (rd(XIFB_PS2_CTRL) & (1u << 31))) {
+            note("XeFBModes", "firmware mode only: h %08x v %08x src %08x plane %08x/%08x/%08x ps %08x/%08x", rd(XIFB_HTOTAL), rd(XIFB_VTOTAL),
+                 rd(XIFB_PIPESRC), rd(XIFB_P1_CTL), rd(XIFB_P1_SIZE), rd(XIFB_P1_OFFSET), rd(XIFB_PS_CTRL), rd(XIFB_PS2_CTRL));
+            return;
+        }
+        fModeLock = IOSimpleLockAlloc(); if (!fModeLock) return;
+        fRate[0].vtot = fT[NVK5_T_VTOT]; fRate[0].hz16 = fHz16; fRates = 1;
+        uint32_t lo = 0, hi = 0; uint8_t cap = 0;
+        const bool range = rangeHz(&lo, &hi), dpcd = xifbDpcd(0x007, &cap, false);
+        fMsaIgnore = dpcd && (cap & 0x40);
+        // self refresh and variable refresh own the vertical total when the firmware left them on
+        const bool busy = ((rd(XIFB_VRR_CTL) | rd(XIFB_PSR_CTL) | rd(XIFB_PSR2_CTL)) & (1u << 31)) != 0;
+        static const uint16_t rates[] = { 90, 60, 48 };
+        for (unsigned i = 0; range && !busy && i < sizeof rates / sizeof rates[0] && fRates < XIFB_MAX_RATES; i++) {
+            const uint32_t line = fT[NVK5_T_HTOT] * rates[i];
+            const uint32_t vt = (uint32_t)(((uint64_t)fT[NVK5_T_PCLK] + line / 2) / line);
+            if (rates[i] < lo || rates[i] > hi || vt > 8192 || vt < fRate[0].vtot + fRate[0].vtot / 20) continue;
+            fRate[fRates].vtot = vt;
+            fRate[fRates++].hz16 = (uint32_t)(((uint64_t)fT[NVK5_T_PCLK] << 16) / ((uint64_t)fT[NVK5_T_HTOT] * vt));
+        }
+        fSize[0].w = (uint16_t)W; fSize[0].h = (uint16_t)H; fSizes = 1;
+        static const uint16_t widths[] = { 3200, 2880, 2560, 2048, 1920, 1680, 1600, 1440, 1280, 1024 };
+        for (unsigned i = 0; i < sizeof widths / sizeof widths[0] && fSizes < XIFB_MAX_SIZES; i++) {
+            const uint32_t w = widths[i], h = w * H / W;
+            if (w >= W || w * H % W || (h & 1) || h < 576) continue;   // the panel's exact shape, even lines
+            fSize[fSizes].w = (uint16_t)w; fSize[fSizes++].h = (uint16_t)h;
+        }
+        note("XeFBModes", "%u sizes, %u rates; EDID range %u-%u Hz, DPCD 007 %s%02x%s", fSizes, fRates, lo, hi, dpcd ? "" : "unread ", cap,
+             busy ? ", VRR or PSR left on by the firmware" : "");
+    }
+    // the boot driver's answers, kept: later calls come from any thread and must not enter it
+    bool modesOn() {
+        if (fSizes && !fBase && !fAsking) {
+            fAsking = true;                      // the boot driver's methods may call back into ours
+            IODisplayModeID m = 0; IOIndex d = 0; IOPixelInformation pi; bzero(&pi, sizeof pi);
+            if (IONDRVFramebuffer::getCurrentDisplayMode(&m, &d) == kIOReturnSuccess && m > 0 && (uint32_t)m < XIFB_MODE_ID &&
+                IONDRVFramebuffer::getPixelInformation(m, d, kIOFBSystemAperture, &pi) == kIOReturnSuccess) {
+                if (pi.activeWidth == fSize[0].w && pi.activeHeight == fSize[0].h && pi.bytesPerRow >= pi.activeWidth * 4 &&
+                    pi.bitsPerPixel == 32 && (rd(XIFB_P1_STRIDE) & 0x7ffu) * 64 == pi.bytesPerRow) { fBasePi = pi; fBase = m; }
+                else { fSizes = 0; note("XeFBModes", "firmware mode only: boot driver says %ux%u pitch %u", pi.activeWidth, pi.activeHeight, pi.bytesPerRow); }
+            }
+            fAsking = false;
+        }
+        return fSizes && fBase;
+    }
+    bool modeOf(IODisplayModeID id, uint32_t *m) {
+        if (!modesOn()) return false;
+        if (id == fBase) { *m = 0; return true; }
+        const uint32_t v = (uint32_t)id - XIFB_MODE_ID;
+        if (id <= XIFB_MODE_ID || (v >> 4) >= fSizes || (v & 15) >= fRates) return false;
+        *m = v; return true;
+    }
+    IODisplayModeID idOf(uint32_t m) const { return m ? (IODisplayModeID)(XIFB_MODE_ID + m) : fBase; }
+    bool framesRun() { const uint32_t a = rd(0x70040); for (int i = 0; i < 120; i++) { if (rd(0x70040) - a >= 2) return true; IODelay(500); } return false; }
+    // everything here latches at the next vertical blank, so it is written well before one, without interruption
+    void modeProgram(uint32_t m) {
+        const uint32_t W = fSize[0].w, H = fSize[0].h, w = fSize[m >> 4].w, h = fSize[m >> 4].h, vt = fRate[m & 15].vtot;
+        for (int i = 0; i < 6000; i++) { const uint32_t l = rd(XIFB_SCANLINE) & 0xfffffu; if (l > 8 && l < H / 2) break; IODelay(5); }
+        IOInterruptState is = IOSimpleLockLockDisableInterrupt(fModeLock);
+        wr(XIFB_PIPESRC, ((w - 1) << 16) | (h - 1));
+        wr(XIFB_PS_CTRL, w == W ? 0 : 1u << 31);                  // pipe binding, normal mode, medium filter
+        if (w != W) { wr(XIFB_PS_VPHASE, xifbPhase(h, H)); wr(XIFB_PS_HPHASE, xifbPhase(w, W)); }
+        wr(XIFB_PS_POS, 0);
+        wr(XIFB_PS_SIZE, w == W ? 0 : (W << 16) | H);             // arms the scaler
+        wr(XIFB_P1_SIZE, ((h - 1) << 16) | (w - 1));
+        wr(XIFB_P1_SURF, rd(XIFB_P1_SURF));                       // arms the plane
+        wr(XIFB_VBLANK, (rd(XIFB_VBLANK) & 0xffffu) | ((vt - 1) << 16));
+        wr(XIFB_VTOTAL, ((vt - 1) << 16) | (H - 1));
+        IOSimpleLockUnlockEnableInterrupt(fModeLock, is);
+    }
+    IOReturn modeSet(uint32_t m) {
+        const uint32_t old = fMode;
+        if (m == old) return kIOReturnSuccess;
+        if (fMsaIgnore && (m & 15)) {                             // the sink follows the frames, not the announced timing
+            uint8_t v = 0;
+            if (xifbDpcd(0x107, &v, false) && !(v & 0x80)) { v |= 0x80; xifbDpcd(0x107, &v, true); }
+        }
+        modeProgram(m);
+        if (!framesRun()) { modeProgram(old); note("XeFBMode", "mode %x stopped the pipe, back to %x", m, old); return kIOReturnIOError; }
+        fMode = m;
+        uint32_t t[NVK5_TIMING_WORDS]; bcopy(fT, t, sizeof t);
+        t[NVK5_T_VTOT] = fRate[m & 15].vtot; t[NVK5_T_REFRESH_MHZ] = (uint32_t)(((uint64_t)fRate[m & 15].hz16 * 1000) >> 16);
+        if (OSData *rec = OSData::withBytes(t, sizeof t)) { setProperty("NVRMTiming", rec); rec->release(); }
+        note("XeFBMode", "%ux%u, %u lines, %u.%02u Hz", fSize[m >> 4].w, fSize[m >> 4].h, fRate[m & 15].vtot, fRate[m & 15].hz16 >> 16,
+             ((fRate[m & 15].hz16 & 0xffff) * 100) >> 16);
+        return kIOReturnSuccess;
+    }
     // only where it was verified (display 12) and only if the firmware left the PWM running
     void blSetup() {
         int off = 0;
@@ -347,6 +547,54 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         XIFBLOG("backlight ready: PWM period %u, duty %u", period, rd(XIFB_BL_DUTY));
     }
 public:
+    IOItemCount getDisplayModeCount() override { return modesOn() ? fSizes * fRates : IONDRVFramebuffer::getDisplayModeCount(); }
+    IOReturn getDisplayModes(IODisplayModeID *ids) override {
+        if (!modesOn()) return IONDRVFramebuffer::getDisplayModes(ids);
+        for (uint32_t s = 0; s < fSizes; s++) for (uint32_t r = 0; r < fRates; r++) *ids++ = idOf(s << 4 | r);
+        return kIOReturnSuccess;
+    }
+    IOReturn getCurrentDisplayMode(IODisplayModeID *id, IOIndex *depth) override {
+        if (!modesOn()) return IONDRVFramebuffer::getCurrentDisplayMode(id, depth);
+        if (id) *id = idOf(fMode);
+        if (depth) *depth = 0;
+        return kIOReturnSuccess;
+    }
+    IOReturn setDisplayMode(IODisplayModeID id, IOIndex depth) override {
+        uint32_t m;
+        if (!modesOn()) return IONDRVFramebuffer::setDisplayMode(id, depth);
+        return modeOf(id, &m) ? modeSet(m) : kIOReturnUnsupportedMode;
+    }
+    IOReturn setStartupDisplayMode(IODisplayModeID id, IOIndex depth) override {
+        return (uint32_t)id > XIFB_MODE_ID && modesOn() ? kIOReturnSuccess : IONDRVFramebuffer::setStartupDisplayMode(id, depth);
+    }
+    IOReturn connectFlags(IOIndex ci, IODisplayModeID id, IOOptionBits *flags) override {
+        uint32_t m;
+        if (!modeOf(id, &m) || !flags) return IONDRVFramebuffer::connectFlags(ci, id, flags);
+        *flags = kDisplayModeValidFlag | kDisplayModeSafeFlag | (m ? 0 : kDisplayModeDefaultFlag);
+        return kIOReturnSuccess;
+    }
+    // every size keeps the firmware's pitch and memory, so a frame is always written to the same place
+    IOReturn getPixelInformation(IODisplayModeID id, IOIndex depth, IOPixelAperture ap, IOPixelInformation *pi) override {
+        uint32_t m;
+        if (!modeOf(id, &m)) return IONDRVFramebuffer::getPixelInformation(id, depth, ap, pi);
+        if (ap != kIOFBSystemAperture || depth != 0) return kIOReturnUnsupportedMode;
+        *pi = fBasePi; pi->activeWidth = fSize[m >> 4].w; pi->activeHeight = fSize[m >> 4].h;
+        return kIOReturnSuccess;
+    }
+    // XeGfxAccel asks on every frame: the size on screen and the panel's line count, without entering the boot driver
+    IOReturn callPlatformFunction(const OSSymbol *fn, bool wait, void *a, void *b, void *c, void *d) override {
+        if (fn && a && b && c && fn->isEqualTo("xgModeSize")) {
+            if (!modesOn()) return kIOReturnUnsupported;
+            const uint32_t m = fMode;
+            *(uint32_t *)a = fSize[m >> 4].w; *(uint32_t *)b = fSize[m >> 4].h; *(uint32_t *)c = fSize[0].h;
+            return kIOReturnSuccess;
+        }
+        return IONDRVFramebuffer::callPlatformFunction(fn, wait, a, b, c, d);
+    }
+    IOReturn setAttribute(IOSelect attr, uintptr_t value) override {
+        if (fBlPeriod && attr == XIFB_ATTR_BKSV) return kIOReturnSuccess;   // "commit": the PWM already holds the level
+        return IONDRVFramebuffer::setAttribute(attr, value);
+    }
     IOReturn getAttribute(IOSelect attr, uintptr_t *value) override {
         if (attr == kIOHardwareCursorAttribute) { if (value) *value = fCurReady; return kIOReturnSuccess; }
         if (fBlPeriod && attr == XIFB_ATTR_BKSV && value) {
@@ -454,11 +702,12 @@ public:
                     }
                     XIFBLOG("refresh measured %u.%02u Hz, reported %u.%02u Hz", meas >> 16, ((meas & 0xffff) * 100) >> 16,
                             fHz16 >> 16, ((fHz16 & 0xffff) * 100) >> 16);
-                    gRegs = nullptr; fMmio = m; fR = (volatile uint32_t *)m->getVirtualAddress();
+                    fMmio = m; fR = (volatile uint32_t *)m->getVirtualAddress();
                 }
         }
         if (!curSetup()) fCurReady = false;
         blSetup();
+        modeSetup();
         if (!fVblLock) fVblLock = IOLockAlloc();
         return IONDRVFramebuffer::start(provider);
     }
@@ -472,7 +721,7 @@ public:
     IOReturn getAttributeForConnection(IOIndex ci, IOSelect attr, uintptr_t *value) override {
         if (fEdidLen && attr == kConnectionSupportsHLDDCSense) return kIOReturnSuccess;
         // AppleBacklight passes a zeroed 128 byte block: lowest level at offset 8, highest at offset 16
-        if (fBlPeriod && attr == XIFB_ATTR_BKLT && value) { value[1] = 0; value[2] = XIFB_BL_MAX; return kIOReturnSuccess; }
+        if (fBlPeriod && attr == XIFB_ATTR_BKLT && value) { blProfile(); value[1] = 0; value[2] = XIFB_BL_MAX; return kIOReturnSuccess; }
         IOReturn r = IONDRVFramebuffer::getAttributeForConnection(ci, attr, value);
         if (fBlPeriod && attr == kConnectionFlags && value) {
             if (r != kIOReturnSuccess) *value = 0;
@@ -515,7 +764,9 @@ public:
     }
     // IOGraphics computes the exact frame period from this; the boot NDRV has no timing to give
     IOReturn getTimingInfoForDisplayMode(IODisplayModeID mode, IOTimingInformation *info) override {
-        IOReturn r = IONDRVFramebuffer::getTimingInfoForDisplayMode(mode, info);
+        uint32_t m = 0;
+        const bool own = modeOf(mode, &m);
+        IOReturn r = own && m ? kIOReturnUnsupportedMode : IONDRVFramebuffer::getTimingInfoForDisplayMode(mode, info);
         if (!info || !fTimingOk || (r == kIOReturnSuccess && (info->flags & kIODetailedTimingValid))) return r;
         if (r != kIOReturnSuccess) info->appleTimingID = kIOTimingIDInvalid;
         IODetailedTimingInformationV2 &d = info->detailedInfo.v2;
@@ -523,11 +774,15 @@ public:
         d.pixelClock = d.minPixelClock = d.maxPixelClock = fT[NVK5_T_PCLK];
         d.horizontalActive = fT[NVK5_T_HVIS]; d.horizontalBlanking = fT[NVK5_T_HTOT] - fT[NVK5_T_HVIS];
         d.horizontalSyncOffset = fT[NVK5_T_HSS] - fT[NVK5_T_HVIS]; d.horizontalSyncPulseWidth = fT[NVK5_T_HSE] - fT[NVK5_T_HSS];
-        d.verticalActive = fT[NVK5_T_VVIS]; d.verticalBlanking = fT[NVK5_T_VTOT] - fT[NVK5_T_VVIS];
+        d.verticalActive = fT[NVK5_T_VVIS]; d.verticalBlanking = (own ? fRate[m & 15].vtot : fT[NVK5_T_VTOT]) - fT[NVK5_T_VVIS];
         d.verticalSyncOffset = fT[NVK5_T_VSS] - fT[NVK5_T_VVIS]; d.verticalSyncPulseWidth = fT[NVK5_T_VSE] - fT[NVK5_T_VSS];
         d.horizontalSyncConfig = fT[NVK5_T_HSYNCPOS] ? kIOSyncPositivePolarity : 0;
         d.verticalSyncConfig = fT[NVK5_T_VSYNCPOS] ? kIOSyncPositivePolarity : 0;
         info->flags = kIODetailedTimingValid;
+        if (m >> 4) {
+            d.horizontalScaled = fSize[m >> 4].w; d.verticalScaled = fSize[m >> 4].h;
+            info->flags |= kIOScalingInfoValid;
+        }
         return kIOReturnSuccess;
     }
     IOReturn setAttributeForConnection(IOIndex ci, IOSelect attr, uintptr_t value) override {
@@ -545,11 +800,18 @@ public:
     }
     // the panel's size and refresh, and ValidForHiRes so the 2x sizes reach Displays settings (I-059 on NVRMFB)
     IOReturn getInformationForDisplayMode(IODisplayModeID mode, IODisplayModeInformation *info) override {
-        IOReturn r = IONDRVFramebuffer::getInformationForDisplayMode(mode, info);
+        uint32_t m = 0;
+        const bool own = modeOf(mode, &m);
+        IOReturn r = IONDRVFramebuffer::getInformationForDisplayMode(own ? fBase : mode, info);
         if (r != kIOReturnSuccess || !info) return r;
         if (fHz16) info->refreshRate = fHz16;
+        if (own) {
+            info->nominalWidth = fSize[m >> 4].w; info->nominalHeight = fSize[m >> 4].h; info->refreshRate = fRate[m & 15].hz16;
+            info->maxDepthIndex = 0;
+            if (m) info->flags &= ~kDisplayModeDefaultFlag;
+        }
         if (fEdidLen && fEdid[21] && fEdid[22]) { info->imageWidth = fEdid[21] * 10; info->imageHeight = fEdid[22] * 10; }
-        info->flags |= kDisplayModeValidForHiResFlag;
+        if (!(m >> 4)) info->flags |= kDisplayModeValidForHiResFlag;
         return r;
     }
 };

@@ -45,6 +45,9 @@ commit 2b9e3b2), where their history is. The PolyForm Noncommercial 1.0.0
 text is in licenses/PolyForm-Noncommercial-1.0.0.md: no commercial use, and
 keep the notices. translator/ is a fork of steelbrain's metal2vulkan.
 
+The backlight curve in kexts/XeGfxIntelFB/intelfb.cpp (xifbBlCurve) is from
+acidanthera's WhateverGreen (BSD 3-Clause, licenses/WhateverGreen-LICENSE.txt).
+
 XeGfxAccel compiles against headers from NVIDIA's open-gpu-kernel-modules
 (MIT, licenses/NVIDIA-open-gpu-kernel-modules-COPYING.txt), fetched
 separately like drm-kmod. Mesa's licence is in licenses/Mesa-license.rst.

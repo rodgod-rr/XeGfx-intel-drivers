@@ -753,10 +753,22 @@ public:
     // right after such a call (N-258, panic 00:17). The boot mode never changes under us.
     struct NVRMVramRequest fBootDesc = {};
     bool fBootDescOK = false;
+    // XeGfxIntelFB 0.13 changes the desktop's size at the same address and pitch; it answers without entering IONDRV
+    const OSSymbol *fSymModeSize = nullptr;
+    unsigned fPanelLines = 0;             // what the scanline counts to, which is not the frame's height when it is scaled
+    void bootFbMode(IOFramebuffer *ifb, struct NVRMVramRequest *r) {
+        if (!fSymModeSize) fSymModeSize = OSSymbol::withCStringNoCopy("xgModeSize");
+        uint32_t w = 0, h = 0, lines = 0;
+        if (!ifb->metaCast("XeGfxIntelFramebuffer") || !fSymModeSize ||
+            ifb->callPlatformFunction(fSymModeSize, false, &w, &h, &lines, nullptr) != kIOReturnSuccess ||
+            !w || !h || (uint64_t)w * 4 > r->pitch || (uint64_t)h * r->pitch > r->actualSize) return;
+        r->width = w; r->height = h; fPanelLines = lines;
+    }
     IOReturn describeBootFramebuffer(IOFramebuffer *ifb, struct NVRMVramRequest *r) {
         if (fBootDescOK) {
             r->kva = fBootDesc.kva; r->phys = fBootDesc.phys; r->width = fBootDesc.width; r->height = fBootDesc.height;
             r->pitch = fBootDesc.pitch; r->actualSize = fBootDesc.actualSize; r->size = fBootDesc.size;
+            bootFbMode(ifb, r);
             return kIOReturnSuccess;
         }
         IODisplayModeID mode = 0; IOIndex depth = 0; IOPixelInformation pi = {};
@@ -784,6 +796,7 @@ public:
         fBootDesc.kva = r->kva; fBootDesc.phys = r->phys; fBootDesc.width = r->width; fBootDesc.height = r->height;
         fBootDesc.pitch = r->pitch; fBootDesc.actualSize = r->actualSize; fBootDesc.size = r->size;
         fBootDescOK = r->kva && r->pitch && r->height;
+        bootFbMode(ifb, r);
         return kIOReturnSuccess;
     }
 #endif
@@ -1720,7 +1733,7 @@ static bool nvXeSwapCopy(void)
         NVIOPLOG("worker: scanout 0x%x kva %p %ux%u pitch %u for a %ux%u frame", (unsigned)ret, q.kva, q.width, q.height, q.pitch, w, h);
         return false;
     }
-    OSAddAtomic64(1, nvXeWaitVblank(a->fPCI, h) ? &gCntIopVblHit : &gCntIopVblMiss);
+    OSAddAtomic64(1, nvXeWaitVblank(a->fPCI, a->fPanelLines ? a->fPanelLines : h) ? &gCntIopVblHit : &gCntIopVblMiss);
     const uint64_t t0 = mach_absolute_time();
     unsigned char *d = (unsigned char *)q.kva;
     if (pitch == q.pitch) memcpy(d, src, (size_t)h * pitch);
@@ -1871,7 +1884,7 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
 #ifdef NMX_XEGFX
     if (head == 4 && gIopVblSync) {
         nvXeIopCapture(d, dpr, w, h, 2);
-        OSAddAtomic64(1, nvXeWaitVblank(a->fPCI, h) ? &gCntIopVblHit : &gCntIopVblMiss);
+        OSAddAtomic64(1, nvXeWaitVblank(a->fPCI, a->fPanelLines ? a->fPanelLines : h) ? &gCntIopVblHit : &gCntIopVblMiss);
         nvXeIopCapture(d, dpr, w, h, 3);   // anything written into the panel during the vblank (a kernel cursor) shows here
         const uint64_t t0 = mach_absolute_time();
         if (gIopClflush) nvXeIopClflush(src, (size_t)h * pitch);

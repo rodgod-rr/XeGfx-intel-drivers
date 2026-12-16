@@ -26,7 +26,8 @@ On the Dell G15 5530, built from this repository:
 |---|---|
 | Desktop drawn by the iGPU, Metal 3 | works |
 | Internal panel at 120 Hz with a real vblank interrupt | works |
-| Brightness | works (gupaixao's report) |
+| Brightness | works on gupaixao's machine; did nothing here without WhateverGreen's panel curve, which XeGfxIntelFB 0.13 adds itself (not booted yet) |
+| Refresh rates and scaled resolutions | new in XeGfxIntelFB 0.13, not booted yet |
 | Full screen Metal animation | 120 fps; about 85 fps in a window |
 | Minimize and restore animations | about 65 fps, on a calm desktop |
 | First minutes after a cold boot | slow: shaders are being translated |

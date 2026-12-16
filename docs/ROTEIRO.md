@@ -147,6 +147,25 @@ Mesmo boot, sistema calmo, uma rodada de 6 repetições por modo (`janelas 6`), 
 - No início pesado a espera pela GPU estourou 100 ms 62 vezes (também acontecia antes); nesses casos o quadro vai para a tela possivelmente incompleto.
 - Boot frio, com a etiqueta nova do cache: WindowServer calmo só aos 7 min 23 s. Falta o segundo boot para provar o cache.
 
+### Tela: brilho, Hz e resoluções (XeGfxIntelFB 0.13, compilado, falta testar no boot)
+
+No 2º boot a barra de brilho não mexia, só havia 1920x1080 e 960x540 e não dava para escolher Hz. A tela era
+reconhecida (EDID completo, 120 Hz); faltava o kext oferecer o resto.
+
+- **Brilho, causa (desmontagem do AppleBacklight 180.12 e registro do sistema):** o `AppleIntelPanelA` procura a curva do
+  painel pela chave `F<_UID do PNLF>T<produto do EDID>` (aqui `F19T0738`). Sem ela, cai na `Default`, de 8 bytes, e nesse
+  caminho põe um objeto nulo no dicionário `ApplePanel`: `setDisplay` devolve falso e o `brightness` nunca aparece. No dia a
+  dia quem põe a curva é o WhateverXe/WhateverGreen, que não carregam no pendrive. Agora o próprio kext a acrescenta, para
+  qualquer painel, na consulta `bklt`, que vem logo antes da procura. Curva do WhateverGreen, creditada no NOTICE.
+- **Hz:** nativo, 90, 60 e 48, só os que cabem na faixa do EDID (1.4, frequência contínua). A troca muda apenas o total de
+  linhas, com o mesmo relógio de pixel (o caminho LRR do i915). Desligado se o firmware deixou VRR ou PSR ativos.
+- **Resoluções:** 1600x900, 1440x810, 1280x720 e 1024x576 (em outros painéis, as da mesma proporção). O quadro continua na
+  mesma memória e com a mesma largura de linha; o escalador do pipe A amplia. O XeGfxAccel passou a perguntar o tamanho
+  atual a cada quadro. HiDPI continua só no tamanho nativo (960x540): um intermediário, como 1280x720 HiDPI, pede um
+  quadro maior que o painel e memória nova.
+- **Para ler o resultado:** `ioreg -lw0 -r -c XeGfxIntelFramebuffer -d1 | grep XeFB`.
+- **Saída de emergência:** ligar sem o pendrive, ou boot-args `-xeintelfbnomodes` (modos) e `-xeintelfbnobl` (brilho).
+
 ## O que aproveitar de fora (levantamento de 16/12)
 
 Lidos: as 25 issues e os 2 PRs abertos do `watchthelight-labs/WTLIntelGfx`, e o `nullmoth/nvidia-macos-driver` 3.4.1. Nosso plugin e o tradutor vêm dele, da época da 2.3.x. Nosso ramo já contém todo o `main` da base. Os itens 1, 2, 3 e 7 foram aplicados em 16/12 (seção seguinte); os outros, não.
