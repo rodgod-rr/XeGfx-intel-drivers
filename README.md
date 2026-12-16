@@ -1,4 +1,4 @@
-# XeGfx on the Dell G15 5530
+# XeGfx-intel-drivers
 
 Linux's Intel i915 driver running inside the macOS kernel, for the Raptor Lake-HX iGPU (`8086:a78b`) of the Dell G15 5530. Metal goes through Mesa's Vulkan driver (ANV). It replaces WhateverXe and Apple's `AppleIntelTGLGraphics`; it does not work alongside them.
 
