@@ -146,3 +146,22 @@ Mesmo boot, sistema calmo, uma rodada de 6 repetições por modo (`janelas 6`), 
 - A mediana fica em 17 ms, dois vblanks: o quadro não fecha em 8,3 ms. Suspeita: tempo de GPU (cerca de 10 ms na imitação). A conferir.
 - No início pesado a espera pela GPU estourou 100 ms 62 vezes (também acontecia antes); nesses casos o quadro vai para a tela possivelmente incompleto.
 - Boot frio, com a etiqueta nova do cache: WindowServer calmo só aos 7 min 23 s. Falta o segundo boot para provar o cache.
+
+## O que aproveitar de fora (levantamento de 16/12)
+
+Lidos: as 25 issues e os 2 PRs abertos do `watchthelight-labs/WTLIntelGfx`, e o `nullmoth/nvidia-macos-driver` 3.4.1. Nosso plugin e o tradutor vêm dele, da época da 2.3.x. Nosso ramo já contém todo o `main` da base. Nada abaixo foi aplicado.
+
+| # | O quê | Origem | Estado no nosso código |
+|---|---|---|---|
+| 1 | Dobrar as constantes do shader único do QuartzCore: tradução 1,6 → 0,48 s, SPIR-V 700 → 20-35 KB (números deles; só nas variantes não genéricas) | NullMoth `ce9fe2a`, LGPL | falta; `git apply --check` passa limpo |
+| 2 | `nvmtl.execution` com prioridade interativa no WindowServer | NullMoth PR 739; WTL #30 | falta: a fila `ahead` é interativa, a `execution` não |
+| 3 | Copiar só os descritores que mudaram: +15% de fps no ThinkBook 285H | WTL #30 | falta; `nvmtl_snapshot_set_*` é cerca de metade do tempo da thread principal fora da espera no `compor` |
+| 4 | Texturas com mipmaps sobre buffer (108x108, 7 níveis) recusadas; lá causavam quadros de 73-188 ms e 8,8% de estouros | WTL #31 | recusa existe; ligação com os nossos 62 estouros é suspeita |
+| 5 | `vmap()` deixa páginas sem entrar na tabela; pânico se o 1º toque for com spinlock | WTL #26 | falha existe em `xg_vm_map_ranges`; não vista aqui |
+| 6 | Aquecer variantes gravadas em segundo plano | NullMoth `e35f132` | falta; não aplica limpo |
+| 7 | Marcar cada superfície uma vez por commit | NullMoth `b7e8013` | falta; aplica limpo |
+
+- Já temos: buffers só de leitura sem cópia (I-122/I-123) e trava própria do `nvmtl_surface_writers`, dois dos quatro defeitos da WTL #30.
+- PR 28 (futex abaixo do macOS 14.4): não serve ao Tahoe. PR 25 (cursor por hardware): só interessa se o nosso cursor estiver por software; conferir.
+- Os patches do `Fromnowon/ThinkBook-14-G7-IAH-Hackintosh` (37, vários de animação) não têm licença declarada pela API do GitHub: usar a ideia e reescrever, com crédito, ou pedir permissão.
+- Aviso da WTL #31: aumentar a espera de 100 para 250 ms piorou (fantasmas). Não fazer.
