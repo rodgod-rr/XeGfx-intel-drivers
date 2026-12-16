@@ -18,7 +18,8 @@ for cpp in "$ROOT"/shim/src/xnu/*.cpp; do
 done
 # firmware linked into the binary, so no daemon round trip is needed (empty table without linux-firmware)
 FW=${XEGFX_FW:-${XEGFX_SRC:-$HOME/src/xe-src}/linux-firmware}
-FWS="mtl_guc_70.bin tgl_guc_70.bin tgl_huc.bin"
+FWS="mtl_guc_70.bin tgl_guc_70.bin adlp_guc_70.bin tgl_huc.bin"
+# adlp_guc: Alder/Raptor Lake-P laptops (46xx, A7A0...) ask for their own; a file that is not there is skipped below
 { printf '.section __DATA,__const\n.p2align 3\n.globl _xg_fw_embedded\n_xg_fw_embedded:\n'
   i=0; for f in $FWS; do [ -f "$FW/$f" ] || continue
     printf '.quad n%d, d%d, e%d - d%d\n' $i $i $i $i; i=$((i+1)); done

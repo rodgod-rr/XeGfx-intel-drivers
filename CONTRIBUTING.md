@@ -2,6 +2,17 @@
 
 Thanks for looking. This is an experiment, so the most valuable things right now are test reports and careful review.
 
+## Reports from other machines
+
+This repository wants data from any Intel GPU, not only the laptop it is developed on. A failed test is as useful as a good one.
+
+1. Run `bash tools/report.sh > report.txt`. It needs no `sudo`, changes nothing and leaves out serial numbers, UUIDs, MAC addresses and user names. Read it before you post it.
+2. Open a [test report](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/new/choose) and paste it.
+
+The kexts match only the fake device ID `ffff` by default, so they never take the GPU on a normal boot. To try another machine, either give the iGPU that `device-id` in a separate test EFI (what `g15/` does), or package with the real IDs: `XEGFX_IDS="a7a0" bash g15/empacotar.sh`. The panel and the core still start only with the boot argument `xegfxboot=1`.
+
+Alder and Raptor Lake-P need `adlp_guc_70.bin`, Meteor and Arrow Lake need `mtl_guc_70.bin`, both from linux-firmware (`i915/`), beside the Tiger Lake ones before `tools/link.sh` runs. What is missing is skipped without an error, and the GuC then does not load.
+
 ## Testing on your machine
 
 What helps most is the read-only probe (stage 2) on Intel Xe hardware other than the one Arrow Lake laptop it was written on. It only reads registers. Even so, run it only if you can recover your Mac from a hang (a power button press and a normal boot are enough, because nothing loads XeGfx at boot).

@@ -1018,7 +1018,7 @@ xegfx_mem_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 	xg_mem_diag(b, sizeof(b));
 	return SYSCTL_OUT(req, b, strlen(b) + 1);
 }
-/* g15: debug.xegfx_freq reads like Linux's gt_*_freq_mhz files; xegfx_freq_min/max/boost write them (MHz) */
+/* debug.xegfx_freq reads like Linux's gt_*_freq_mhz files; xegfx_freq_min/max/boost write them (MHz) */
 static int
 xegfx_freq_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {

@@ -1637,7 +1637,7 @@ static bool nvXeWaitVblank(IOPCIDevice *pci, unsigned h)
     }
     volatile uint32_t *dsl = &r[(0x70000 + p * 0x1000) / 4];
     const uint64_t t0 = mach_absolute_time();
-    // g15: spinning through the last third of every frame kept a core busy about 2.7 ms per frame at 120 Hz. Sleep to a
+    // spinning through the last third of every frame kept a core busy about 2.7 ms per frame at 120 Hz. Sleep to a
     // deadline just before the vblank instead and spin only the rest. Time per line is measured once per pipe.
     static IOLock *lock; static unsigned lineNs; static int linePipe = -1;
     if (!lock) {

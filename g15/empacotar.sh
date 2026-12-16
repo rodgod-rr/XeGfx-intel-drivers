@@ -1,6 +1,8 @@
 #!/bin/bash
 # Junta o que foi compilado em $XB/pacote-<hora>, pronto para g15/instalar.sh (link $XB/pacote). Sem sudo; nao instala nada.
 #   source $XB/env.sh && bash g15/empacotar.sh
+#   XEGFX_IDS="a7a0 46a6" bash g15/empacotar.sh    outra maquina, sem o device-id falso: os kexts casam com esses ids Intel reais.
+# Sem XEGFX_IDS vale o id falso ffff, que so existe com a EFI de teste: e o modo seguro, o driver nunca pega a GPU num boot comum.
 set -euo pipefail
 R=$(cd "$(dirname "$0")/.." && pwd); : "${XB:?source o env.sh da pasta de compilacao antes}"
 P=$XB/pacotes/$(date +%Y%m%d-%H%M%S); G=/Library/GPUBundles/nvmtl-xe
@@ -9,6 +11,17 @@ ditto "$R/out/XeGfx.kext" "$P/kexts/XeGfx.kext"
 ditto "$XB/kexts/XeGfxAccel/26/XeGfxAccel.kext" "$P/kexts/XeGfxAccel.kext"
 ditto "$XB/kexts/XeGfxIntelFB/XeGfxIntelFB.kext" "$P/kexts/XeGfxIntelFB.kext"
 ditto "$XB/kexts/XeGfxAGDC/XeGfxAGDC.kext" "$P/kexts/XeGfxAGDC.kext"
+if [ -n "${XEGFX_IDS:-}" ]; then
+  casa=; for i in $XEGFX_IDS; do
+    [[ "$i" =~ ^[0-9a-fA-F]{4}$ ]] || { echo "id invalido: $i (use 4 digitos hexadecimais, ex.: a7a0)"; exit 1; }
+    casa="$casa${casa:+ }0x$(echo "$i" | tr A-F a-f)8086"; done
+  n=0; for k in "$P"/kexts/*.kext; do f=$k/Contents/Info.plist; plutil -convert xml1 "$f"
+    for c in $(/usr/libexec/PlistBuddy -c 'Print :IOKitPersonalities' "$f" | sed -n 's/^    \([A-Za-z0-9]*\) = Dict {$/\1/p'); do
+      [ "$(/usr/libexec/PlistBuddy -c "Print :IOKitPersonalities:$c:IOPCIPrimaryMatch" "$f" 2>/dev/null)" = 0xffff8086 ] || continue
+      /usr/libexec/PlistBuddy -c "Set :IOKitPersonalities:$c:IOPCIPrimaryMatch $casa" "$f"; n=$((n+1)); done; done
+  [ "$n" = 4 ] || { echo "esperava 4 kexts com o id ffff, achei $n"; exit 1; }
+  echo "ids: $casa (o acelerador casa em todo boot; a tela e o nucleo so com xegfxboot=1)"
+fi
 cp "$R/out/xgprobe" "$P/xgprobe"
 for t in mtlprobe mtlbench; do
   xcrun clang -arch x86_64 -fobjc-arc -O2 -mmacosx-version-min=15.0 "$R/userland/tools/$t.m" -o "$P/$t" -framework Foundation -framework Metal -framework IOKit -framework IOSurface

@@ -3,7 +3,7 @@
 # o device-id falso (ffff) que a EFI do pendrive poe na UHD; no boot normal nada do XeGfx e carregado.
 #   bash g15/instalar.sh estado             (sem sudo)
 #   sudo bash g15/instalar.sh ensaio        monta a colecao nova numa pasta temporaria; nao troca nada
-#   sudo bash g15/instalar.sh instalar      backup, copia, assina com a CA do G15 e refaz a colecao auxiliar
+#   sudo bash g15/instalar.sh instalar      backup, copia, assina (com ASSINA=<script>, ou ad hoc se nao houver) e refaz a colecao auxiliar
 #   sudo bash g15/instalar.sh plugin        so troca o plugin Metal e as bibliotecas (nao mexe nos kexts); vale em qualquer boot
 #   sudo bash g15/instalar.sh voltar        tira tudo e repoe o que havia
 # No Recovery (se o boot normal nao subir):
@@ -41,6 +41,11 @@ confere_pacote() {
   [ -n "$PACOTE" ] && [ -f "$PACOTE/SHA256SUMS" ] || { echo "falta o pacote (bash g15/empacotar.sh)"; exit 1; }
   ( cd "$PACOTE" && shasum -a 256 -c SHA256SUMS --quiet ) || { echo "pacote alterado: rode g15/empacotar.sh de novo"; exit 1; }
 }
+# Um certificado proprio aceito pelo AMFI e coisa de cada maquina; sem ele, so quem pediu instala com assinatura ad hoc
+confere_assina() {
+  [ -f "$ASSINA" ] || [ "${ADHOC:-}" = 1 ] || { echo "sem script de assinatura ($ASSINA). Com AMFI ligado o plugin ad hoc nao carrega e a tela pode ficar preta."
+    echo "Se o AMFI desta maquina aceita assinatura ad hoc, rode com ADHOC=1."; exit 1; }
+}
 estado() {
   local k; for k in $KX $VELHOS; do printf '%-14s %s\n' "$k" "$([ -d "$EXT/$k.kext" ] && codesign -dv --verbose=2 "$EXT/$k.kext" 2>&1 | grep -m1 -oE 'Authority=.*|adhoc|not signed at all' || echo ausente)"; done
   printf 'plugin         %s\n' "$([ -d "$GB/NVMTLDriverXe.bundle" ] && echo instalado || echo ausente)"
@@ -60,7 +65,10 @@ voltar() {
   [ -z "$RAIZ" ] && { nvram -d xegfx-boot-starts; nvram -d 7C436110-AB2A-4BBB-A880-FE41995C9F82:xeintelfb-starts; } 2>/dev/null
   echo "pronto: reinicie sem o pendrive"
 }
-assina_itens() { for i in "$@"; do xattr -cr "$i"; chown -R root:wheel "$i"; chmod -R go-w,a+rX "$i"; done; bash "$ASSINA" "$@"; }
+assina_itens() {
+  for i in "$@"; do xattr -cr "$i"; chown -R root:wheel "$i"; chmod -R go-w,a+rX "$i"; done
+  if [ -f "$ASSINA" ]; then bash "$ASSINA" "$@"; else codesign -f -s - "$@" 2>/dev/null || { echo "codesign falhou"; return 1; }; fi
+}
 poe_userland() {
   tira "$GB/NVMTLDriverXe.bundle" "$GB/nvmtl-xe" || return 1
   ditto "$PACOTE/NVMTLDriverXe.bundle" "$GB/NVMTLDriverXe.bundle" && ditto "$PACOTE/nvmtl-xe" "$GB/nvmtl-xe" || return 1
@@ -80,8 +88,8 @@ case "$ACAO" in
     monta "$T/ext" com "$T/aux.kc" && echo "ensaio ok: nada foi instalado (copia em $T, some no proximo boot)";;
   instalar)
     raiz; [ -z "$RAIZ" ] || { echo "instalar so no sistema rodando"; exit 1; }
-    confere_pacote; [ -f "$ASSINA" ] || { echo "falta $ASSINA"; exit 1; }
-    case "$(sysctl -n kern.bootargs)" in *-g15xegfx*) echo "instale no boot normal, sem o pendrive"; exit 1;; esac
+    confere_pacote; confere_assina
+    case "$(sysctl -n kern.bootargs)" in *-g15xegfx*|*-xegfxteste*) echo "instale no boot normal, sem o pendrive"; exit 1;; esac
     mkdir -p "$BASE"
     if [ ! -f "$BK/AuxiliaryKernelExtensions.kc" ]; then
       tira "$BK" "$BK.novo"; mkdir -p "$BK.novo"
@@ -101,7 +109,7 @@ case "$ACAO" in
     mv -f "$KC.g15-new" "$KC" || falha "troca da colecao"; sync; estado
     echo; echo "Instalado e desligado. Agora reinicie SEM o pendrive e confira o uso normal antes de testar.";;
   plugin)
-    raiz; confere_pacote; [ -f "$ASSINA" ] || { echo "falta $ASSINA"; exit 1; }
+    raiz; confere_pacote; confere_assina
     [ -d "$EXT/XeGfx.kext" ] || { echo "o XeGfx nao esta instalado: use instalar"; exit 1; }
     poe_userland || { echo "falhou: rode de novo ou use voltar"; exit 1; }
     sync; echo "plugin trocado: $(cat "$PACOTE/VERSAO")";;

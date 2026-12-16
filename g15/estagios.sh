@@ -7,7 +7,7 @@
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 [ "$(id -u)" = 0 ] || { echo "rode com sudo"; exit 1; }
 BA=" $(sysctl -n kern.bootargs) "
-case "$BA" in *" -g15xegfx "*) ;; *) echo "este boot nao e o do pendrive do XeGfx"; exit 1;; esac
+case "$BA" in *" -g15xegfx "*|*" -xegfxteste "*) ;; *) echo "este boot nao e o do pendrive do XeGfx"; exit 1;; esac
 case "$BA" in *" xegfxboot=1 "*) [ "$(sysctl -n debug.xegfx_stage 2>/dev/null || echo 0)" = 7 ] && ioreg -r -c XeGfxBoot -d1 | grep -q XeGfxBoot && echo "o pendrive esta no modo nativo: os estagios ja rodam sozinhos" && exit 1;; esac   # recusado pela guarda: pode rodar a mao
 ioreg -r -c IntelAccelerator -d1 2>/dev/null | grep -q IntelAccelerator && { echo "driver da Apple rodando na UHD: pare (o device-id falso nao entrou)"; exit 1; }
 sysctl -n debug.xegfx_stage >/dev/null 2>&1 || kmutil load -b org.watchthelight.XeGfx || exit 1

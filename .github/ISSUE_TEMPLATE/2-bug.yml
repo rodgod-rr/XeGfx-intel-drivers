@@ -1,0 +1,18 @@
+name: Bug
+description: Something is wrong once the driver is running
+body:
+  - type: input
+    id: hardware
+    attributes: {label: "Machine, GPU PCI ID and macOS build", placeholder: "Dell G15 5530, 8086:a78b, 25G342"}
+    validations: {required: true}
+  - type: textarea
+    id: bug
+    attributes: {label: What is wrong and how to reproduce it}
+    validations: {required: true}
+  - type: dropdown
+    id: often
+    attributes: {label: How often, options: [Every time, Sometimes, Once]}
+    validations: {required: true}
+  - type: textarea
+    id: report
+    attributes: {label: "Output of tools/report.sh", description: "Right after the problem, if the machine still runs. Read it before posting.", render: text}

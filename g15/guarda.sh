@@ -1,10 +1,10 @@
 #!/bin/bash
-# Servico do boot pelo pendrive do XeGfx (boot-arg -g15xegfx). No boot normal sai logo, sem fazer nada.
+# Servico do boot pelo pendrive do XeGfx (boot-arg -g15xegfx ou -xegfxteste). No boot normal sai logo, sem fazer nada.
 # Guarda os logs em /Library/XeGfx-G15/logs e, no boot nativo, confirma o boot quando ha quadros na tela por 3 min.
 # Nunca reinicia a maquina: para voltar ao normal, basta ligar sem o pendrive.
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 BA=" $(sysctl -n kern.bootargs) "
-case "$BA" in *" -g15xegfx "*) ;; *) exit 0;; esac
+case "$BA" in *" -g15xegfx "*|*" -xegfxteste "*) ;; *) exit 0;; esac
 D=/Library/XeGfx-G15/logs/$(date +%Y%m%d-%H%M%S); mkdir -p "$D"
 diz() { echo "$(date '+%T') $*" >> "$D/guarda.log"; }
 # a guarda de boot da NVIDIA contaria as quedas do WindowServer daqui contra a RTX e a desligaria no boot normal

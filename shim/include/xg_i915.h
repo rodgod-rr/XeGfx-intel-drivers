@@ -42,7 +42,7 @@ struct xg_i915_store {
 int xg_i915_state(struct xg_i915_state *st);
 /* I-116 A/B: 1 keeps every GT awake (wakeref), 2 also holds forcewake on all domains; the GT count, or -ENODEV */
 int xg_i915_gtawake(int level);
-/* g15: Linux's gt_*_freq_mhz sysfs files: a one-line report, and writes to min (0), max (1) or boost (2), in MHz */
+/* Linux's gt_*_freq_mhz sysfs files: a one-line report, and writes to min (0), max (1) or boost (2), in MHz */
 int xg_i915_freq(char *buf, unsigned long len);
 int xg_i915_set_freq(int which, unsigned int mhz);
 /* one kernel-context request per uabi engine, each waited for at most timeout_ms; sleeps */

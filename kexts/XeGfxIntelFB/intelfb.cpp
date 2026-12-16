@@ -226,7 +226,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     uint64_t fCurPte[XIFB_CUR_DIM * XIFB_CUR_DIM * 4 / 4096] = {};
     IOSimpleLock *fCurLock = nullptr; bool fCurReady = false, fCurDdb = false, fCurOn = false;
     uint16_t fDevice = 0; uint32_t fDdbStart = 0, fDdbLast = 0;
-    // g15: what differs between display engines, as i915 does it. Meteor/Arrow Lake (0x7dxx) put a PAT index in GGTT
+    // what differs between display engines, as i915 does it. Meteor/Arrow Lake (0x7dxx) put a PAT index in GGTT
     // PTEs (mtl_ggtt_pte_encode; everything older sets only "present", gen8_ggtt_pte_encode)
     bool isMtl() const { return (fDevice & 0xff00) == 0x7d00; }
     // Tiger Lake, Rocket Lake and Alder/Raptor Lake-S are display 12, with no SAGV watermark registers
@@ -253,7 +253,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         // height - 1, bits 31:16) bytes, the same arithmetic as fbr_target_scanned() in xg_fbreloc.h. A tiled plane has
         // another stride unit, so it is refused rather than guessed at. The idea of not pinning the address comes from a
         // public fork's 0.9.5 (a laptop whose GOP sits at 0xff600000); this check is our own.
-        // g15: plane 1's DBUF allocation is whatever the firmware gave it, read as i915 does (skl_ddb_entry_init_from_hw:
+        // plane 1's DBUF allocation is whatever the firmware gave it, read as i915 does (skl_ddb_entry_init_from_hw:
         // start in bits 11:0, last block in bits 27:16). All 2048 blocks on the Legion, 1024-2047 here (Raptor Lake-S).
         // curDdb() carves the cursor's 32 blocks from its end. A GOP framebuffer at GGTT 0 is also valid.
         const uint32_t surf = rd(XIFB_P1_SURF), pctl = rd(XIFB_P1_CTL);
@@ -400,7 +400,7 @@ public:
     IOService *probe(IOService *provider, SInt32 *score) override {
         int off = 0, on = 0;
         if (PE_parse_boot_argn("-xeintelfboff", &off, sizeof off)) { XIFBLOG("off by boot-arg"); return nullptr; }
-        // g15: the kexts stay installed beside Apple's Intel driver, which owns the panel on a normal boot
+        // the kexts stay installed beside Apple's Intel driver, which owns the panel on a normal boot
         if (!PE_parse_boot_argn("xegfxboot", &on, sizeof on) || on != 1) return nullptr;
         if (xifbGuardTripped()) { XIFBLOG("boot guard tripped (two starts without WindowServer): declining"); return nullptr; }
         return IONDRVFramebuffer::probe(provider, score);

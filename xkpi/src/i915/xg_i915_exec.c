@@ -227,7 +227,7 @@ xg_i915_reserve_bootfb(unsigned long long offset, unsigned long long size)
 }
 
 /*
- * g15: what Linux shows in /sys/class/drm/card0/gt/gt0/{act,cur,min,max,boost,RP0,RP1,RPn}_freq_mhz, and the three
+ * what Linux shows in /sys/class/drm/card0/gt/gt0/{act,cur,min,max,boost,RP0,RP1,RPn}_freq_mhz, and the three
  * it lets root write, through the same intel_rps calls as intel_gt_sysfs_pm.c. With GuC SLPC these go to SLPC.
  */
 #include "gt/intel_rps.h"

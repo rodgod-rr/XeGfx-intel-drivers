@@ -1,0 +1,33 @@
+name: Test report
+description: You tried it on your machine, successfully or not
+title: "[Test] <machine>, 8086:<id>: "
+body:
+  - type: input
+    id: hardware
+    attributes: {label: "Machine, CPU and GPU PCI ID", placeholder: "Dell G15 5530, i5-13450HX, 8086:a78b"}
+    validations: {required: true}
+  - type: input
+    id: panel
+    attributes: {label: "Screen: internal or external, resolution, refresh rate", placeholder: "internal, 1920x1080, 120 Hz"}
+    validations: {required: true}
+  - type: input
+    id: macos
+    attributes: {label: macOS version and build, placeholder: "26.7.3 (25G342)"}
+    validations: {required: true}
+  - type: input
+    id: version
+    attributes: {label: Commit or package version, placeholder: "7bd05de"}
+    validations: {required: true}
+  - type: dropdown
+    id: result
+    attributes:
+      label: How far did it get?
+      options: [Accelerated desktop, Metal without the desktop, Stages 1 to 6 only, Kext did not load, Black screen, Kernel panic]
+    validations: {required: true}
+  - type: textarea
+    id: details
+    attributes: {label: What happened, description: "What you did, what works and what does not. Was another GPU active?"}
+    validations: {required: true}
+  - type: textarea
+    id: report
+    attributes: {label: "Output of tools/report.sh", description: "Read it before posting. Remove anything personal.", render: text}

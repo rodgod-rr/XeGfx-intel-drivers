@@ -439,7 +439,7 @@ bool NVDAGDCLoader::start(IOService *provider)
 #ifndef NMX_XEGFX
     { if (nvrm_driver_off()) return false; }
 #else
-    // g15: installed but idle unless this boot asked for XeGfx
+    // installed but idle unless this boot asked for XeGfx
     { int on = 0; if (!PE_parse_boot_argn("xegfxboot", &on, sizeof on) || on != 1) return false; }
 #endif
     if (!IOService::start(provider)) return false;

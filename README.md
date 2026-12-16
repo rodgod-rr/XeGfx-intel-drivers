@@ -1,26 +1,41 @@
 # XeGfx-intel-drivers
 
-Linux's Intel i915 driver running inside the macOS kernel, for the Raptor Lake-HX iGPU (`8086:a78b`) of the Dell G15 5530. Metal goes through Mesa's Vulkan driver (ANV). It replaces WhateverXe and Apple's `AppleIntelTGLGraphics`; it does not work alongside them.
+Linux's Intel i915 driver running inside the macOS kernel, for Intel integrated GPUs that macOS does not support. Metal goes through Mesa's Vulkan driver (ANV). It replaces WhateverXe and Apple's `AppleIntelTGLGraphics`; it does not sit on top of them.
+
+It is developed on one machine, a Dell G15 5530 (Raptor Lake-HX, `8086:a78b`), but it is **not meant for that laptop only**: fixes go in the common code, and what belongs to one machine stays in its own folder ([`g15/`](g15/)). Other Intel GPUs need testers.
 
 This repository continues [gupaixao/xegfx-g15-5530](https://github.com/gupaixao/xegfx-g15-5530), which is built on [watchthelight-labs/WTLIntelGfx](https://github.com/watchthelight-labs/WTLIntelGfx). Their full commit history is kept here.
 
-> **Research code. Nothing has been built or tested from this repository yet.** The results below are gupaixao's, from one machine on one day. This driver can panic or leave a black screen. Do not install it on a macOS volume you depend on.
+> **Research code.** This driver can panic or leave a black screen. Do not install it on a macOS volume you depend on, and have a way back (a second boot entry, Recovery) before the first try.
+
+## Which GPUs
+
+| GPU | From this repository |
+|---|---|
+| Raptor Lake-HX `a78b` | **works on one machine**: desktop, Metal, 120 Hz panel (Dell G15 5530, macOS 26, since 16 Dec 2026) |
+| Meteor Lake, Arrow Lake | not tested here; [WTLIntelGfx reports](docs/README-WTLIntelGfx.md) working desktops with its own builds |
+| Tiger Lake, Alder Lake, other Raptor Lake | not tested here; needs testers |
+
+A GPU moves to "works" only after someone ran it and reported it. [Tell us about yours](CONTRIBUTING.md), also when it failed.
 
 ## Where it stands
 
-Reported by gupaixao on 10 Dec 2026: G15 5530, i5-13450HX, macOS 26.7.3 (25G342), OpenCore.
+On the Dell G15 5530, built from this repository:
 
 | | |
 |---|---|
 | Desktop drawn by the iGPU, Metal 3 | works |
 | Internal panel at 120 Hz with a real vblank interrupt | works |
-| Brightness | works |
-| Scrolling | about 37 fps |
+| Brightness | works (gupaixao's report) |
+| Full screen Metal animation | 120 fps; about 85 fps in a window |
+| Minimize and restore animations | about 65 fps, on a calm desktop |
+| First minutes after a cold boot | slow: shaders are being translated |
+| Text recognition (Vision) on the GPU | sometimes wrong without an error, cause unknown |
 | Hardware video decode and encode | none |
-| Sleep and wake | not implemented as far as known, not tested |
-| NVIDIA GPU, HDMI | off (`-nvoff`) |
-| GPU hang from [WhateverXe #239](https://github.com/b00t0x/WhateverXe/issues/239) | not seen in about 6 hours of use; no reproducer result published |
-| `spindump` / `stackshot` | panicked the machine twice, cause unknown |
+| Sleep and wake | not tested |
+| NVIDIA GPU, HDMI | off during these tests |
+| GPU hang from [WhateverXe #239](https://github.com/b00t0x/WhateverXe/issues/239) | not seen in one 10 minute reproducer run |
+| `spindump` / `stackshot` | panicked gupaixao's machine twice, cause unknown |
 
 What to test next, and in which order: [docs/ROTEIRO.md](docs/ROTEIRO.md) (Portuguese).
 
@@ -33,6 +48,7 @@ What to test next, and in which order: [docs/ROTEIRO.md](docs/ROTEIRO.md) (Portu
 | `plugin/`, `translator/` | Metal plugin (Metal to Vulkan) and shader translator |
 | `userland/` | Mesa ANV and libdrm: patches and build scripts |
 | `build/`, `tools/`, `harness/` | build and link checks |
+| [`g15/`](g15/) | profile of the Dell G15 5530: USB test boot, staged start, packaging, measuring tools (Portuguese) |
 | `docs/` | [how it works](docs/HOW-IT-WORKS.md), [upstream README](docs/README-WTLIntelGfx.md), roadmap |
 | [`package/`](package/) | gupaixao's installer, restore scripts and patches |
 
@@ -54,6 +70,9 @@ Fixes that are not specific to this laptop belong in WTLIntelGfx.
 - [watchthelight](https://github.com/watchthelight): WTLIntelGfx, the driver this is built on.
 - [samwu07](https://github.com/samwu07): moving the boot framebuffer out of the GuC area (WTLIntelGfx).
 - [gupaixao](https://github.com/gupaixao): the Dell G15 5530 port: bring-up on `a78b`, native boot, vblank, backlight, submission and compositor fixes, installer.
+- [Fromnowon](https://github.com/Fromnowon): the analysis of the window animations ([WTLIntelGfx #30](https://github.com/watchthelight-labs/WTLIntelGfx/issues/30)) behind the descriptor set cache and the queue priority.
+- [NullMoth Systems](https://github.com/nullmoth/nvidia-macos-driver): faster translation of the Core Animation shaders (`ce9fe2a`) and one surface mark per commit (`b7e8013`), ported here.
+- [GeekAudio](https://github.com/GeekAudio): the WindowServer queue priority ([NullMoth PR 739](https://github.com/nullmoth/nvidia-macos-driver/pull/739)).
 - [rodgod-rr](https://github.com/rodgod-rr): this repository.
 
 The upstream README credits [many more testers and related projects](docs/README-WTLIntelGfx.md).
