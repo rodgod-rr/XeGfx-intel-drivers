@@ -89,5 +89,7 @@ A base é a ponta do `main` deles em 30/11 (`137618a`). Fora dela há três ramo
 | desenhar | 3,70 ms | 9,03 ms | 155 ms |
 
 - **3º boot nativo (plugin corrigido): `CONFIRMADO` às 12:28:54.** 1920×1080 a 120 Hz, Metal 3, sem hang, reset ou queda do WindowServer. Estágios 1 a 7 em 135 ms; tela armada aos 54,7 s.
-  - WindowServer entre 120% e 170% de CPU nos primeiros 5 minutos, depois cerca de 27%. No relatório do macOS (primeiros 100 s), 37 de 44 amostras são tradução de shaders. Falta ver se o cache evita isso no próximo boot.
-  - Cerca de 32 quadros/s com a tela em uso. Faltam mais dois boots `CONFIRMADO`.
+  - WindowServer entre 120% e 170% de CPU nos primeiros 5 minutos, depois cerca de 27%. No relatório do macOS (primeiros 100 s), 37 de 44 amostras são tradução de shaders. No boot seguinte caiu pela metade.
+  - Cerca de 32 quadros/s com a tela em uso. 
+- **4º boot nativo: `CONFIRMADO` às 12:37:31**, sem hang. Fase pesada do WindowServer até 2 min 40 s de vida (cerca de 175 s de CPU, contra 410 s no anterior); depois, 3% a 7%. O cache ajuda, mas não cobre tudo; o que sobra ainda não foi medido (suspeita: compilação dos pipelines na ANV, que o plugin não guarda).
+- Falta mais um boot `CONFIRMADO`. Os relatórios `shutdown_stall` já existiam em 15/12, antes da instalação.
