@@ -93,7 +93,16 @@ Medido em 16/12 no boot nativo:
 ## 6. Depois
 
 - **RTX junto:** tirar `-nvoff` e ver se o driver da NVIDIA e o XeGfx convivem (dois aceleradores, dois plugins Metal). Sem isso não há HDMI.
-- **Repouso:** nada foi testado. Suspeito nº 1: o GuC perde o firmware no Deep Idle e precisa ser recarregado.
+- **Repouso (1º teste, 16/12 19:36, menu Repousar): o Mac não dorme.** A tela apagou, o sistema seguiu ligado e voltou normal
+  ao mexer no mouse 2 min 44 s depois; `kern.sleeptime` = 0. Causa: `PMRD: System sleep prevented by kPMChildPreventSystemSleep`,
+  e o único da lista é `.Display_boot`, o XeGfxIntelFB (CapabilityFlags 0x8010, com kIOPMPreventSystemSleep 0x10). A marca vem
+  da classe da Apple de que ele herda (IONDRVFramebuffer). À parte, o WindowServer segura o pedido 30 s: "Display sleep not yet
+  completed, defer ack of IOPM sleep".
+  - Fechar a tampa também não dorme: `AppleClamshellCausesSleep` = No. Ligação com a marca acima: provável, não provada.
+  - Não basta tirar a marca: sem guardar e refazer painel, PWM, plano e cursor, e sem suspender e retomar o i915 (o GuC pode
+    perder o firmware no Deep Idle), o provável é acordar com a tela preta. Ordem: suspender/retomar o i915 sem dormir; salvar e
+    repor a tela; só então tirar a marca, com boot-arg e desligada por padrão.
+  - Registros: `xegfx-build/testes/repouso-20261216/`.
 - **Vídeo por hardware:** não existe em nenhuma camada; a Mesa é compilada sem codecs. É o item mais caro e o que mais pesa no uso diário.
 - **Panic do `spindump`:** uma CPU não responde ao NMI. O WTLIntelGfx tem um panic parecido em aberto (CPU com interrupções desligadas).
 
