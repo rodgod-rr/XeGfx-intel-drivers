@@ -4,6 +4,7 @@
 #   bash g15/instalar.sh estado             (sem sudo)
 #   sudo bash g15/instalar.sh ensaio        monta a colecao nova numa pasta temporaria; nao troca nada
 #   sudo bash g15/instalar.sh instalar      backup, copia, assina com a CA do G15 e refaz a colecao auxiliar
+#   sudo bash g15/instalar.sh plugin        so troca o plugin Metal e as bibliotecas (nao mexe nos kexts); vale em qualquer boot
 #   sudo bash g15/instalar.sh voltar        tira tudo e repoe o que havia
 # No Recovery (se o boot normal nao subir):
 #   bash "/Volumes/<disco de dados>/Library/XeGfx-G15/instalar.sh" voltar "/Volumes/<disco de dados>"
@@ -59,6 +60,16 @@ voltar() {
   [ -z "$RAIZ" ] && { nvram -d xegfx-boot-starts; nvram -d 7C436110-AB2A-4BBB-A880-FE41995C9F82:xeintelfb-starts; } 2>/dev/null
   echo "pronto: reinicie sem o pendrive"
 }
+assina_itens() { for i in "$@"; do xattr -cr "$i"; chown -R root:wheel "$i"; chmod -R go-w,a+rX "$i"; done; bash "$ASSINA" "$@"; }
+poe_userland() {
+  tira "$GB/NVMTLDriverXe.bundle" "$GB/nvmtl-xe" || return 1
+  ditto "$PACOTE/NVMTLDriverXe.bundle" "$GB/NVMTLDriverXe.bundle" && ditto "$PACOTE/nvmtl-xe" "$GB/nvmtl-xe" || return 1
+  echo '!*' > "$GB/nvmtl-xe-allow.txt"; chmod 644 "$GB/nvmtl-xe-allow.txt"
+  chown -R root:wheel "$GB/nvmtl-xe"; chmod -R go-w,a+rX "$GB/nvmtl-xe"
+  assina_itens "$GB/NVMTLDriverXe.bundle" "$GB"/nvmtl-xe/*.dylib || return 1
+  mkdir -p "$GB/nvmtl-xe/aircache" "$GB/nvmtl-xe/spvcache"; chown _windowserver:wheel "$GB/nvmtl-xe/aircache" "$GB/nvmtl-xe/spvcache"
+  install -m 755 -o root -g wheel "$A/instalar.sh" "$A/guarda.sh" "$PACOTE/xgprobe" "$PACOTE/mtlprobe" "$PACOTE/mtlbench" "$BASE/"
+}
 case "$ACAO" in
   estado) estado;;
   ensaio)
@@ -78,21 +89,22 @@ case "$ACAO" in
       for k in $VELHOS; do [ ! -d "$EXT/$k.kext" ] || ditto "$EXT/$k.kext" "$BK.novo/$k.kext" || { echo "backup do $k falhou"; exit 1; }; done
       mv "$BK.novo" "$BK"
     fi
-    install -m 755 -o root -g wheel "$A/instalar.sh" "$A/guarda.sh" "$PACOTE/xgprobe" "$BASE/" || exit 1
+    install -m 755 -o root -g wheel "$A/instalar.sh" "$BASE/" || exit 1   # o voltar, antes de mexer em algo
     falha() { echo "$1: desfazendo"; voltar; exit 1; }
     for k in $VELHOS $KX; do tira "$EXT/$k.kext" || falha "retirada do $k"; done
-    tira "$GB/NVMTLDriverXe.bundle" "$GB/nvmtl-xe" || falha "retirada do plugin anterior"
     for k in $KX; do ditto "$PACOTE/kexts/$k.kext" "$EXT/$k.kext" || falha "copia do $k"; done
-    ditto "$PACOTE/NVMTLDriverXe.bundle" "$GB/NVMTLDriverXe.bundle" && ditto "$PACOTE/nvmtl-xe" "$GB/nvmtl-xe" || falha "copia do plugin"
-    echo '!*' > "$GB/nvmtl-xe-allow.txt"; chmod 644 "$GB/nvmtl-xe-allow.txt"
-    itens=(); for k in $KX; do itens+=("$EXT/$k.kext"); done; itens+=("$GB/NVMTLDriverXe.bundle" "$GB"/nvmtl-xe/*.dylib)
-    for i in "${itens[@]}" "$GB/nvmtl-xe"; do xattr -cr "$i"; chown -R root:wheel "$i"; chmod -R go-w,a+rX "$i"; done
-    bash "$ASSINA" "${itens[@]}" || falha "assinatura"
-    mkdir -p "$GB/nvmtl-xe/aircache" "$GB/nvmtl-xe/spvcache"; chown _windowserver:wheel "$GB/nvmtl-xe/aircache" "$GB/nvmtl-xe/spvcache"
+    itens=(); for k in $KX; do itens+=("$EXT/$k.kext"); done
+    assina_itens "${itens[@]}" || falha "assinatura dos kexts"
+    poe_userland || falha "plugin"
     install -m 644 -o root -g wheel "$A/g15.xegfx.plist" "$LD" || falha "servico"
     monta "$EXT" com "$KC.g15-new" || falha "colecao"
     mv -f "$KC.g15-new" "$KC" || falha "troca da colecao"; sync; estado
     echo; echo "Instalado e desligado. Agora reinicie SEM o pendrive e confira o uso normal antes de testar.";;
+  plugin)
+    raiz; confere_pacote; [ -f "$ASSINA" ] || { echo "falta $ASSINA"; exit 1; }
+    [ -d "$EXT/XeGfx.kext" ] || { echo "o XeGfx nao esta instalado: use instalar"; exit 1; }
+    poe_userland || { echo "falhou: rode de novo ou use voltar"; exit 1; }
+    sync; echo "plugin trocado: $(cat "$PACOTE/VERSAO")";;
   voltar) raiz; voltar; [ -n "$RAIZ" ] || estado;;
-  *) sed -n 2,12p "$0"; exit 1;;
+  *) sed -n 2,13p "$0"; exit 1;;
 esac

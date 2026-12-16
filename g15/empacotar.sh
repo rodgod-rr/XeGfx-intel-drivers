@@ -10,6 +10,10 @@ ditto "$XB/kexts/XeGfxAccel/26/XeGfxAccel.kext" "$P/kexts/XeGfxAccel.kext"
 ditto "$XB/kexts/XeGfxIntelFB/XeGfxIntelFB.kext" "$P/kexts/XeGfxIntelFB.kext"
 ditto "$XB/kexts/XeGfxAGDC/XeGfxAGDC.kext" "$P/kexts/XeGfxAGDC.kext"
 cp "$R/out/xgprobe" "$P/xgprobe"
+for t in mtlprobe mtlbench; do
+  xcrun clang -arch x86_64 -fobjc-arc -O2 -mmacosx-version-min=15.0 "$R/userland/tools/$t.m" -o "$P/$t" -framework Foundation -framework Metal -framework IOKit -framework IOSurface
+done
+
 cp "$XB/out/plugin/NVMTLDriver" "$P/NVMTLDriverXe.bundle/Contents/MacOS/NVMTLDriverXe"
 cat > "$P/NVMTLDriverXe.bundle/Contents/Info.plist" <<'X'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -24,6 +28,15 @@ cat > "$P/NVMTLDriverXe.bundle/Contents/Info.plist" <<'X'
   <key>CFBundleVersion</key><string>0.1</string>
 </dict></plist>
 X
+# leitor de AIR (libLLVM) que o plugin abre em air-runtime/; sem ele nenhum shader e traduzido e o WindowServer aborta.
+# Vem do driver NVIDIA instalado, com as licencas (Apache-2.0 com excecao LLVM; zstd BSD)
+N=/Library/GPUBundles/NVMTLDriver.bundle/Contents
+[ -f "$N/MacOS/air-runtime/libLLVM.dylib" ] || { echo "falta $N/MacOS/air-runtime"; exit 1; }
+mkdir -p "$P/NVMTLDriverXe.bundle/Contents/Resources"
+for d in MacOS Resources; do
+  mkdir -p "$P/NVMTLDriverXe.bundle/Contents/$d/air-runtime"   # cp -X: sem os atributos do arquivo instalado
+  cp -X "$N/$d/air-runtime/"* "$P/NVMTLDriverXe.bundle/Contents/$d/air-runtime/"
+done
 cp "$XB/userland/lib/libdrm.2.dylib" "$XB/userland/lib/libvulkan_intel.dylib" "$XB/out/xlate/libnvmtl_translate.dylib" "$P/nvmtl-xe/"
 # o carregador Vulkan da Khronos que ja vem com o driver NVIDIA instalado
 cp /Library/GPUBundles/nvmtl/libvulkan.1.4.362.dylib "$P/nvmtl-xe/libvulkan.dylib"
@@ -33,6 +46,13 @@ install_name_tool -id $G/libvulkan_intel.dylib -change "$D" @loader_path/libdrm.
 codesign -f -s - "$P/nvmtl-xe/libdrm.2.dylib" "$P/nvmtl-xe/libvulkan_intel.dylib" "$P/NVMTLDriverXe.bundle" 2>/dev/null
 for k in "$P"/kexts/*.kext; do codesign -f -s - "$k" 2>/dev/null; done
 printf '{\n  "file_format_version": "1.0.1",\n  "ICD": { "library_path": "%s", "api_version": "1.4.363", "library_arch": "64" }\n}\n' $G/libvulkan_intel.dylib > "$P/nvmtl-xe/intel_icd.json"
+# prova antes de instalar: o plugin tem de ler a biblioteca do QuartzCore, a primeira que o WindowServer pede
+xcrun clang -arch x86_64 -fobjc-arc -framework Foundation "$R/g15/leitor-teste.m" -o "$XB/leitor-teste"
+# pasta de usuario vazia a cada prova: o plugin guarda o que leu em Library/Caches/nvmtl-xe, e com esse cache um plugin
+# sem leitor tambem passaria (NVMTL_AIRCACHE nao isolou: conferido em 16/12)
+CFFIXED_USER_HOME=$(mktemp -d "${TMPDIR:-/tmp}/leitor.XXXXXX") \
+"$XB/leitor-teste" "$P/NVMTLDriverXe.bundle/Contents/MacOS/NVMTLDriverXe" "$P/nvmtl-xe/libnvmtl_translate.dylib" \
+  /System/Library/Frameworks/QuartzCore.framework/Resources/default.metallib || { echo "PACOTE RUIM: nao instale"; exit 1; }
 git -C "$R" describe --always --dirty > "$P/VERSAO"
 ( cd "$P" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 shasum -a 256 > SHA256SUMS )
 ln -sfn "$P" "$XB/pacote"

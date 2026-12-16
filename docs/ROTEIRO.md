@@ -71,3 +71,12 @@ Cada quadro é copiado para o framebuffer do firmware. Começar pelo ramo `xe-ze
 ## Acompanhar no WTLIntelGfx
 
 A base é a ponta do `main` deles em 30/11 (`137618a`). Fora dela há três ramos: `xe-next` (2 commits), `xe-zerocopy-flip` (1) e `intel-brightness` (1; aqui o brilho já foi resolvido de outro jeito).
+
+## Resultados de 16/12
+
+- **Modo manual:** estágios 1 a 6 passaram. Em 10 s de cálculo: 1844 lotes, 0 erros, 0 resets.
+- **1º boot nativo: falhou.** O kernel fez a parte dele (7 estágios, tela armada), mas o WindowServer abortou em laço (12 relatórios; nos 3 abertos, `newLibraryWithURL: translation produced nothing for …/QuartzCore…/default.metallib`).
+  - Causa: o pacote não levava `air-runtime/libLLVM.dylib`, que o plugin usa para ler os shaders. Reproduzido sem GPU: sem ele, 0 funções lidas; com ele, 180 lidas e 179 traduzidas.
+  - A recusada é `variable_blur_copy_base_mip_compute` (imageblock). Efeito na tela ainda não conhecido.
+- **2º boot nativo:** recusado pelas guardas da NVRAM, como previsto; por isso subiu sem Metal.
+- **Correção:** `empacotar.sh` copia o `air-runtime` do driver NVIDIA instalado e reprova o pacote se o plugin não ler a biblioteca do QuartzCore (`leitor-teste.m`, com cache vazio). `instalar.sh plugin` troca só o plugin; `estagios.sh metal` testa Metal sem entregar a tela. Ainda não testado na GPU.
