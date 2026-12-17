@@ -140,6 +140,18 @@ static bool xifbReadEdid(uint8_t *edid, int *len)
 }
 #include "xifb_vbt.h"
 #include "xifb_wm.h"
+#include "dmc/xifb_dmc_adls.h"   // adls_dmc_ver2_01.bin, which i915 uses for Alder and Raptor Lake-S
+
+// DMC firmware per GPU, as i915 picks it (intel_dmc_init). Display 12 only so far: event handlers 8, main DMC only.
+// i915 also writes the pipe A DMC program on these, with its events off; it stays inactive, so it is left out here.
+struct XifbDmcFw { const uint32_t *prog; uint32_t words, start, version; const uint32_t (*mmio)[2]; uint32_t mmios; };
+static const XifbDmcFw xifbDmcAdls = { xifbDmc_adls_prog, sizeof xifbDmc_adls_prog / 4, xifbDmc_adls_start,
+                                       xifbDmc_adls_version, xifbDmc_adls_mmio, sizeof xifbDmc_adls_mmio / 8 };
+static const XifbDmcFw *xifbDmcFw(uint16_t dev) {
+    const uint16_t d = dev & 0xfff0;
+    if (d == 0x4680 || d == 0x4690 || d == 0xa780) return &xifbDmcAdls;   // ADL-S, RPL-S (IS_ALDERLAKE_S in i915)
+    return nullptr;
+}
 #include "../XeGfxAGDC/nvrm-agdc-k5.h"   // the timing record XeGfxAGDC reads from this framebuffer ("NVRMTiming")
 
 // pipe A's frame counter over about half a second: the refresh rate the firmware's mode runs at, in 16.16
@@ -275,11 +287,15 @@ static uint32_t xifbPhase(uint32_t src, uint32_t dst)
 //   bits 1, 2  two settings i915 makes when it starts a display of version 12 (12 and 13 for bit 2). Its display code is off
 //              here and the firmware does not make them: the display's "memory up" override off (Wa_14013723622), and how it
 //              answers the package's sleep requests (Wa_14011508470)
+//   bit 3      load the display microcontroller (DMC) firmware the way intel_dmc_load_program() does, with DC states left
+//              off; clearing it turns the firmware's event handlers off again (intel_dmc_disable_program). Only for the
+//              GPUs in xifbDmcFw below; elsewhere the bit is refused
 //   bits 8-11  with bit 0: the highest level to allow, 0 for all that fit
 #define XIFB_PW_WM       1u
 #define XIFB_PW_MEMUP    2u
 #define XIFB_PW_DCPR     4u
-#define XIFB_PW_KNOWN    (XIFB_PW_WM | XIFB_PW_MEMUP | XIFB_PW_DCPR | 0xf00u)
+#define XIFB_PW_DMC      8u
+#define XIFB_PW_KNOWN    (XIFB_PW_WM | XIFB_PW_MEMUP | XIFB_PW_DCPR | XIFB_PW_DMC | 0xf00u)
 #define XIFB_CLKREQ      0x101038                    // CLKREQ_POLICY, bit 1: MEM_UP_OVRD
 #define XIFB_DCPR2       0x46434                     // CHICKEN_DCPR_2, bits 27:24
 #define XIFB_P1_WM0      0x70240
@@ -474,7 +490,12 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     IOReturn powerSet(uint32_t v) {
         if ((v & ~XIFB_PW_KNOWN) || !fPowerLock) return kIOReturnBadArgument;
         if (((v & XIFB_PW_WM) && !fWmTop) || ((v & XIFB_PW_MEMUP) && !isDisplay12()) || ((v & XIFB_PW_DCPR) && isMtl())) return kIOReturnUnsupported;
+        if ((v & XIFB_PW_DMC) && !(fPower & XIFB_PW_DMC) && !xifbDmcFw(fDevice)) return kIOReturnUnsupported;
         IOLockLock(fPowerLock);
+        if ((v ^ fPower) & XIFB_PW_DMC) {
+            if (v & XIFB_PW_DMC) { fDmcResult = dmcLoad(); if (fDmcResult) { IOLockUnlock(fPowerLock); return kIOReturnError; } }
+            else dmcHandlersOff();
+        }
         // only the bits concerned, and back to what the firmware had in them
         if ((v ^ fPower) & XIFB_PW_MEMUP) wr(XIFB_CLKREQ, (rd(XIFB_CLKREQ) & ~2u) | (v & XIFB_PW_MEMUP ? 0 : fFwClkreq & 2u));
         if ((v ^ fPower) & XIFB_PW_DCPR) wr(XIFB_DCPR2, (rd(XIFB_DCPR2) & ~0x0f000000u) | (v & XIFB_PW_DCPR ? 0x0f000000u : fFwDcpr2 & 0x0f000000u));
@@ -494,6 +515,25 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         wr(XIFB_P1_SURF, rd(XIFB_P1_SURF));
         IOSimpleLockUnlockEnableInterrupt(fCurLock, is);
     }
+    // intel_dmc_load_program() for the main DMC. 0 = loaded and read back; 1 = a DC state is enabled (someone else owns the
+    // DMC), 2 = the program did not read back
+    int fDmcResult = -1;
+    void dmcHandlersOff() {
+        for (unsigned h = 0; h < 8; h++) { wr(0x8f034 + 4 * h, (3u << 16) | (1u << 8)); wr(0x8f004 + 4 * h, 0); }   // EDGE_0_1, FALSE
+    }
+    int dmcLoad() {
+        const XifbDmcFw *f = xifbDmcFw(fDevice);
+        if (!f) return 3;
+        if (rd(0x45504) & 3) return 1;                                  // DC_STATE_EN: DC5/DC6 on
+        dmcHandlersOff();
+        for (uint32_t i = 0; i < f->words; i++) wr(f->start + 4 * i, f->prog[i]);
+        for (uint32_t i = 0; i < f->words; i++) if (rd(f->start + 4 * i) != f->prog[i]) { dmcHandlersOff(); return 2; }
+        for (uint32_t i = 0; i < f->mmios; i++) wr(f->mmio[i][0], f->mmio[i][1]);   // SSP, handlers (i915's rules applied)
+        wr(0x45520, rd(0x45520) | 3u);                                  // DC_STATE_DEBUG: MASK_CORES | MASK_MEMORY_UP
+        (void)rd(0x45520);
+        XIFBLOG("power: DMC %u.%u loaded (%u words)", f->version >> 16, f->version & 0xffff, f->words);
+        return 0;
+    }
     int powerInfo(char *b, size_t n) {
         int o = snprintf(b, n, "set %x top %u of %u cursor %u blocks sagv %u us latency", fPower, fWmTop, fWmLevels, fCurBlocks, fSagvUs);
         for (unsigned i = 0; i < fWmLevels; i++) o += snprintf(b + o, n - o, " %u", fLat[i]);
@@ -505,7 +545,8 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         o += snprintf(b + o, n - o, " | clkreq %08x (firmware %08x) dcpr %08x %08x (firmware %08x) vblank mask %08x", rd(XIFB_CLKREQ), fFwClkreq,
                       rd(0x46430), rd(XIFB_DCPR2), fFwDcpr2, rd(0x44404));
         // display microcontroller: SSP/HTP are 0 when no firmware was loaded; DC_STATE_EN; DC5/DC6 entry counts (display 12)
-        o += snprintf(b + o, n - o, " | dmc ssp %08x htp %08x prog0 %08x dc_state_en %08x", rd(0x8f074), rd(0x8f004), rd(0x80000), rd(0x45504));
+        o += snprintf(b + o, n - o, " | dmc ssp %08x htp %08x prog0 %08x dc_state_en %08x load %d", rd(0x8f074), rd(0x8f004), rd(0x80000),
+                      rd(0x45504), fDmcResult);
         if (isDisplay12() && !isMtl()) o += snprintf(b + o, n - o, " dc5 %u dc6 %u", rd(0x101084), rd(0x101088));
         return o;
     }
@@ -1021,7 +1062,7 @@ int XeGfxIntelFramebuffer::powerInfoCtl(struct sysctl_oid *oidp, void *arg1, int
     const int e = SYSCTL_OUT(req, b, strlen(b) + 1); IOFree(b, n); return e;
 }
 SYSCTL_PROC(_debug, OID_AUTO, xefb_power, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, XeGfxIntelFramebuffer::powerCtl, "I",
-            "screen power saving: bit 0 watermark levels above 0 (bits 8-11 the highest one, 0: all that fit), bit 1 memory-up override off, bit 2 sleep request answers");
+            "screen power saving: bit 0 watermark levels above 0 (bits 8-11 the highest one, 0: all that fit), bit 1 memory-up override off, bit 2 sleep request answers, bit 3 load the DMC firmware (DC states stay off)");
 SYSCTL_PROC(_debug, OID_AUTO, xefb_power_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, XeGfxIntelFramebuffer::powerInfoCtl, "A",
             "what was computed and what the hardware holds");
 // the first framebuffer to start with registers gets the controls; the kext stays loaded once one has started
