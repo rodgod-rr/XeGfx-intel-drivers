@@ -391,3 +391,4 @@ Apagões relatados no boot (diz que sempre ocorreram). Medido nos logs de 8 boot
   - Conferido: o 1o valor do programa gerado (`0c004040`) e o que o hardware ja tem em 0x80000 neste boot. Suposicao: o firmware da placa deixa o programa na RAM do DMC, mas sem SSP nem tratadores, ou seja, parado.
   - **Achado lateral (WEX, nao mexido):** o array que o WEX carregou em 12/11 (`kern_g15_adls_dmc.hpp`, `debug.g15dmc=1`) esta deslocado 48 palavras: comeca no fim do cabecalho do firmware e perde as 48 ultimas do programa. O DMC "carregado" naquele dia nao era o programa certo; pode explicar o `dc5=0`. So registro.
   - Pacote `xegfx-build/pacotes/20261217-192650` (v0.1.0-52-g1d6acd2): so o XeGfxIntelFB muda em relacao ao 191440. NAO instalado. Volta: 191440 (ou 175334).
+- 17/12 19h28: pacote 20261217-192650 (DMC, bit 3) instalado pelo usuario com PENDRIVE=1; colecao conferida. Falta reiniciar e rodar o teste dmc-*-chave{0,8}.
