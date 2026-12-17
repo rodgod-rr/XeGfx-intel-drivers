@@ -877,10 +877,11 @@ fn pixel_linear_hw_coord(
     args: &[Word],
     out: &mut Vec<Instruction>,
 ) -> Option<Word> {
-    // NVMTL_NO_PIXEL_HW_FILTER=1 keeps the exact four-fetch emulation for every pixel-coordinate sample (diagnostic:
-    // the hardware filter is the one remaining difference against the translator that renders Cyberpunk correctly,
-    // in MetalFX's temporal unified pass, ten samples per module).
-    if std::env::var_os("NVMTL_NO_PIXEL_HW_FILTER").is_some() {
+    // XeGfx: the exact four-fetch blend is the default. Intel's filter rounds the blend weights, and Vision's text
+    // recognition then read 45 words of a hard page where the exact blend, and the same models without the GPU, read 51
+    // (G15 5530, 16/12: swapping only the six shaders this touches moved the result both ways). The 2.2x above is
+    // NVIDIA's; the same OCR run showed no clear difference here. NVMTL_PIXEL_HW_FILTER=1 turns the hardware filter on.
+    if std::env::var_os("NVMTL_PIXEL_HW_FILTER").is_none() {
         return None;
     }
     if sampler_state.address_mode_s != SamplerAddressMode::ClampToEdge
