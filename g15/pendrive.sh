@@ -3,6 +3,7 @@
 #   sudo bash g15/pendrive.sh formatar diskN     so aceita pendrive USB vazio (sem particao); FAT32, nome G15XEGFX
 #   sudo bash g15/pendrive.sh preparar           copia a EFI do disco e adapta; comeca no modo manual
 #   sudo bash g15/pendrive.sh manual|nativo      manual: estagios a mao | nativo: area de trabalho no XeGfx (xegfxboot=1)
+#   sudo bash g15/pendrive.sh rtx-corta|rtx-normal   RTX sem energia desde o boot (para medir consumo) | como antes
 #   sudo bash g15/pendrive.sh arg X=1 | sem-arg X | ver
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 NOME=G15XEGFX; UUID=${EFIUUID:-CFD11AC9-931E-4F31-89E8-37CD6D11AF6B}; A=$(cd "$(dirname "$0")" && pwd)
@@ -13,7 +14,7 @@ acha() { PD=$(diskutil list external physical | awk -v n="$NOME" '$0 ~ " "n" " {
   [ -n "$PD" ] || { echo "pendrive $NOME nao conectado"; exit 1; }
   M=$(monta "$PD"); [ -n "$M" ] && [ -d "$M" ] || { echo "nao montou o $NOME"; exit 1; }; C=$M/EFI/OC/config.plist; }
 [ "${1:-}" = vazio ] && { vazio "${2:?disco}" && echo "vazio, pode formatar" || echo "NAO esta vazio"; exit; }
-[ "$(id -u)" = 0 ] || { sed -n 2,7p "$0"; echo "rode com sudo"; exit 1; }
+[ "$(id -u)" = 0 ] || { sed -n 2,8p "$0"; echo "rode com sudo"; exit 1; }
 case "${1:-}" in
   formatar)
     D=${2:?diga o disco, ex.: disk7}; case $D in disk[0-9]|disk[0-9][0-9]) ;; *) echo "disco invalido: $D"; exit 1;; esac
@@ -29,10 +30,14 @@ case "${1:-}" in
     [ $rc = 0 ] && /usr/bin/python3 -I "$A/config-pendrive.py" preparar "$T" "$C" && plutil -lint "$C" >/dev/null; rc=$?
     rm -f "$T"; [ $rc = 0 ] || { rm -f "$C"; echo "falhou: o pendrive ficou sem config e nao da boot"; exit 1; }
     sync; echo "pendrive pronto (modo manual): F12 -> pendrive";;
-  manual|nativo|arg|sem-arg|ver)
+  manual|nativo|arg|sem-arg|rtx-corta|rtx-normal|ver)
     acha; [ -f "$C" ] || { echo "rode preparar antes"; exit 1; }
+    if [ "$1" = rtx-corta ]; then   # a tabela antes do config: sem ela o OpenCore pararia no boot
+      S=$A/../../../acpi/opt/SSDT-RTXBOOT.aml; [ "$(head -c 4 "$S" 2>/dev/null)" = SSDT ] || { echo "falta $S"; exit 1; }
+      cp "$S" "$M/EFI/OC/ACPI/SSDT-RTXBOOT.aml" && cmp "$S" "$M/EFI/OC/ACPI/SSDT-RTXBOOT.aml" || { echo "nao copiou a tabela"; exit 1; }
+    fi
     /usr/bin/python3 -I "$A/config-pendrive.py" "$1" "$C" "$C" "${2:-}" || exit 1
     # tentativa nativa nova: solta as guardas que sobraram de uma que nao terminou
     [ "$1" = nativo ] && { nvram -d xegfx-boot-starts; nvram -d 7C436110-AB2A-4BBB-A880-FE41995C9F82:xeintelfb-starts; } 2>/dev/null; sync;;
-  *) sed -n 2,7p "$0"; exit 1;;
+  *) sed -n 2,8p "$0"; exit 1;;
 esac

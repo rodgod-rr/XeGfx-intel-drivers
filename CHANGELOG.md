@@ -9,7 +9,7 @@ Booted on the G15 (2026-12-16). The first tests used the kexts of 0.1.0; XeGfxAc
 - Fixed a rare panic, seen once, 66 s after a boot: "thread_invoke: preemption_level 1" in WindowServer, `idr_preload` under
   `drm_syncobj_get_handle`. LinuxKPI's `idr_preload` allocated with the thread pinned, which on XNU means preemption off, so
   an allocation that had to wait for memory stopped the machine. Every new syncobj and GEM handle goes through it. Built, not run.
-- Screen power, step 1 of 3 (built, not run): watermark levels above 0 for the panel and the cursor, as i915 computes them, from
+- Screen power, step 1 of 3 (booted; no underrun, and no gain by itself: the package stayed in PC2 with the discrete GPU powered): watermark levels above 0 for the panel and the cursor, as i915 computes them, from
   the memory latencies the power controller gives. The firmware leaves only level 0 on, and the package stays in PC2 with the
   screen lit. Off by default: `debug.xefb_power=1` (root) turns them on and 0 puts the firmware's values back, at once;
   `xeintelfbpower=1` does it at boot. `debug.xefb_power_info` shows what was computed and what the hardware holds.

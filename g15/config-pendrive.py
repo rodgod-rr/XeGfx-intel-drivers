@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """config.plist do pendrive do XeGfx a partir do config do dia a dia (que so e lido).
-config-pendrive.py preparar|manual|nativo|arg|sem-arg|ver <entrada> <saida> [boot-arg]"""
+config-pendrive.py preparar|manual|nativo|arg|sem-arg|rtx-corta|rtx-normal|ver <entrada> <saida> [boot-arg]"""
 import os, plistlib, sys
 modo, ent, sai = sys.argv[1:4]
 extra = sys.argv[4] if len(sys.argv) > 4 else ''
@@ -34,6 +34,21 @@ elif modo == 'nativo': ba = [x for x in ba if nome(x) != 'xegfxboot'] + ['xegfxb
 elif modo in ('arg', 'sem-arg'):
     if not extra or ' ' in extra or nome(extra) in ('-g15xegfx', 'xegfxboot'): sys.exit('diga um boot-arg')
     ba = [x for x in ba if nome(x) != nome(extra)] + ([extra] if modo == 'arg' else [])
+elif modo in ('rtx-corta', 'rtx-normal'):
+    # RTX sem energia desde o boot e fora da vista do macOS, como no modo so-UHD de outubro: o G15Fan ve o GBOF deste SSDT e
+    # chama o GOFF do SSDT-RTXKEXT. So neste pendrive; ela volta sozinha no proximo boot sem isto
+    tab = d['ACPI']['Add']; corta = modo == 'rtx-corta'
+    if corta and not any(a['Path'] == 'SSDT-RTXKEXT.aml' and a.get('Enabled') for a in tab): sys.exit('falta o SSDT-RTXKEXT: nao ha como cortar')
+    if corta and not any(k['BundlePath'] == 'G15Fan.kext' and k.get('Enabled') for k in d['Kernel']['Add']): sys.exit('falta o G15Fan: nao ha como cortar')
+    tab[:] = [a for a in tab if a['Path'] != 'SSDT-RTXBOOT.aml']
+    if corta: tab.append({'Comment': 'RTX sem energia desde o boot', 'Enabled': True, 'Path': 'SSDT-RTXBOOT.aml'})
+    for fn in ('0x0', '0x1'):
+        k = 'PciRoot(0x0)/Pci(0x1,0x0)/Pci(0x0,%s)' % fn
+        if corta: dp.setdefault(k, {})['class-code'] = b'\xff\xff\xff\xff'
+        elif dp.get(k, {}).get('class-code') == b'\xff\xff\xff\xff':
+            del dp[k]['class-code']
+            if not dp[k]: del dp[k]
+print('RTX:', 'sem energia' if any(a['Path'] == 'SSDT-RTXBOOT.aml' and a.get('Enabled') for a in d['ACPI']['Add']) else 'normal')
 print('modo:', 'nativo' if 'xegfxboot=1' in ba else 'manual'); print('boot-args:', ' '.join(ba)); print('UHD:', dp.get(IG))
 if modo != 'ver':
     nv['boot-args'] = ' '.join(ba); t = sai + '.novo'
