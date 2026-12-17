@@ -553,6 +553,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
 public:
     static int powerCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req);
     static int powerInfoCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req);
+    static int regCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req);
 private:
     void powerStart();
     // what this driver decided about the panel, readable with ioreg (the kernel log wraps within minutes)
@@ -1065,12 +1066,27 @@ SYSCTL_PROC(_debug, OID_AUTO, xefb_power, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOC
             "screen power saving: bit 0 watermark levels above 0 (bits 8-11 the highest one, 0: all that fit), bit 1 memory-up override off, bit 2 sleep request answers, bit 3 load the DMC firmware (DC states stay off)");
 SYSCTL_PROC(_debug, OID_AUTO, xefb_power_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, XeGfxIntelFramebuffer::powerInfoCtl, "A",
             "what was computed and what the hardware holds");
+// Diagnostics, read only: writing an offset picks the register (below 2 MB, 4-byte aligned), reading returns its value
+// (-1 before a framebuffer has started). Nothing is ever written to the hardware here.
+static uint32_t gRegPeek = 0;
+int XeGfxIntelFramebuffer::regCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
+{
+    if (req->newptr) {
+        int a = 0; const int e = SYSCTL_IN(req, &a, sizeof a); if (e) return e;
+        if (a < 0 || a >= 0x200000 || (a & 3)) return EINVAL;
+        gRegPeek = (uint32_t)a;
+    }
+    int v = gFb ? (int)gFb->rd(gRegPeek) : -1;
+    return SYSCTL_OUT(req, &v, sizeof v);
+}
+SYSCTL_PROC(_debug, OID_AUTO, xefb_reg, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, nullptr, 0, XeGfxIntelFramebuffer::regCtl, "I",
+            "read one display register: write its offset, read the value");
 // the first framebuffer to start with registers gets the controls; the kext stays loaded once one has started
 void XeGfxIntelFramebuffer::powerStart()
 {
     if (gFb || !fR || !(fPowerLock = IOLockAlloc())) return;
     gFb = this; fFwClkreq = rd(XIFB_CLKREQ); fFwDcpr2 = rd(XIFB_DCPR2);
-    sysctl_register_oid(&sysctl__debug_xefb_power); sysctl_register_oid(&sysctl__debug_xefb_power_info);
+    sysctl_register_oid(&sysctl__debug_xefb_power); sysctl_register_oid(&sysctl__debug_xefb_power_info); sysctl_register_oid(&sysctl__debug_xefb_reg);
     uint32_t v = 0;
     if (PE_parse_boot_argn("xeintelfbpower", &v, sizeof v) && v) { const IOReturn e = powerSet(v); XIFBLOG("power: xeintelfbpower=%x gives 0x%x", v, e); }
 }
