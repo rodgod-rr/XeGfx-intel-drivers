@@ -1443,7 +1443,7 @@ bool NVDisplayPipe::isTransactionComplete(IOAccelDisplayPipeTransaction2 *)
 static void nvAccelSurfScanoutSync(IOSurface *s);
 static bool nvAccelSurfCopyReady(IOSurface *s, unsigned head);
 static bool nvAccelIopFlip(IOService *fb, unsigned head, IOSurface *s, void *pipe);
-static bool nvSurfWaitReady(unsigned int id);
+static bool nvSurfWaitReady(unsigned int id, unsigned waitMs = 100);
 static void nvAccelIopHome(IOService *fb, unsigned head);
 #ifdef NMX_XEGFX
 // <wtl>
@@ -1608,12 +1608,14 @@ SYSCTL_PROC(_debug, OID_AUTO, nvaccel_dpcd, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLA
 
 static int gXeSwapAsync = 1;
 static int gXeSwapUs, gXeSwapUsMax;
-static SInt64 gCntXeSwap, gCntXeSwapStuck, gCntXeSwapLost;
+static SInt64 gCntXeSwap, gCntXeSwapStuck, gCntXeSwapLost, gCntXeSwapSlow;
+static const unsigned kXeSwapGpuWaitMs = 1000;
 SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_xe_async, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeSwapAsync, 0, "1 = Intel panel swaps wait and copy on a worker, 0 = on WindowServer's thread");
 SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_xe_async_us, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeSwapUs, 0, "last worker swap, hand-over to panel, us");
 SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_xe_async_us_max, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeSwapUsMax, 0, "longest worker swap, us (write 0 to reset)");
 SYSCTL_QUAD(_debug, OID_AUTO, nvaccel_iop_xe_async_ok, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXeSwap, "frames the worker copied to the Intel panel");
 SYSCTL_QUAD(_debug, OID_AUTO, nvaccel_iop_xe_async_stuck, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXeSwapStuck, "swaps refused because the worker had not finished the last one");
+SYSCTL_QUAD(_debug, OID_AUTO, nvaccel_iop_xe_async_slow, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXeSwapSlow, "worker frames whose composite took over 100 ms on the GPU");
 SYSCTL_QUAD(_debug, OID_AUTO, nvaccel_iop_xe_async_lost, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXeSwapLost, "worker frames that did not reach the panel");
 static void nvXeVblSysctls(void)
 {
@@ -1626,7 +1628,7 @@ static void nvXeVblSysctls(void)
     sysctl_register_oid(&sysctl__debug_nvaccel_iop_copy_us_max); sysctl_register_oid(&sysctl__debug_nvaccel_iop_vbl_wait_us);
     sysctl_register_oid(&sysctl__debug_nvaccel_iop_vbl_pipe);  sysctl_register_oid(&sysctl__debug_nvaccel_iop_vbl_hit);
     sysctl_register_oid(&sysctl__debug_nvaccel_iop_vbl_miss);
-    sysctl_register_oid(&sysctl__debug_nvaccel_iop_xe_async); sysctl_register_oid(&sysctl__debug_nvaccel_iop_xe_async_us); sysctl_register_oid(&sysctl__debug_nvaccel_iop_xe_async_us_max); sysctl_register_oid(&sysctl__debug_nvaccel_iop_xe_async_ok); sysctl_register_oid(&sysctl__debug_nvaccel_iop_xe_async_stuck); sysctl_register_oid(&sysctl__debug_nvaccel_iop_xe_async_lost);
+    sysctl_register_oid(&sysctl__debug_nvaccel_iop_xe_async); sysctl_register_oid(&sysctl__debug_nvaccel_iop_xe_async_us); sysctl_register_oid(&sysctl__debug_nvaccel_iop_xe_async_us_max); sysctl_register_oid(&sysctl__debug_nvaccel_iop_xe_async_ok); sysctl_register_oid(&sysctl__debug_nvaccel_iop_xe_async_slow); sysctl_register_oid(&sysctl__debug_nvaccel_iop_xe_async_stuck); sysctl_register_oid(&sysctl__debug_nvaccel_iop_xe_async_lost);
     sysctl_register_oid(&sysctl__debug_nvaccel_iop_vbl_spin_us); sysctl_register_oid(&sysctl__debug_nvaccel_iop_vbl_late);
     sysctl_register_oid(&sysctl__debug_nvaccel_mmio_addr);     sysctl_register_oid(&sysctl__debug_nvaccel_mmio_win); sysctl_register_oid(&sysctl__debug_nvaccel_fb_pat); sysctl_register_oid(&sysctl__debug_nvaccel_dpcd_addr); sysctl_register_oid(&sysctl__debug_nvaccel_dpcd);
 }
@@ -1705,12 +1707,12 @@ static bool nvXeSwapBusy(const void *pipe)
 {
     return __atomic_load_n(&gXeSwap.busy, __ATOMIC_ACQUIRE) && gXeSwap.pipe == pipe;
 }
-// The worker is bounded (100 ms for the GPU, 25 ms for the vblank, 8 ms for the accelerator lock); the family does not
+// The worker is bounded (1 s for the GPU, 25 ms for the vblank, 8 ms for the accelerator lock); the family does not
 // perform a second transaction before the first completes, so this only waits when the pipe changed under a swap.
 static bool nvXeSwapIdle(void)
 {
     if (!gXeSwapLock || !__atomic_load_n(&gXeSwap.busy, __ATOMIC_ACQUIRE)) return true;
-    uint64_t end = 0; clock_interval_to_deadline(300, kMillisecondScale, &end);
+    uint64_t end = 0; clock_interval_to_deadline(kXeSwapGpuWaitMs + 300, kMillisecondScale, &end);
     IOLockLock(gXeSwapLock);
     while (__atomic_load_n(&gXeSwap.busy, __ATOMIC_ACQUIRE) && mach_absolute_time() < end)
         IOLockSleepDeadline(gXeSwapLock, (event_t)&gXeSwap.busy, end, THREAD_UNINT);
@@ -1723,7 +1725,18 @@ static bool nvXeSwapCopy(void)
     const unsigned w = gXeSwap.w, h = gXeSwap.h, pitch = gXeSwap.pitch, head = gXeSwap.head;
     const unsigned *src = gXeSwap.src;
     NVAccel *a = NVAccel::gAccel;
-    nvSurfWaitReady(gXeSwap.s->getSurfaceID());
+    // A composite queued behind an app's long GPU work takes more than 100 ms without any hang. Copied then, the surface
+    // still held what WindowServer drew in it a few frames ago, and the panel went back in time (an animation stepping
+    // back, the login progress bar dropping from 100 %). This thread holds nobody else up, so it waits longer, and a
+    // frame that still is not ready leaves the picture that is on the panel.
+    const uint64_t w0 = mach_absolute_time();
+    const bool done = nvSurfWaitReady(gXeSwap.s->getSurfaceID(), kXeSwapGpuWaitMs);
+    const uint64_t wus = nvXeUs(w0);
+    if (!done || wus > 100000) {
+        const SInt64 k = OSAddAtomic64(1, &gCntXeSwapSlow);
+        if (k < 40) ALOG("iop: surface %u: composite %s after %llu ms", (unsigned)gXeSwap.s->getSurfaceID(), done ? "ready" : "NOT ready, frame skipped,", wus / 1000);
+    }
+    if (!done) return false;
     if (!a || !nvAccelSurfCopyReady(gXeSwap.s, head)) return false;
     struct NVRMVramRequest q;
     for (unsigned i = 0; i < sizeof q; i++) ((volatile unsigned char *)&q)[i] = 0;
@@ -2051,7 +2064,6 @@ static int    gIopAsync = 1;
 static int gSurfGpuOn = 1;
 static SInt64 gCntSurfMarks, gCntSurfWaits, gCntSurfTimeouts;
 static int gSurfWaitMaxUs;
-static const unsigned kSurfGpuWaitMs = 100;   // a GPU that has not finished a composite in 100 ms is hung; flip anyway
 struct NVSurfPending { unsigned int id; unsigned int seq; };
 static NVSurfPending gSurfPend[32];
 static unsigned int gSurfPendSeq;
@@ -2094,12 +2106,12 @@ static unsigned nvXeSurfMark(unsigned int id, bool pending)
     return 0;
 }
 #endif
-static bool nvSurfWaitReady(unsigned int id)
+static bool nvSurfWaitReady(unsigned int id, unsigned waitMs)
 {
     IOLock *l = gSurfPendLock;
     if (!l || !id || !gSurfGpuOn) return true;   // switched off: marks left from before never hold a swap
     uint64_t start = mach_absolute_time(), deadline = 0;
-    clock_interval_to_deadline(kSurfGpuWaitMs, kMillisecondScale, &deadline);
+    clock_interval_to_deadline(waitMs, kMillisecondScale, &deadline);
     bool waited = false, ready = true;
     IOLockLock(l);
     for (;;) {
@@ -2122,7 +2134,7 @@ SYSCTL_INT(_debug, OID_AUTO, nvaccel_surface_gpu, CTLFLAG_RD | CTLFLAG_LOCKED, &
 SYSCTL_INT(_debug, OID_AUTO, nvaccel_surface_gpu_on, CTLFLAG_RW | CTLFLAG_LOCKED, &gSurfGpuOn, 0, "0 = WindowServer waits for its own composites again (the plugin re-asks every second)");
 NVACCEL_CNT(nvaccel_surface_gpu_marks,    gCntSurfMarks,    "pending/ready marks from WindowServer");
 NVACCEL_CNT(nvaccel_surface_gpu_waits,    gCntSurfWaits,    "swaps that waited here for their composite to finish");
-NVACCEL_CNT(nvaccel_surface_gpu_timeouts, gCntSurfTimeouts, "swaps whose composite did not finish within 100 ms");
+NVACCEL_CNT(nvaccel_surface_gpu_timeouts, gCntSurfTimeouts, "swaps whose composite did not finish within the wait (100 ms; Intel panel worker 1 s)");
 SYSCTL_INT(_debug, OID_AUTO, nvaccel_surface_gpu_wait_max_us, CTLFLAG_RD | CTLFLAG_LOCKED, &gSurfWaitMaxUs, 0, "longest swap wait for a composite, us");
 static SInt64 gCntIopAsync, gCntIopAsyncRefused, gCntIopAsyncDrop;
 SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_async, CTLFLAG_RW | CTLFLAG_LOCKED, &gIopAsync, 0, "1 = the swap runs on a thread call and completes through signalTransactionInterrupt (Apple's shape); 0 = the earlier synchronous flip");
