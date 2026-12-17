@@ -6,8 +6,13 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 Booted on the G15 (2026-12-16). The first tests used the kexts of 0.1.0; XeGfxAccel and XeGfx changed later, as noted.
 
+- A command buffer that draws in an IOSurface or a drawable reports "scheduled" only once the GPU has finished it, in every app
+  on Intel (it was so only for Chrome, Chromium and Edge). Unity presents its drawable from the scheduled handler and
+  Electron can hand its layers over the same way; "scheduled" came 0.3 ms after the commit of a 770 ms frame, and the
+  surface still showed an earlier frame. Measured with a test program, before and after; not yet confirmed in Novabench.
+  Bit 1048576 in `xe-live`: off.
 - Hardware cursor: an image up to 128x128 goes to the next of four slots instead of over the one on screen, so the wait
-  cursor no longer mixes two of its images (built, not booted). Larger cursors are unchanged.
+  cursor no longer mixes two of its images (booted). Larger cursors are unchanged.
 - `debug.nvaccel_iop_clk`: reads a test clock from each frame copied to the Intel panel (surface before and after the copy,
   and the panel), to find which step brings an old picture back. Off by default.
 - GPU priorities, as in Apple's driver: the plugin takes the priority an app or WindowServer gives a

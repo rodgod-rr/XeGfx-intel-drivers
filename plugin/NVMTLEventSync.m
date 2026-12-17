@@ -5,6 +5,7 @@
  */
 
 #include "nvmtl_schedule_policy.h"
+static unsigned nvmtl_xe_live_raw(void);   // NVMTLObjects.m
 
 @interface NVMTLQueueReservation : NSObject { @public __weak NVMTLCommandBuffer *buffer; } @end
 @implementation NVMTLQueueReservation @end
@@ -404,10 +405,20 @@ static int nvmtl_skip_empty_on(void) {
     // =1 for every surface write, =0 for none.
     static int after = -1;
     if (after < 0) after = nvmtl_schedule_after_mode(getenv("NVMTL_SCHEDULE_AFTER_SURFACE_WRITES"), getprogname());
+    // On Intel a surface is drawn in its own pages (no private image, no shared VRAM), and nothing in the kernel makes
+    // WindowServer wait for an app's write: whatever app hands its picture over from the scheduled callback (Unity's
+    // CAMetalDrawable present, Electron's layers) showed what that surface held a few frames ago until the GPU was done.
+    // Measured: "scheduled" 0.3 ms after the commit of a 770 ms frame. So every app there reports it once its surface
+    // writes have landed. WindowServer keeps its own rule, its swap waits in the kernel. Bit 1048576 in xe-live: off.
+    static int own = -1;
+    if (own < 0) own = nvmtl_vk_vendor() == 0x8086 && !(getprogname() && !strcmp(getprogname(), "WindowServer"));
+    const BOOL afterGpu = own && !(nvmtl_xe_live_raw() & 1048576);
     NVMTLTexture *drawable = _present ? (_present->_parent ?: _present) : nil;
     for (NVMTLTexture *s in part->surfaces) {
-        if (s == drawable || !after) continue;
+        if (s == drawable) continue;
         NVMTLTexture *r = s->_parent ? s->_parent : s;
+        if (afterGpu && r->_surf) _scheduleAfterPublish = YES;
+        if (!after) continue;
         if (after == 1 || (r->_surf && !r->_vramOn && (after != 3 || IOSurfaceGetPlaneCount(r->_surf) > 1))) _scheduleAfterPublish = YES;
     }
     part->scratch = [_scratch copy]; part->signalEvent = event; part->value = value;
