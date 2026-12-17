@@ -504,6 +504,9 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         o += snprintf(b + o, n - o, " | buf %08x %08x arb %08x status %08x", rd(XIFB_P1_BUF), rd(XIFB_CUR_BUF), rd(0x45004), rd(XIFB_PIPE_STATUS));
         o += snprintf(b + o, n - o, " | clkreq %08x (firmware %08x) dcpr %08x %08x (firmware %08x) vblank mask %08x", rd(XIFB_CLKREQ), fFwClkreq,
                       rd(0x46430), rd(XIFB_DCPR2), fFwDcpr2, rd(0x44404));
+        // display microcontroller: SSP/HTP are 0 when no firmware was loaded; DC_STATE_EN; DC5/DC6 entry counts (display 12)
+        o += snprintf(b + o, n - o, " | dmc ssp %08x htp %08x prog0 %08x dc_state_en %08x", rd(0x8f074), rd(0x8f004), rd(0x80000), rd(0x45504));
+        if (isDisplay12() && !isMtl()) o += snprintf(b + o, n - o, " dc5 %u dc6 %u", rd(0x101084), rd(0x101088));
         return o;
     }
 public:
