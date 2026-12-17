@@ -3668,6 +3668,9 @@ static inline u8 map_i915_prio_to_guc_prio(int prio)
 		return GUC_CLIENT_PRIORITY_KMD_NORMAL;
 	else if (prio < I915_PRIORITY_NORMAL)
 		return GUC_CLIENT_PRIORITY_NORMAL;
+	/* XeGfx: the highest user priority is Apple's 0 (WindowServer), which its own driver gives the GuC as 0 */
+	else if (prio == I915_CONTEXT_MAX_USER_PRIORITY)
+		return GUC_CLIENT_PRIORITY_KMD_HIGH;
 	else if (prio < I915_PRIORITY_DISPLAY)
 		return GUC_CLIENT_PRIORITY_HIGH;
 	else

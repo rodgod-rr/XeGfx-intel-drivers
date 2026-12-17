@@ -177,3 +177,40 @@
  #endif
  
      /*
+diff --git a/src/intel/vulkan/i915/anv_device.c b/src/intel/vulkan/i915/anv_device.c
+index 75f2e335531..0b49f3f9627 100644
+--- a/src/intel/vulkan/i915/anv_device.c
++++ b/src/intel/vulkan/i915/anv_device.c
+@@ -419,3 +419,32 @@ anv_i915_device_setup_vm(struct anv_device *device)
+    device->vm_id = create.vm_id;
+    return VK_SUCCESS;
+ }
++
++#ifdef __APPLE__
++/* XeGfx: the i915 priority of every context behind this device's queues, for the requests submitted from now on. The
++ * Metal plugin has one VkQueue for all the MTLCommandQueues of a process, each with a priority of its own, and calls
++ * this before a submission whose priority is not the last one's. 0 or -errno. */
++__attribute__((visibility("default"))) int
++xegfx_anv_set_priority(VkDevice _device, int priority);
++
++int
++xegfx_anv_set_priority(VkDevice _device, int priority)
++{
++   ANV_FROM_HANDLE(anv_device, device, _device);
++
++   if (device->info->kmd_type != INTEL_KMD_TYPE_I915)
++      return -ENOTSUP;
++
++   const uint64_t value = (uint64_t)(int64_t)priority;
++   if (!device->physical->has_vm_control)
++      return intel_gem_set_context_param(device->fd, device->context_id,
++                                         I915_CONTEXT_PARAM_PRIORITY, value) ? 0 : -errno;
++
++   for (uint32_t i = 0; i < device->queue_count; i++) {
++      if (!intel_gem_set_context_param(device->fd, device->queues[i].context_id,
++                                       I915_CONTEXT_PARAM_PRIORITY, value))
++         return -errno;
++   }
++   return 0;
++}
++#endif

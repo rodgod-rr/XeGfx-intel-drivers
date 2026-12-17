@@ -4,8 +4,14 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 ## rodgod-rr, unreleased
 
-Booted on the G15 (2026-12-16). Same kexts as 0.1.0; only the Metal plugin and the shader translator change.
+Booted on the G15 (2026-12-16). The first tests used the kexts of 0.1.0; XeGfxAccel and XeGfx changed later, as noted.
 
+- GPU priorities, as in Apple's driver (built, not booted): the plugin takes the priority an app or WindowServer gives a
+  command queue (`setGPUPriority:`, 0 1 2 4 5) and turns it into the same GuC bands as Apple's Intel driver (0, 2, 3, 1,
+  0). Before, every request was refused and all work ran in one band. One Vulkan queue per process is kept: the i915
+  context priority changes with the command buffer being submitted. Needs the new XeGfx kext (any process may raise its
+  context, as on macOS; the highest user priority is the GuC's band 0) and the new Mesa; with older ones it stays in the
+  default band. Bit 262144 in `xe-live` turns it off.
 - The plugin and the translator are now based on NullMoth 3.4.1 (they were on 2.6.2). Everything this driver adds for
   Intel is kept: surfaces drawn in their own pages, the copy taken for a target that samples itself, the barriers ANV
   needs, the recent descriptor sets, full-screen video on the Metal path.

@@ -709,6 +709,7 @@ static BOOL nvmtl_ahead_no(int why, NVMTLSubmissionPart *part) {
         for (NVMTLBuffer *buffer in part->copyInputs) nvmtl_buffer_sync_in(buffer);
         [self nvmtlMarkScheduled];
         if (!_legacyKernelStart) _legacyKernelStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
+        nvmtl_vk_next_submit_band([_queue nvmtlBand]);
         const int r = nvmtl_vk_submit_begin(&part->commands, f);
         _nextSubmit++;
         if (r) {
@@ -783,6 +784,7 @@ static void nvmtl_gsub_ahead_pass1(void) {
             // accepted it. Publish that progress before waiting on its fence so
             // the ahead lane can issue later parts in the same queue.
             nvmtl_inflight *f = nvmtl_vk_inflight_new();
+            nvmtl_vk_next_submit_band([_queue nvmtlBand]);
             if (!f) result = nvmtl_vk_submit_wait(&part->commands);
             else {
                 result = nvmtl_vk_submit_begin(&part->commands, f);

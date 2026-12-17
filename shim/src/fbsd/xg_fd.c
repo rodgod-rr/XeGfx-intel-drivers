@@ -459,7 +459,13 @@ fgetown(struct sigio **sigiop)
 int
 priv_check(struct thread *td, int priv)
 {
-	/* every privilege is the superuser's; XNU decides who that is */
+	/*
+	 * CAP_SYS_NICE, which only i915's context priority asks for: macOS lets any process pick a command queue's
+	 * priority, and the one that needs the top one, WindowServer, is not root.
+	 */
+	if (priv == PRIV_SCHED_SETPRIORITY)
+		return (0);
+	/* every other privilege is the superuser's; XNU decides who that is */
 	return (xg_fd_xnu_issuser() ? 0 : EPERM);
 }
 

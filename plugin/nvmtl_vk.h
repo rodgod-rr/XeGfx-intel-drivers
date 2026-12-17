@@ -581,4 +581,6 @@ uint32_t nvmtl_vk_surface_gpu_mark(uint32_t surfaceID, int pending);
 /* Intel, WindowServer: returns once the surface is out of the panel's queue in the kernel (at most 1 s); an XeGfxAccel
    without selector 4 answers at once */
 void nvmtl_vk_surface_panel_wait(uint32_t surfaceID);
+// Intel: the GuC priority band (0 most urgent .. 3, 2 = default) of this thread's next command-buffer submission
+void nvmtl_vk_next_submit_band(int band);
 int nvmtl_vk_accel_surface_wait(void);

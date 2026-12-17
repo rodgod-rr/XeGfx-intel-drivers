@@ -148,6 +148,7 @@ static inline const char *nvmtl_icd_lib_path(void) {
 static void *g_lib;
 static int g_sample_loader_unwrapped;
 static VkInstance g_inst; static VkPhysicalDevice g_pdev; static VkDevice g_dev; static VkQueue g_queue;
+static int (*pxe_set_priority)(VkDevice, int);   // XeGfx's ANV only
 static int g_dlss_exts;   // the device was created with the extensions DLSS needs (nvmtl_dlss_device_exts)
 static int g_hz_dynr;   // the device enabled dynamicRendering (hazard-model passes begin with vkCmdBeginRendering)
 static int g_host_query_reset, g_occlusion_precise;
@@ -1141,6 +1142,7 @@ static int nvmtl_vk_initialize(void)
             pnvk_sample_depth_image = (VkResult (*)(VkDevice, VkImage, uint32_t *))dlsym(g_lib, "nvmtl_nvk_sample_depth_image_v1");
             pnvk_sparse = (int (*)(void))dlsym(g_lib, "nvmtl_nvk_sparse_bind_v1");
             pnvk_reprio = (int (*)(int, unsigned long))dlsym(g_lib, "nvmtl_nvk_tsg_reprioritise_v1");
+            pxe_set_priority = (int (*)(VkDevice, int))dlsym(g_lib, "xegfx_anv_set_priority");
         }
         else { nvlog("vk: %s has no vkGetInstanceProcAddr", NVMTL_ICD_LIB); dlclose(g_lib); g_lib = NULL; }
     } else {
@@ -8681,8 +8683,31 @@ int nvmtl_vk_submit_wait_at(nvk_cmdbuf *c, const char *who)
     const int r = nvmtl_vk_submit_begin_at(c, &f, who);
     return r ? r : nvmtl_vk_submit_finish(&f);
 }
+// A Metal queue's priority on Intel. i915 takes a request's priority from its context when it is submitted, and the GuC
+// runs the context in the highest band among the requests it still holds, so one VkQueue is enough for the queues of a
+// process: the context goes up for an urgent command buffer (what is ahead of it in the same ring goes with it) and
+// comes down when that one is done.
+static _Thread_local int g_xe_next_band = -1;
+void nvmtl_vk_next_submit_band(int band) { g_xe_next_band = band; }
+static void nvmtl_xe_apply_band(int band)   // nvmtl_submit_mutex held
+{
+    static const int prio[4] = { 1023, 512, 0, -512 };   // i915's, for KMD_HIGH, HIGH, KMD_NORMAL, NORMAL
+    static int cur = 2, refused = 0;
+    if (!pxe_set_priority) return;
+    if (band < 0 || band > 3 || (refused & (1 << band))) band = 2;
+    if (band == cur) return;
+    int r = pxe_set_priority(g_dev, prio[band]);
+    if (r && band != 2) {   // a kext before this one: only root may go above the default
+        nvlog("xe: GPU priority band %d refused (%d); its command buffers run in the default band", band, r);
+        refused |= 1 << band; band = 2;
+        if (cur == 2) return;
+        r = pxe_set_priority(g_dev, prio[2]);
+    }
+    if (!r) cur = band;
+}
 int nvmtl_vk_submit_begin_at(nvk_cmdbuf *c, nvmtl_inflight *f, const char *who)
 {
+    const int band = g_xe_next_band; g_xe_next_band = -1;   // before anything here submits work of its own
     nvmtl_subwho_note(who, 0);
     g_last_submit_who = who;
     memset(f, 0, sizeof *f); f->c = c;
@@ -8745,6 +8770,7 @@ int nvmtl_vk_submit_begin_at(nvk_cmdbuf *c, nvmtl_inflight *f, const char *who)
     nvmtl_wit_control(wseq);
     const uint64_t sE = nvmtl_perf_now();
     if (pt[0]) { pt[1] = pt[0] + (sA - pt[0]) + (sD - sC); pt[2] = pt[1] + (sB - sA) + (sE - sD); pt[3] = pt[2] + (sC - sB); }
+    nvmtl_xe_apply_band(band);
     result = g_state == 1 ? pvkQueueSubmit(g_queue, 1, &si, fence) : VK_ERROR_DEVICE_LOST;
     /* Keep the software sequence in the same order as actual queue submissions.
        A later submit must never acquire an earlier lifetime sequence. */

@@ -8214,17 +8214,38 @@ static BOOL nvmtl_ws_read_back(NVMTLCommandBuffer *cb) {
 @end
 
 @implementation NVMTLCommandQueue
-- (NSUInteger)getGPUPriority { return 1; }
-- (NSUInteger)getBackgroundGPUPriority { return 2; }
+// Priorities, as in Apple's IOAcceleratorFamily2 and Intel driver: a queue takes 0, 1, 2, 4 or 5 in the foreground (1 by
+// default) and 2 or 3 in the background, and IGAccelCommandQueue::setPriority turns them into these GuC bands. The kernel
+// uses the background one only while the task lacks the "foreground" GPU privilege (PRIO_DARWIN_BG does not take it away),
+// which a plugin cannot ask about, so it is kept and reported, not applied. Bit 262144 in xe-live: off.
+- (NSUInteger)getGPUPriority { const unsigned p = atomic_load(&_gpuPri); return p ? p - 1 : 1; }
+- (NSUInteger)getBackgroundGPUPriority { const unsigned p = atomic_load(&_bgPri); return p ? p - 1 : 2; }
+- (int)nvmtlBand {
+    static const int band[6] = { 0, 2, 3, 3, 1, 0 };
+    const unsigned p = atomic_load(&_gpuPri);
+    return !p || (nvmtl_xe_live_raw() & 262144) ? 2 : band[p - 1];
+}
 - (void)setSubmissionQueue:(id)q { static int said; if (!said++) nvlog("setSubmissionQueue: %s ignored - this backend has no submission queue (said once)", q ? "a queue" : "nil"); }
 - (BOOL)setGPUPriority:(NSUInteger)priority {
-    nvlog("queue: GPU priority hint %lu: a command queue cannot change its channel group once made; a game process is raised at device creation with NVMTL_GAME_GPU_PRIORITY=1 (nvmtl_game_priority.h)", (unsigned long)priority);
-    return NO;
+    if (nvmtl_vk_vendor() != 0x8086) {
+        nvlog("queue: GPU priority hint %lu: a command queue cannot change its channel group once made; a game process is raised at device creation with NVMTL_GAME_GPU_PRIORITY=1 (nvmtl_game_priority.h)", (unsigned long)priority);
+        return NO;
+    }
+    if (priority > 5 || priority == 3) return NO;
+    atomic_store(&_gpuPri, (unsigned)priority + 1);
+    return YES;
 }
+- (BOOL)setGPUPriority:(NSUInteger)priority offset:(uint16_t)offset { (void)offset; return [self setGPUPriority:priority]; }   // Apple's ignores it too
 - (BOOL)setBackgroundGPUPriority:(NSUInteger)priority {
-    nvlog("queue: background GPU priority hint %lu unavailable; retaining fixed backend priority", (unsigned long)priority);
-    return NO;
+    if (nvmtl_vk_vendor() != 0x8086) {
+        nvlog("queue: background GPU priority hint %lu unavailable; retaining fixed backend priority", (unsigned long)priority);
+        return NO;
+    }
+    if (priority != 2 && priority != 3) return NO;
+    atomic_store(&_bgPri, (unsigned)priority + 1);
+    return YES;
 }
+- (BOOL)setBackgroundGPUPriority:(NSUInteger)priority offset:(uint16_t)offset { (void)offset; return [self setBackgroundGPUPriority:priority]; }
 // Residency is implicit in this backend, so these only have to hold the set: a set retains the
 // allocations added to it, so the app may hand the queue its only reference and release its own.
 // They are called from any thread, hence the lock.
