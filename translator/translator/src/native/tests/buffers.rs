@@ -6358,6 +6358,56 @@ declare i32 @air.atomic.local.add.u.i32(ptr addrspace(3), i32, i32, i32, i1)
 }
 
 #[test]
+fn native_threadgroup_atomic_global_array_pointer_enters_first_element() {
+    let ll = r#"
+target triple = "spirv-unknown-vulkan1.2"
+@counter = internal addrspace(3) global [1 x i32] zeroinitializer, align 4
+
+define void @k() {
+entry:
+  tail call void @air.atomic.local.store.i32(ptr addrspace(3) @counter, i32 0, i32 0, i32 1, i1 true)
+  tail call void @air.wg.barrier(i32 2, i32 1)
+  %v = tail call i32 @air.atomic.local.load.i32(ptr addrspace(3) @counter, i32 0, i32 1, i1 true)
+  %old = tail call i32 @air.atomic.local.add.u.i32(ptr addrspace(3) @counter, i32 1, i32 0, i32 1, i1 true)
+  ret void
+}
+
+declare void @air.atomic.local.store.i32(ptr addrspace(3), i32, i32, i32, i1)
+declare void @air.wg.barrier(i32, i32)
+declare i32 @air.atomic.local.load.i32(ptr addrspace(3), i32, i32, i1)
+declare i32 @air.atomic.local.add.u.i32(ptr addrspace(3), i32, i32, i32, i1)
+
+!air.kernel = !{!0}
+!0 = !{ptr @k, !1, !1}
+!1 = !{}
+"#;
+    let tmp = std::env::temp_dir().join(format!(
+        "metal2vulkan_threadgroup_atomic_array_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::create_dir_all(&tmp);
+    let spv = crate::translate_sanitized_native_with_options(
+        ll,
+        Stage::Kernel,
+        &tmp,
+        whole_workgroup_options(),
+    )
+    .expect("translate");
+    let asm = disassemble(&spv).expect("disassemble");
+    assert!(asm.contains("OpInBoundsAccessChain"), "{asm}");
+    assert!(asm.contains("OpAtomicStore"), "{asm}");
+    assert!(asm.contains("OpAtomicLoad"), "{asm}");
+    assert!(asm.contains("OpAtomicIAdd"), "{asm}");
+    if std::process::Command::new("spirv-val")
+        .arg("--version")
+        .output()
+        .is_ok()
+    {
+        tools::spirv_val_bytes(&spv, &tmp).expect("spirv-val");
+    }
+}
+
+#[test]
 fn native_threadgroup_atomic_multifield_global_peels_first_atomic_field() {
     let ll = r#"
 target triple = "spirv-unknown-vulkan1.2"

@@ -140,12 +140,14 @@ impl Emitter {
             return self.bitcast_pointer_to_atomic_i32(ptr_arg, ptr, instructions);
         }
 
-        let LlType::Struct(fields) = pointee else {
+        // An array is entered like a struct: Unity's groupshared counters are a one-element array, and the atomic takes
+        // the array's own pointer.
+        if !matches!(pointee, LlType::Struct(_) | LlType::Array(..)) {
             return Err(format!(
                 "native emitter: atomic i{width} pointer targets {pointee:?}"
             ));
-        };
-        let mut field = LlType::Struct(fields);
+        }
+        let mut field = pointee;
         let mut depth = 0usize;
         loop {
             field = self.resolve_type(&field)?;
