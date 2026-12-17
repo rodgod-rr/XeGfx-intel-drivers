@@ -4,6 +4,7 @@
 #   bash g15/instalar.sh estado             (sem sudo)
 #   sudo bash g15/instalar.sh ensaio        monta a colecao nova numa pasta temporaria; nao troca nada
 #   sudo bash g15/instalar.sh instalar      backup, copia, assina (com ASSINA=<script>, ou ad hoc se nao houver) e refaz a colecao auxiliar
+#   sudo PENDRIVE=1 bash g15/instalar.sh instalar   o mesmo, no boot do pendrive (sem ele, so no boot normal)
 #   sudo bash g15/instalar.sh plugin        so troca o plugin Metal e as bibliotecas (nao mexe nos kexts); vale em qualquer boot
 #   sudo bash g15/instalar.sh voltar        tira tudo e repoe o que havia
 # No Recovery (se o boot normal nao subir):
@@ -90,7 +91,11 @@ case "$ACAO" in
   instalar)
     raiz; [ -z "$RAIZ" ] || { echo "instalar so no sistema rodando"; exit 1; }
     confere_pacote; confere_assina
-    case "$(sysctl -n kern.bootargs)" in *-g15xegfx*|*-xegfxteste*) echo "instale no boot normal, sem o pendrive"; exit 1;; esac
+    NOPD=; case "$(sysctl -n kern.bootargs)" in *-g15xegfx*|*-xegfxteste*) NOPD=1;; esac
+    if [ -n "$NOPD" ]; then   # a colecao auxiliar e a mesma do boot diario: uma falha so aparece no proximo boot normal
+      [ "${PENDRIVE:-}" = 1 ] || { echo "instale no boot normal, sem o pendrive (ou, neste boot: sudo PENDRIVE=1 bash g15/instalar.sh instalar)"; exit 1; }
+      echo "AVISO: instalando no boot do pendrive. A colecao auxiliar tambem e a do boot diario; se ele nao subir: instalar.sh voltar (tambem pelo Recovery)."
+    fi
     mkdir -p "$BASE"
     if [ ! -f "$BK/AuxiliaryKernelExtensions.kc" ]; then
       tira "$BK" "$BK.novo"; mkdir -p "$BK.novo"
@@ -108,7 +113,8 @@ case "$ACAO" in
     install -m 644 -o root -g wheel "$A/g15.xegfx.plist" "$LD" || falha "servico"
     monta "$EXT" com "$KC.g15-new" || falha "colecao"
     mv -f "$KC.g15-new" "$KC" || falha "troca da colecao"; sync; estado
-    echo; echo "Instalado e desligado. Agora reinicie SEM o pendrive e confira o uso normal antes de testar.";;
+    if [ -n "$NOPD" ]; then echo; echo "Instalado. Reinicie pelo pendrive para testar; no proximo boot normal, confira o uso normal."
+    else echo; echo "Instalado e desligado. Agora reinicie SEM o pendrive e confira o uso normal antes de testar."; fi;;
   plugin)
     raiz; confere_pacote; confere_assina
     [ -d "$EXT/XeGfx.kext" ] || { echo "o XeGfx nao esta instalado: use instalar"; exit 1; }
