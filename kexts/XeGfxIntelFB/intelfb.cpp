@@ -290,12 +290,18 @@ static uint32_t xifbPhase(uint32_t src, uint32_t dst)
 //   bit 3      load the display microcontroller (DMC) firmware the way intel_dmc_load_program() does, with DC states left
 //              off; clearing it turns the firmware's event handlers off again (intel_dmc_disable_program). Only for the
 //              GPUs in xifbDmcFw below; elsewhere the bit is refused
+//   bit 4      display 12: drop the driver's requests for power wells 2-5 when pipes B-D are off, last first, as
+//              hsw_power_well_disable() does. The firmware's GOP leaves wells 1-4 requested on the G15; Apple's driver
+//              keeps only well 1 for the internal panel on pipe A. Clearing the bit requests them again
 //   bits 8-11  with bit 0: the highest level to allow, 0 for all that fit
 #define XIFB_PW_WM       1u
 #define XIFB_PW_MEMUP    2u
 #define XIFB_PW_DCPR     4u
 #define XIFB_PW_DMC      8u
-#define XIFB_PW_KNOWN    (XIFB_PW_WM | XIFB_PW_MEMUP | XIFB_PW_DCPR | XIFB_PW_DMC | 0xf00u)
+#define XIFB_PW_WELLS    16u
+#define XIFB_PW_KNOWN    (XIFB_PW_WM | XIFB_PW_MEMUP | XIFB_PW_DCPR | XIFB_PW_DMC | XIFB_PW_WELLS | 0xf00u)
+#define XIFB_PWR_DRIVER  0x45404                     // HSW_PWR_WELL_CTL2: well i requested at bit 2i+1, on at bit 2i
+#define XIFB_FUSE_STATUS 0x42000                     // bit 27-n: power gate n distributed
 #define XIFB_CLKREQ      0x101038                    // CLKREQ_POLICY, bit 1: MEM_UP_OVRD
 #define XIFB_DCPR2       0x46434                     // CHICKEN_DCPR_2, bits 27:24
 #define XIFB_P1_WM0      0x70240
@@ -491,7 +497,12 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         if ((v & ~XIFB_PW_KNOWN) || !fPowerLock) return kIOReturnBadArgument;
         if (((v & XIFB_PW_WM) && !fWmTop) || ((v & XIFB_PW_MEMUP) && !isDisplay12()) || ((v & XIFB_PW_DCPR) && isMtl())) return kIOReturnUnsupported;
         if ((v & XIFB_PW_DMC) && !(fPower & XIFB_PW_DMC) && !xifbDmcFw(fDevice)) return kIOReturnUnsupported;
+        if ((v & XIFB_PW_WELLS) && !isDisplay12()) return kIOReturnUnsupported;
         IOLockLock(fPowerLock);
+        if ((v ^ fPower) & XIFB_PW_WELLS) {
+            if (v & XIFB_PW_WELLS) { if (!wellsOff()) { IOLockUnlock(fPowerLock); return kIOReturnBusy; } }
+            else wellsRestore();
+        }
         if ((v ^ fPower) & XIFB_PW_DMC) {
             if (v & XIFB_PW_DMC) { fDmcResult = dmcLoad(); if (fDmcResult) { IOLockUnlock(fPowerLock); return kIOReturnError; } }
             else dmcHandlersOff();
@@ -518,6 +529,33 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     // intel_dmc_load_program() for the main DMC. 0 = loaded and read back; 1 = a DC state is enabled (someone else owns the
     // DMC), 2 = the program did not read back
     int fDmcResult = -1;
+    uint32_t fFwWells = 0;
+    // pipes B-D must be off: their transcoders live in wells 3-5 (tgl_power_wells_main)
+    bool wellsOff() {
+        static const uint32_t trans[] = { 0x71008, 0x72008, 0x73008 };
+        for (uint32_t t : trans) if (rd(t) & 0x80000000u) return false;
+        for (int i = 4; i >= 1; i--) {
+            const uint32_t req = 2u << (2 * i);
+            if (!(rd(XIFB_PWR_DRIVER) & req)) continue;
+            wr(XIFB_PWR_DRIVER, rd(XIFB_PWR_DRIVER) & ~req);
+            // ~1 ms as i915 waits; another requester (BIOS, DEBUG, KVMR) can keep the well on
+            for (int t = 0; t < 100 && (rd(XIFB_PWR_DRIVER) & (1u << 2 * i)); t++) IODelay(10);
+        }
+        XIFBLOG("power: wells 2-5 released, driver %08x bios %08x", rd(XIFB_PWR_DRIVER), rd(0x45400));
+        return true;
+    }
+    // hsw_power_well_enable(): first to last, each after the previous gate's fuses, up to 20 ms for the well
+    void wellsRestore() {
+        for (int i = 1; i <= 4; i++) {
+            const uint32_t req = 2u << (2 * i);
+            if (!(fFwWells & req) || (rd(XIFB_PWR_DRIVER) & req)) continue;
+            for (int t = 0; t < 100 && !(rd(XIFB_FUSE_STATUS) & (1u << (27 - i))); t++) IODelay(10);
+            wr(XIFB_PWR_DRIVER, rd(XIFB_PWR_DRIVER) | req);
+            for (int t = 0; t < 2000 && !(rd(XIFB_PWR_DRIVER) & (1u << 2 * i)); t++) IODelay(10);
+            for (int t = 0; t < 100 && !(rd(XIFB_FUSE_STATUS) & (1u << (26 - i))); t++) IODelay(10);
+        }
+        XIFBLOG("power: wells back as the firmware left them, driver %08x", rd(XIFB_PWR_DRIVER));
+    }
     void dmcHandlersOff() {
         for (unsigned h = 0; h < 8; h++) { wr(0x8f034 + 4 * h, (3u << 16) | (1u << 8)); wr(0x8f004 + 4 * h, 0); }   // EDGE_0_1, FALSE
     }
@@ -548,6 +586,8 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         o += snprintf(b + o, n - o, " | dmc ssp %08x htp %08x prog0 %08x dc_state_en %08x load %d", rd(0x8f074), rd(0x8f004), rd(0x80000),
                       rd(0x45504), fDmcResult);
         if (isDisplay12() && !isMtl()) o += snprintf(b + o, n - o, " dc5 %u dc6 %u", rd(0x101084), rd(0x101088));
+        o += snprintf(b + o, n - o, " | wells driver %08x (firmware %08x) bios %08x fuse %08x dbuf %08x %08x", rd(XIFB_PWR_DRIVER),
+                      fFwWells, rd(0x45400), rd(XIFB_FUSE_STATUS), rd(0x45008), rd(0x44fe8));
         return o;
     }
 public:
@@ -1063,7 +1103,7 @@ int XeGfxIntelFramebuffer::powerInfoCtl(struct sysctl_oid *oidp, void *arg1, int
     const int e = SYSCTL_OUT(req, b, strlen(b) + 1); IOFree(b, n); return e;
 }
 SYSCTL_PROC(_debug, OID_AUTO, xefb_power, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, XeGfxIntelFramebuffer::powerCtl, "I",
-            "screen power saving: bit 0 watermark levels above 0 (bits 8-11 the highest one, 0: all that fit), bit 1 memory-up override off, bit 2 sleep request answers, bit 3 load the DMC firmware (DC states stay off)");
+            "screen power saving: bit 0 watermark levels above 0 (bits 8-11 the highest one, 0: all that fit), bit 1 memory-up override off, bit 2 sleep request answers, bit 3 load the DMC firmware (DC states stay off), bit 4 release display power wells 2-5 (pipes B-D off)");
 SYSCTL_PROC(_debug, OID_AUTO, xefb_power_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, XeGfxIntelFramebuffer::powerInfoCtl, "A",
             "what was computed and what the hardware holds");
 // Diagnostics, read only: writing an offset picks the register (below 2 MB, 4-byte aligned), reading returns its value
@@ -1085,7 +1125,7 @@ SYSCTL_PROC(_debug, OID_AUTO, xefb_reg, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBO
 void XeGfxIntelFramebuffer::powerStart()
 {
     if (gFb || !fR || !(fPowerLock = IOLockAlloc())) return;
-    gFb = this; fFwClkreq = rd(XIFB_CLKREQ); fFwDcpr2 = rd(XIFB_DCPR2);
+    gFb = this; fFwClkreq = rd(XIFB_CLKREQ); fFwDcpr2 = rd(XIFB_DCPR2); fFwWells = rd(XIFB_PWR_DRIVER);
     sysctl_register_oid(&sysctl__debug_xefb_power); sysctl_register_oid(&sysctl__debug_xefb_power_info); sysctl_register_oid(&sysctl__debug_xefb_reg);
     uint32_t v = 0;
     if (PE_parse_boot_argn("xeintelfbpower", &v, sizeof v) && v) { const IOReturn e = powerSet(v); XIFBLOG("power: xeintelfbpower=%x gives 0x%x", v, e); }
