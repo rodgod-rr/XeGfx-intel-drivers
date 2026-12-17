@@ -57,6 +57,10 @@ O código de tela do i915 fica desligado, então é provável que ninguém cuide
 
 Se o consumo ficar muito acima do diário e a causa for a tela, o uso em bateria depende de ligar o código de tela do i915, que é trabalho grande.
 
+**Medido em 17/12 (v0.1.0-22, tela acesa e parada, apps fechados, `parado.sh`):** RC6 ate 99,9%, UHD 0,0 W, 0 quadros/s, mas PC2 80 a 91% e PC3+ 0 em todas. Pacote: 10,1 W; sem Bluetooth 8,0 a 9,2; sem o pendrive 7,9; sem o pendrive e na bateria 7,5. WEX em 22/11, na bateria, RTX cortada, sem receptor USB: 1,2 a 1,4 W, PC8 ~78%.
+
+Suspeitos que restam: (a) tela: sem o i915 ninguem programa os watermarks acima do que o firmware deixou, nem PSR; o XeGfxIntelFB agora publica `XeFBPlaneWM`, `XeFBCursorWM` e `XeFBPower` (so leitura). Bit 31 ligado so no primeiro valor de `XeFBPlaneWM` sustenta a suspeita; (b) RTX: neste boot a energia dela nao e cortada (GOFF 0). Teste: SSDT-RTXBOOT no pendrive, que corta no boot.
+
 ## 5. Fluidez e calor
 
 Medido em 16/12 no boot nativo:

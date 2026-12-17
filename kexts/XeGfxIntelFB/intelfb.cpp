@@ -393,6 +393,18 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         char b[160]; va_list ap; va_start(ap, fmt); vsnprintf(b, sizeof b, fmt, ap); va_end(ap);
         setProperty(key, b); XIFBLOG("%s: %s", key, b);
     }
+    // Read only: what the firmware left for the package to sleep with the screen on. Without watermarks above level 0
+    // the display cannot wait for memory, and the package stays in PC2; i915 programs up to eight levels.
+    void powerNote() {
+        if (!fR) return;
+        note("XeFBPlaneWM", "%08x %08x %08x %08x %08x %08x %08x %08x", rd(0x70240), rd(0x70244), rd(0x70248), rd(0x7024c),
+             rd(0x70250), rd(0x70254), rd(0x70258), rd(0x7025c));
+        note("XeFBCursorWM", "%08x %08x %08x %08x %08x %08x %08x %08x", rd(0x70140), rd(0x70144), rd(0x70148), rd(0x7014c),
+             rd(0x70150), rd(0x70154), rd(0x70158), rd(0x7015c));
+        note("XeFBPower", "buf %08x trans %08x line %08x dbuf %08x/%08x dc %08x wells %08x cdclk %08x psr %08x/%08x",
+             rd(XIFB_P1_BUF), rd(0x70268), rd(0x45270), rd(0x45008), rd(0x44fe8), rd(0x45504), rd(0x45404), rd(0x46000),
+             rd(XIFB_PSR_CTL), rd(XIFB_PSR2_CTL));
+    }
     OSDictionary *fBlPanels = nullptr;   // kept: AppleIntelPanel drops its table while it still points into it
     void blProfile() {
         if (fBlPanels || fEdidLen < 128) return;
@@ -753,6 +765,7 @@ public:
         if (!curSetup()) fCurReady = false;
         blSetup(OSDynamicCast(IOPCIDevice, provider));
         modeSetup();
+        powerNote();
         if (!fVblLock) fVblLock = IOLockAlloc();
         return IONDRVFramebuffer::start(provider);
     }
