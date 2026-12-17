@@ -15,6 +15,8 @@ Booted on the G15 (2026-12-16). Same kexts as 0.1.0; only the Metal plugin and t
 - The plugin only ever treats the `NMXAccel` accelerator as its own, even with an NVIDIA accelerator beside it.
 - Vision text recognition: no wrong reading in 48 on the short test, where 0.1.0's plugin had 6 in the same boot.
   Pixel-coordinate linear samples use the exact blend, not the hardware filter (`NVMTL_PIXEL_HW_FILTER=1` turns it on).
+- Window and screen captures made by WindowServer were read before the GPU had drawn them (black or cut). WindowServer
+  now waits for the surfaces it draws, except the panel's own (tested outside WindowServer; not booted yet).
 - Shader libraries the in-process reader refuses now go to `nvmtl-air-dis`, packed beside the plugin.
 
 ## rodgod-rr 0.1.0 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)

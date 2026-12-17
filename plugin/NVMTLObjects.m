@@ -8056,12 +8056,60 @@ static void nvmtl_xe_race_watch(NVMTLCommandBuffer *cb) {
         if (t % 100 == 0) nvlog_raw("xe-race %lu/%lu render CBs saw a panel copy before they finished (mask %u)", r, t, nvmtl_xe_live_raw());
     }];
 }
+// WindowServer reads some of the surfaces it has just drawn: a window or screen capture is IOSurfaceLock + memcpy right
+// after the commit (SkyLight's do_finish_and_clear_capture_state), and the login window shows such captures during its
+// transitions. On NVIDIA that lock pages the surface off and waits for the GPU; here the image lies in the surface's own
+// pages, nothing is paged off, and the reader got the part the GPU had drawn so far (black or cut captures). So a commit
+// that writes a surface waits for it, except for the panel's own surfaces, whose swap already waits in the kernel
+// (nvSurfWaitReady). The kernel does not tell which those are, so they are known by use: large, and drawn again and
+// again. A large capture surface a screen recorder reuses looks the same and is not covered.
+#define NVMTL_WS_PANEL_MIN (1024u * 600u)
+static const void *const nvmtl_ws_panel_key = &nvmtl_ws_panel_key;
+static BOOL nvmtl_ws_panel_surface(IOSurfaceRef surf) {
+    if ((uint64_t)IOSurfaceGetWidth(surf) * IOSurfaceGetHeight(surf) < NVMTL_WS_PANEL_MIN) return NO;
+    // Counted on the surface object, which goes with the surface: its ID is handed to the next surface at once, so one
+    // capture after another looked like a surface drawn again and again.
+    static os_unfair_lock lk = OS_UNFAIR_LOCK_INIT;
+    os_unfair_lock_lock(&lk);
+    const unsigned n = [objc_getAssociatedObject((__bridge id)surf, nvmtl_ws_panel_key) unsignedIntValue];
+    if (n < 4) objc_setAssociatedObject((__bridge id)surf, nvmtl_ws_panel_key, @(n + 1), OBJC_ASSOCIATION_RETAIN);
+    os_unfair_lock_unlock(&lk);
+    return n >= 4;
+}
+static BOOL nvmtl_ws_read_back(NVMTLCommandBuffer *cb) {
+    static int ws = -1;
+    if (ws < 0) ws = nvmtl_vk_vendor() == 0x8086 && getprogname() && !strcmp(getprogname(), "WindowServer");
+    if (!ws) return NO;
+    // the sealed parts, and what the last one will take (_surfDirty is sealed into it by the submit)
+    NSMutableSet *all = [NSMutableSet new];
+    if (cb->_surfDirty) [all unionSet:cb->_surfDirty];
+    for (NVMTLSubmissionPart *part in cb->_parts)
+        if ([part isKindOfClass:[NVMTLSubmissionPart class]]) for (NVMTLTexture *t in part->surfaces) [all addObject:t];
+    BOOL wait = NO; NSMutableSet *ids = [NSMutableSet new];
+    for (NVMTLTexture *t in all) {
+        if (!t->_surf) continue;
+        NSNumber *sid = @(IOSurfaceGetID(t->_surf));
+        if ([ids containsObject:sid]) continue;   // once per command buffer
+        [ids addObject:sid];
+        if (!nvmtl_ws_panel_surface(t->_surf)) wait = YES;
+    }
+    return wait;
+}
 - (void)commit {
     BOOL surf = _surfDirty.count > 0;
     if (!surf) for (NVMTLSubmissionPart *p in _parts) if ([p isKindOfClass:[NVMTLSubmissionPart class]] && p->surfaces.count) { surf = YES; break; }
     nvmtl_xe_race_watch(self);
     if (nvmtl_cbt_on() && !_cbtCommit) _cbtCommit = nvmtl_cbt_now();
+    const BOOL readBack = nvmtl_ws_read_back(self);   // before the submit: completion clears the parts
     [self nvmtlSubmitWithEvents];
+    if (readBack && !(nvmtl_xe_live_raw() & 65536)) {   // bit 65536 in xe-live: off, for an A/B
+        // bounded like the kernel's own wait: a command buffer that waits for an event of a later commit must not hold
+        // WindowServer
+        NSDate *until = [NSDate dateWithTimeIntervalSinceNow:.1];
+        [_completionCondition lock];
+        while (!_completionReady && [_completionCondition waitUntilDate:until]) {}
+        [_completionCondition unlock];
+    }
     { const unsigned m = nvmtl_xe_live_mask();
       if ((m && ((m & 8) || (_xeKinds & m))) || (nvmtl_xe_app_wait() && !(nvmtl_xe_live_raw() & 64) && (surf || (_xeKinds & 4))))
           [self waitUntilCompleted]; }
