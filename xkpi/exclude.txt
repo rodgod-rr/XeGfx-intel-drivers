@@ -20,3 +20,4 @@ i915_gem_userptr.c            # MIT; replaced by src/i915/ (read-only anonymous 
 i915_irq.c                    # MIT; replaced by src/i915/ (pipe A vblank interrupt with the display code off, src/i915/xg_vblank.c)
 i915_gem_execbuffer.c         # MIT; replaced by src/i915/ (per-phase wall time, debug.xegfx_eb)
 i915_vma.c                    # MIT; replaced by src/i915/ (per-step wall time of a bind, debug.xegfx_eb)
+linux_idr.c                   # FreeBSD BSD-2; replaced by src/lkpi/linux_idr.c (idr_preload allocates with preemption on)
