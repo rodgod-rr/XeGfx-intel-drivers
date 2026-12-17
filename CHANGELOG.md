@@ -9,7 +9,8 @@ Booted on the G15 (2026-12-16). The first tests used the kexts of 0.1.0; XeGfxAc
 - A command buffer that draws in an IOSurface or a drawable reports "scheduled" only once the GPU has finished it, in every app
   on Intel (it was so only for Chrome, Chromium and Edge). Unity presents its drawable from the scheduled handler and
   Electron can hand its layers over the same way; "scheduled" came 0.3 ms after the commit of a 770 ms frame, and the
-  surface still showed an earlier frame. Measured with a test program, before and after; not yet confirmed in Novabench.
+  surface still showed an earlier frame. Measured with a test program, before and after;
+  Novabench 3D no longer steps back (seen by the user).
   Bit 1048576 in `xe-live`: off.
 - Hardware cursor: an image up to 128x128 goes to the next of four slots instead of over the one on screen, so the wait
   cursor no longer mixes two of its images (booted). Larger cursors are unchanged.
