@@ -286,5 +286,8 @@ Apagões relatados no boot (diz que sempre ocorreram). Medido nos logs de 8 boot
 - **Medido:** `testes/foto/ordem.m` (quadros numerados, carga ajustavel). Ate 20 ms de GPU por quadro, 0 esperas esgotadas; com 119 ms, 52 esgotadas em 55 trocas. As capturas da janela nunca voltam: o app entrega na ordem, o defeito fica na copia para o painel.
 - **Causa no codigo:** `nvXeSwapCopy` desistia em 100 ms e copiava a superficie assim mesmo, ainda com um quadro antigo. O boot teve 11 dessas esperas. Que sejam elas a barra e a lua e a explicacao provavel, ainda nao provada no painel.
 - **Correcao (kext XeGfxAccel):** espera ate 1 s; se nao ficar pronta, mantem o quadro do painel. `debug.nvaccel_iop_xe_async_slow` conta os atrasos acima de 100 ms e o log diz a superficie e o tempo. Compilada, nao instalada.
-- Prova sem instalar: `debug.nvaccel_surface_gpu_on=0` (o WindowServer volta a esperar cada composicao).
+- **Provado no painel (`testes/foto/painel.sh`, le a tela pela sonda `cap`):** GPU a ~132 ms por quadro. Como era: 5 voltas em 24 quadros (`41 40 44 43 48 47`), 45 esperas esgotadas. WindowServer esperando tudo (`xe-live` 8): 0 voltas e 0 cortes em 41 quadros (e 0 em 64 a ~81 ms). Sem esgotar o limite (81 ms), 0 voltas como era.
+- `debug.nvaccel_surface_gpu_on=0` NAO serve de prova: da voltas e cortes ate a 81 ms, sinal de que parte das composicoes sai sem espera nenhuma. Caminho exato nao identificado.
+- Novabench: gravador validado (`g4.m`) viu 1 volta em 105 quadros, na tela de carga; o app entrega certo. O usuario viu tambem o texto digitado em outro app voltar: e o quadro final.
+- Depois de instalar: repetir `painel.sh`; o esperado em "como e hoje" a 2600 e 0 voltas.
 - Aberto: com a GPU ocupada, a composicao fica na fila atras do app. Prioridade maior para o WindowServer e o passo seguinte.

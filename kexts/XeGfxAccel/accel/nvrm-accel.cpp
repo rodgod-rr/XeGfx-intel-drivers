@@ -1720,6 +1720,18 @@ static bool nvXeSwapIdle(void)
     IOLockUnlock(gXeSwapLock);
     return idle;
 }
+// false = the composite is still not finished after kXeSwapGpuWaitMs: the caller leaves the panel as it is
+static bool nvXeSwapWaitGpu(IOSurface *s)
+{
+    const uint64_t t0 = mach_absolute_time();
+    const bool done = nvSurfWaitReady(s->getSurfaceID(), kXeSwapGpuWaitMs);
+    const uint64_t us = nvXeUs(t0);
+    if (!done || us > 100000) {
+        const SInt64 k = OSAddAtomic64(1, &gCntXeSwapSlow);
+        if (k < 40) ALOG("iop: surface %u: composite %s after %llu ms", (unsigned)s->getSurfaceID(), done ? "ready" : "NOT ready, frame skipped,", us / 1000);
+    }
+    return done;
+}
 static bool nvXeSwapCopy(void)
 {
     const unsigned w = gXeSwap.w, h = gXeSwap.h, pitch = gXeSwap.pitch, head = gXeSwap.head;
@@ -1729,14 +1741,7 @@ static bool nvXeSwapCopy(void)
     // still held what WindowServer drew in it a few frames ago, and the panel went back in time (an animation stepping
     // back, the login progress bar dropping from 100 %). This thread holds nobody else up, so it waits longer, and a
     // frame that still is not ready leaves the picture that is on the panel.
-    const uint64_t w0 = mach_absolute_time();
-    const bool done = nvSurfWaitReady(gXeSwap.s->getSurfaceID(), kXeSwapGpuWaitMs);
-    const uint64_t wus = nvXeUs(w0);
-    if (!done || wus > 100000) {
-        const SInt64 k = OSAddAtomic64(1, &gCntXeSwapSlow);
-        if (k < 40) ALOG("iop: surface %u: composite %s after %llu ms", (unsigned)gXeSwap.s->getSurfaceID(), done ? "ready" : "NOT ready, frame skipped,", wus / 1000);
-    }
-    if (!done) return false;
+    if (!nvXeSwapWaitGpu(gXeSwap.s)) return false;
     if (!a || !nvAccelSurfCopyReady(gXeSwap.s, head)) return false;
     struct NVRMVramRequest q;
     for (unsigned i = 0; i < sizeof q; i++) ((volatile unsigned char *)&q)[i] = 0;
@@ -1858,7 +1863,11 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
         // (1.13-1.14.1), nvaccel_iop_blank about half of every copied frame, never on machines whose frames all flip.
         // Such a frame now keeps the previous picture on the panel instead.
         if (!worker) {
-            nvSurfWaitReady(s->getSurfaceID());   // a copied frame is read here, so its GPU work must be done first
+            // a copied frame is read here, so its GPU work must be done first
+#ifdef NMX_XEGFX
+            if (head == 4) { if (!nvXeSwapWaitGpu(s)) return kIOReturnSuccess; } else
+#endif
+            nvSurfWaitReady(s->getSurfaceID());
             if (!nvAccelSurfCopyReady(s, head)) return kIOReturnSuccess;
         }
         const unsigned fmt = s->getPixelFormat();
@@ -1874,7 +1883,7 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
 #ifdef NMX_XEGFX
         if (worker) {
             if (nvXeSwapStart(this, fb, head, s, (const void *)src, w, h, pitch)) return kIOReturnSuccess;
-            nvSurfWaitReady(s->getSurfaceID());   // no worker: the copy below, as before
+            if (!nvXeSwapWaitGpu(s)) return kIOReturnSuccess;   // no worker: the copy below, as before
             if (!nvAccelSurfCopyReady(s, head)) return kIOReturnSuccess;
         }
 #endif
