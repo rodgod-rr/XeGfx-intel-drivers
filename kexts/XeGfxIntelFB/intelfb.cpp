@@ -139,6 +139,7 @@ static bool xifbReadEdid(uint8_t *edid, int *len)
     return true;
 }
 #include "xifb_vbt.h"
+#include "xifb_wm.h"
 #include "../XeGfxAGDC/nvrm-agdc-k5.h"   // the timing record XeGfxAGDC reads from this framebuffer ("NVRMTiming")
 
 // pipe A's frame counter over about half a second: the refresh rate the firmware's mode runs at, in 16.16
@@ -268,6 +269,30 @@ static uint32_t xifbPhase(uint32_t src, uint32_t dst)
     return ph < 0 ? (((uint32_t)(0x10000 + ph) >> 2) & 0xfffeu) : ((((uint32_t)ph >> 2) & 0xfffeu) | 1u);
 }
 
+// Screen power. debug.xefb_power, and the same bits at boot in xeintelfbpower=<n>; 0, the default, leaves the panel as
+// the firmware set it. debug.xefb_power_info shows what was computed and what the hardware holds.
+//   bit 0      watermark levels above 0, without which the memory cannot sleep while the screen is lit (xifb_wm.h)
+//   bits 8-11  with bit 0: the highest level to allow, 0 for all that fit
+#define XIFB_PW_WM       1u
+#define XIFB_PW_KNOWN    (XIFB_PW_WM | 0xf00u)
+#define XIFB_P1_WM0      0x70240
+#define XIFB_PIPE_STATUS 0x70058                     // bit 31: the pipe ran out of data (sticky, written back to clear)
+#define XIFB_PCODE_CTL   0x138124
+#define XIFB_PCODE_DATA  0x138128
+#define XIFB_PCODE_DATA1 0x13812c
+#define XIFB_MTL_LATENCY 0x45780                     // levels 0/1, 2/3 and 4/5, 13 bits each (display 14 and later)
+#define XIFB_MTL_SAGV    0x4578c
+// one read from the power controller's mailbox (i915 __snb_pcode_rw); false when it is busy, late or refuses
+static bool xifbPcodeRead(uint32_t cmd, uint32_t *v)
+{
+    if (xr(XIFB_PCODE_CTL) & (1u << 31)) return false;
+    xw(XIFB_PCODE_DATA, *v); xw(XIFB_PCODE_DATA1, 0); xw(XIFB_PCODE_CTL, (1u << 31) | cmd);
+    uint32_t st = 0;
+    for (int i = 0; i < 2000; i++) { st = xr(XIFB_PCODE_CTL); if (!(st & (1u << 31))) break; IODelay(10); }
+    if (st & 0x800000ffu) return false;
+    *v = xr(XIFB_PCODE_DATA); return true;
+}
+
 // Vblank. Apple's boot NDRV has no vertical blank interrupt, so IOGraphics never got one and macOS paced the whole
 // desktop at its 30 Hz fallback. The GPU's interrupt belongs to XeGfx, which enables pipe A's vblank for us and calls
 // back from it ("xgVblank"). IOGraphics turns it on only now and then to resynchronise (vblThrottle, which needs the
@@ -342,12 +367,16 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
                 XIFB_CUR_DIM, XIFB_CUR_GGTT, surf, (unsigned long long)fbEnd, fDdbStart, fDdbLast);
         return fCurReady;
     }
-    // the cursor takes the last 32 blocks of plane 1's allocation (i915's single-pipe cursor share)
+    // the cursor takes the last blocks of plane 1's allocation: 32, i915's single-pipe cursor share, or what its highest
+    // watermark level needs
     void curDdb() {
         if (fCurDdb) return;
-        wr(XIFB_P1_BUF, ((fDdbLast - 32u) << 16) | fDdbStart); wr(XIFB_P1_SURF, rd(XIFB_P1_SURF)); waitFrame(); waitFrame();
-        wr(XIFB_CUR_BUF, (fDdbLast << 16) | (fDdbLast - 31u));
-        wr(XIFB_CUR_WM0, (1u << 31) | (3u << 14) | 8u);
+        wr(XIFB_P1_BUF, ((fDdbLast - fCurBlocks) << 16) | fDdbStart); wr(XIFB_P1_SURF, rd(XIFB_P1_SURF)); waitFrame(); waitFrame();
+        wr(XIFB_CUR_BUF, (fDdbLast << 16) | (fDdbLast - fCurBlocks + 1u));
+        // where the memory may change speed at level 0, level 0 covers that time too (i915 tgl_compute_sagv_wm)
+        const XifbWm w0 = isDisplay12() && fTimingOk && fWmLevels ? xifbWmLevel(XIFB_CUR_DIM, fT[NVK5_T_HTOT], fT[NVK5_T_PCLK] / 1000,
+                                                                              fLat[0] + fSagvUs, 31) : XifbWm{ 0, 0, 0 };
+        wr(XIFB_CUR_WM0, w0.need && w0.need <= fCurBlocks && w0.lines > 3 ? xifbWmReg(w0) : (1u << 31) | (3u << 14) | 8u);
         if (!isDisplay12()) wr(XIFB_CUR_SAGV, (1u << 31) | (6u << 14) | 16u);
         fCurDdb = true;
     }
@@ -394,6 +423,79 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         return fXe && fXeVblank && fXe->callPlatformFunction(fXeVblank, false, (void *)&XeGfxIntelFramebuffer::vblIrq, this,
                                                              (void *)(uintptr_t)on, nullptr) == kIOReturnSuccess;
     }
+    // --- screen power (see XIFB_PW_WM) ---
+    uint32_t fCurBlocks = 32, fLat[XIFB_WM_LEVELS] = {}, fSagvUs = 0, fWmP[XIFB_WM_LEVELS] = {}, fWmC[XIFB_WM_LEVELS] = {}, fWmFw[XIFB_WM_LEVELS] = {};
+    unsigned fWmLevels = 0, fWmTop = 0;          // levels this display has; the highest usable one, 0 for none
+    uint32_t fPower = 0;
+    IOLock *fPowerLock = nullptr;
+    static XeGfxIntelFramebuffer *gFb;
+    // Only early in start(): later the mailbox belongs to i915 in XeGfx, which starts after this framebuffer
+    void wmLatency() {
+        const unsigned n = isDisplay12() ? 8 : 6;
+        if (isMtl()) {
+            for (unsigned i = 0; i < n; i++) fLat[i] = (rd(XIFB_MTL_LATENCY + (i & ~1u) * 2) >> (i & 1 ? 16 : 0)) & 0x1fffu;
+            fSagvUs = rd(XIFB_MTL_SAGV) & 0x1fffu;
+        } else {
+            uint32_t lo = 0, hi = 1, us = 0;
+            if (!xifbPcodeRead(0x6, &lo) || !xifbPcodeRead(0x6, &hi)) { XIFBLOG("power: no memory latencies from the power controller"); return; }
+            for (unsigned i = 0; i < n; i++) fLat[i] = ((i < 4 ? lo : hi) >> (8 * (i & 3))) & 0xffu;
+            if (xifbPcodeRead(0x23, &us)) fSagvUs = us & 0xffffu;
+        }
+        xifbWmLatency(fLat, n, isMtl() ? 6 : 3);
+        fWmLevels = n;
+    }
+    // after curSetup() and before the cursor's first image, so that curDdb() gives the cursor its share
+    void wmSetup() {
+        const uint32_t ctl = rd(XIFB_P1_CTL), max = isDisplay12() ? 31 : 255, size = (fDdbLast & 0xfffu) + 1u - fDdbStart;
+        const uint32_t w = (rd(XIFB_P1_SIZE) & 0x1fffu) + 1u;
+        for (unsigned i = 0; i < XIFB_WM_LEVELS; i++) fWmFw[i] = rd(XIFB_P1_WM0 + 4 * i);
+        // the plain layout only: our cursor, a linear plane 1 that is on, and no second plane to leave behind
+        if (!fWmLevels || !fCurReady || !fTimingOk || !(ctl & (1u << 31)) || (ctl & (7u << 10)) || (rd(XIFB_P1_CTL + 0x100) & (1u << 31)) ||
+            !(fWmFw[0] & (1u << 31))) return;
+        const uint32_t khz = fT[NVK5_T_PCLK] / 1000, ht = fT[NVK5_T_HTOT];
+        uint32_t cur = 32;
+        for (unsigned i = 1; i < fWmLevels; i++) {
+            const XifbWm p = xifbWmLevel(w, ht, khz, fLat[i], max), c = xifbWmLevel(XIFB_CUR_DIM, ht, khz, fLat[i], max);
+            const uint32_t share = c.need > cur ? c.need : cur;
+            if (!p.need || !c.need || p.need + share > size) break;
+            cur = share; fWmTop = i; fWmP[i] = xifbWmReg(p); fWmC[i] = xifbWmReg(c);
+        }
+        fCurBlocks = cur;
+    }
+    // Both planes take the new levels at the next vblank. Level 0 stays the firmware's: it already allows for the memory
+    // changing speed. The last two registers of display 13 and later are not levels, so only fWmLevels are written
+    IOReturn powerSet(uint32_t v) {
+        if ((v & ~XIFB_PW_KNOWN) || !fPowerLock) return kIOReturnBadArgument;
+        if (!fWmTop) return v ? kIOReturnUnsupported : kIOReturnSuccess;   // nothing computed, nothing was changed
+        IOLockLock(fPowerLock);
+        unsigned top = v & XIFB_PW_WM ? fWmTop : 0;
+        if (((v >> 8) & 15) && ((v >> 8) & 15) < top) top = (v >> 8) & 15;
+        IOInterruptState is = IOSimpleLockLockDisableInterrupt(fCurLock);
+        for (unsigned i = 1; i < fWmLevels; i++) wr(XIFB_CUR_WM0 + 4 * i, i <= top ? fWmC[i] : 0);
+        if (fCurDdb) wr(XIFB_CUR_BASE, rd(XIFB_CUR_BASE));
+        for (unsigned i = 1; i < fWmLevels; i++) wr(XIFB_P1_WM0 + 4 * i, i <= top ? fWmP[i] : fWmFw[i]);
+        wr(XIFB_P1_SURF, rd(XIFB_P1_SURF));
+        IOSimpleLockUnlockEnableInterrupt(fCurLock, is);
+        fPower = v;
+        IOLockUnlock(fPowerLock);
+        powerNote();
+        return kIOReturnSuccess;
+    }
+    int powerInfo(char *b, size_t n) {
+        int o = snprintf(b, n, "set %x top %u of %u cursor %u blocks sagv %u us latency", fPower, fWmTop, fWmLevels, fCurBlocks, fSagvUs);
+        for (unsigned i = 0; i < fWmLevels; i++) o += snprintf(b + o, n - o, " %u", fLat[i]);
+        o += snprintf(b + o, n - o, " | plane");
+        for (unsigned i = 0; i < XIFB_WM_LEVELS; i++) o += snprintf(b + o, n - o, " %08x", rd(XIFB_P1_WM0 + 4 * i));
+        o += snprintf(b + o, n - o, " | cursor");
+        for (unsigned i = 0; i < XIFB_WM_LEVELS; i++) o += snprintf(b + o, n - o, " %08x", rd(XIFB_CUR_WM0 + 4 * i));
+        o += snprintf(b + o, n - o, " | buf %08x %08x arb %08x status %08x", rd(XIFB_P1_BUF), rd(XIFB_CUR_BUF), rd(0x45004), rd(XIFB_PIPE_STATUS));
+        return o;
+    }
+public:
+    static int powerCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req);
+    static int powerInfoCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req);
+private:
+    void powerStart();
     // what this driver decided about the panel, readable with ioreg (the kernel log wraps within minutes)
     void note(const char *key, const char *fmt, ...) __attribute__((format(printf, 3, 4))) {
         char b[160]; va_list ap; va_start(ap, fmt); vsnprintf(b, sizeof b, fmt, ap); va_end(ap);
@@ -748,7 +850,8 @@ public:
             int off = 0;
             if (!PE_parse_boot_argn("-xeintelfbnoedid", &off, sizeof off))
                 if (IOMemoryMap *m = pci->mapDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0)) {
-                    gRegs = (volatile uint32_t *)m->getVirtualAddress();
+                    gRegs = fR = (volatile uint32_t *)m->getVirtualAddress();
+                    wmLatency();
                     if (xifbReadEdid(fEdid, &fEdidLen))
                         XIFBLOG("EDID %d B, maker %02x%02x product %02x%02x, %ux%u mm", fEdidLen, fEdid[8], fEdid[9], fEdid[11],
                                 fEdid[10], fEdid[21] * 10, fEdid[22] * 10);
@@ -768,13 +871,15 @@ public:
                     }
                     XIFBLOG("refresh measured %u.%02u Hz, reported %u.%02u Hz", meas >> 16, ((meas & 0xffff) * 100) >> 16,
                             fHz16 >> 16, ((fHz16 & 0xffff) * 100) >> 16);
-                    fMmio = m; fR = (volatile uint32_t *)m->getVirtualAddress();
+                    fMmio = m;
                 }
         }
         if (!curSetup()) fCurReady = false;
         blSetup(OSDynamicCast(IOPCIDevice, provider));
         modeSetup();
+        if (fR) wmSetup();
         powerNote();
+        powerStart();
         if (!fVblLock) fVblLock = IOLockAlloc();
         return IONDRVFramebuffer::start(provider);
     }
@@ -883,3 +988,30 @@ public:
 };
 
 OSDefineMetaClassAndStructors(XeGfxIntelFramebuffer, IONDRVFramebuffer)
+XeGfxIntelFramebuffer *XeGfxIntelFramebuffer::gFb;
+int XeGfxIntelFramebuffer::powerCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
+{
+    int v = gFb ? (int)gFb->fPower : 0, e = sysctl_handle_int(oidp, &v, 0, req);
+    if (e || !req->newptr) return e;
+    const IOReturn r = gFb ? gFb->powerSet((uint32_t)v) : kIOReturnNotReady;
+    return r == kIOReturnSuccess ? 0 : r == kIOReturnUnsupported ? ENOTSUP : EINVAL;
+}
+int XeGfxIntelFramebuffer::powerInfoCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
+{
+    const size_t n = 1024; char *b = (char *)IOMalloc(n); if (!b) return ENOMEM;
+    b[0] = 0; if (gFb) gFb->powerInfo(b, n);
+    const int e = SYSCTL_OUT(req, b, strlen(b) + 1); IOFree(b, n); return e;
+}
+SYSCTL_PROC(_debug, OID_AUTO, xefb_power, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, XeGfxIntelFramebuffer::powerCtl, "I",
+            "screen power saving: bit 0 watermark levels above 0, bits 8-11 the highest one (0: all that fit)");
+SYSCTL_PROC(_debug, OID_AUTO, xefb_power_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, XeGfxIntelFramebuffer::powerInfoCtl, "A",
+            "what was computed and what the hardware holds");
+// the first framebuffer to start with registers gets the controls; the kext stays loaded once one has started
+void XeGfxIntelFramebuffer::powerStart()
+{
+    if (gFb || !fR || !(fPowerLock = IOLockAlloc())) return;
+    gFb = this;
+    sysctl_register_oid(&sysctl__debug_xefb_power); sysctl_register_oid(&sysctl__debug_xefb_power_info);
+    uint32_t v = 0;
+    if (PE_parse_boot_argn("xeintelfbpower", &v, sizeof v) && v) { const IOReturn e = powerSet(v); XIFBLOG("power: xeintelfbpower=%x gives 0x%x", v, e); }
+}
