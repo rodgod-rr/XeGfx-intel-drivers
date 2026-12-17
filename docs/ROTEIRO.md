@@ -279,4 +279,12 @@ Apagões relatados no boot (diz que sempre ocorreram). Medido nos logs de 8 boot
 - **Provado fora do WindowServer (17/12):** um teste com o nome de processo `WindowServer` (`testes/foto/sup2.m`) lê 0 de 60 superfícies completas sem espera e 60 de 60 com ela. A primeira prova ao vivo (chave `xe-live` 40) foi inválida: o bit 32 exclui o WindowServer; o certo é 8.
 - **Correção no plugin (`nvmtl_ws_read_back`, só Intel e só WindowServer):** quem desenha numa superfície espera o fim (até 100 ms), menos nas do painel, reconhecidas por serem grandes (>= 1024x600) e desenhadas mais de 4 vezes. Teste: 1440 de 1440 completas; a superfície repetida só espera nos 4 primeiros envios. A/B: bit 65536 em `xe-live`.
 - Limite: um gravador de tela que reaproveita superfícies grandes não é coberto. A regra exata exige o kext dizer qual superfície está no painel (fase híbrida).
-- Falta: instalar e conferir no login (barra que volta, piscada), `foto2` e o consumo do WindowServer.
+- **No WindowServer de verdade (boot de 17/12, 00:03):** 32 de 32 capturas completas na hora (antes, 5 a 7 de 32). O usuario viu: sem piscada depois da senha, uso fluido; a barra ainda voltou de 100% para 98% e 70%.
+
+### Quadros antigos no painel (17/12)
+- Relatos: a barra do login volta; no Novabench a lua volta um pouco e segue.
+- **Medido:** `testes/foto/ordem.m` (quadros numerados, carga ajustavel). Ate 20 ms de GPU por quadro, 0 esperas esgotadas; com 119 ms, 52 esgotadas em 55 trocas. As capturas da janela nunca voltam: o app entrega na ordem, o defeito fica na copia para o painel.
+- **Causa no codigo:** `nvXeSwapCopy` desistia em 100 ms e copiava a superficie assim mesmo, ainda com um quadro antigo. O boot teve 11 dessas esperas. Que sejam elas a barra e a lua e a explicacao provavel, ainda nao provada no painel.
+- **Correcao (kext XeGfxAccel):** espera ate 1 s; se nao ficar pronta, mantem o quadro do painel. `debug.nvaccel_iop_xe_async_slow` conta os atrasos acima de 100 ms e o log diz a superficie e o tempo. Compilada, nao instalada.
+- Prova sem instalar: `debug.nvaccel_surface_gpu_on=0` (o WindowServer volta a esperar cada composicao).
+- Aberto: com a GPU ocupada, a composicao fica na fila atras do app. Prioridade maior para o WindowServer e o passo seguinte.
