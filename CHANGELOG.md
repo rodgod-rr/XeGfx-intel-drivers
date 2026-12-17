@@ -6,19 +6,21 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 Booted on the G15 (2026-12-16). The first tests used the kexts of 0.1.0; XeGfxAccel and XeGfx changed later, as noted.
 
-- GPU priorities, as in Apple's driver (built, not booted): the plugin takes the priority an app or WindowServer gives a
+- GPU priorities, as in Apple's driver: the plugin takes the priority an app or WindowServer gives a
   command queue (`setGPUPriority:`, 0 1 2 4 5) and turns it into the same GuC bands as Apple's Intel driver (0, 2, 3, 1,
   0). Before, every request was refused and all work ran in one band. One Vulkan queue per process is kept: the i915
   context priority changes with the command buffer being submitted. Needs the new XeGfx kext (any process may raise its
   context, as on macOS; the highest user priority is the GuC's band 0) and the new Mesa; with older ones it stays in the
   default band. Bit 262144 in `xe-live` turns it off.
-- A request that waits too long goes up a band (built, not booted): the GuC's bands are strict, and with the first build
+- A request that waits too long goes up a band: the GuC's bands are strict, and with the first build
   of the priorities a request in the last one waited 10 to 18 s while an app kept the GPU busy. 200 ms from band 3 to 2,
   2 s from 2 to 1, never to 0.
 - The GPU can switch to another process between the render passes of a frame (gfx 12.0). Mesa turns 3D preemption off on
   this generation, so WindowServer waited for the whole frame of an app whatever its priority. With a 170 ms frame of 60
   passes, a short job waits 4 to 5 ms instead of 159 ms; the app takes 230 ms instead of 175, because the rest of the
-  screen now gets its share. A frame with one long pass or draw is still not interrupted. Bit 524288 in `xe-live`: off.
+  screen now gets its share. A frame with one long pass or draw is still not interrupted. Measured on
+  the panel with such an app: 117 compositions per second with both, 75 without the priorities, 12 without the switch
+  points, 6 without either. Bit 524288 in `xe-live`: off.
 - The plugin and the translator are now based on NullMoth 3.4.1 (they were on 2.6.2). Everything this driver adds for
   Intel is kept: surfaces drawn in their own pages, the copy taken for a target that samples itself, the barriers ANV
   needs, the recent descriptor sets, full-screen video on the Metal path.

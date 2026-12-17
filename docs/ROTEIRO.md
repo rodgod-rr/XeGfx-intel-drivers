@@ -61,6 +61,10 @@ Se o consumo ficar muito acima do diário e a causa for a tela, o uso em bateria
 
 Suspeitos que restam: (a) tela: sem o i915 ninguem programa os watermarks acima do que o firmware deixou, nem PSR; o XeGfxIntelFB agora publica `XeFBPlaneWM`, `XeFBCursorWM` e `XeFBPower` (so leitura). Bit 31 ligado so no primeiro valor de `XeFBPlaneWM` sustenta a suspeita; (b) RTX: neste boot a energia dela nao e cortada (GOFF 0). Teste: SSDT-RTXBOOT no pendrive, que corta no boot.
 
+**Lido em 17/12 (v0.1.0-24):** `XeFBPlaneWM` = 80010041 00010041 00004007 x6: so o nivel 0 (65 blocos, 4 linhas) ligado. PSR desligado (bit 31 em 0), DC_STATE 0, DBUF 0x400-0x7ff (1024 blocos, 512 KB), linha 7,4 us. Sustenta a suspeita (a), nao prova: a prova e ligar os niveis 1 a 7 e ver o PC3+ sair de 0. Falta a latencia de cada nivel (pcode 0x6, `skl_read_wm_latency`) e a conta do `skl_compute_plane_wm`; risco: valor errado faz a tela piscar.
+
+Boot WEX no mesmo dia: RC6 para ~78 s depois do boot, entao nao serve de comparacao hoje (fica para os testes do diario).
+
 ## 5. Fluidez e calor
 
 Medido em 16/12 no boot nativo:
@@ -318,5 +322,6 @@ Apagões relatados no boot (diz que sempre ocorreram). Medido nos logs de 8 boot
   - **Bootado (17/12, v0.1.0-22): sem ganho no `prio.sh` e com um defeito.** Composicoes/s com GPU cheia: com 23 e 40, sem 47 e 23 (ruido). A carga era um desenho so. Com `lat.m` (trabalho curto): pedido 2 ficou parado 10 e 18 s (faixas do GuC sao estritas; `dpc_promote_time` nao ajudou), e 0 esperava o quadro inteiro do app como o 1.
   - Causa da espera: o ANV desliga a preempcao por 3DPRIMITIVE em gfx 12.0 (constantes do VS corrompidas na troca por objeto) e so deixa a troca em `MI_ARB_CHECK`, que ninguem emitia. Agora ha um no fim de cada passagem. `carga 60 10000 s 60` (60 passagens, 175 ms): espera 159 -> 4 a 5 ms; app 175 -> 230 ms, com WindowServer e WebKit levando a parte deles. Parada antes do ponto nao muda nada. Imagem conferida sob disputa (`certo.m`, `certo2.m`): 457 quadros, 0 errados.
   - Promocao por tempo no kext (`xg_aging_worker`, 100 ms): 3 -> 2 em 200 ms, 2 -> 1 em 2 s. Compilada, nao bootada.
+  - **Bootado (17/12 14h20, v0.1.0-24), `prio.sh` em duas voltas iguais** (composicoes/s com GPU cheia, 60 passagens | quadro do app): tudo ligado 117,6 e 116,8 | 209 ms; sem prioridades 75 e 75 | 190 ms; sem pontos de troca 12 e 12 | 167 ms; sem os dois 6,2 e 6,2 | 166 ms; sem carga 117. Ultima faixa com GPU cheia: metade ate 155 ms, pior 263 ms (antes 10 a 18 s parada). lost 0, timeouts 0. Falta o Novabench.
   - Efeito esperado no Novabench: tela mais fluida e talvez menos fps. Comparar com `xe-live` 524288.
   - Aberto: quadro de uma passagem so nao e interrompido; gfx 12.5+ nao mudou (nao testado).
