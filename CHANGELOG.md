@@ -20,7 +20,7 @@ Booted on the G15 (2026-12-16). The first tests used the kexts of 0.1.0; XeGfxAc
   of the priorities a request in the last one waited 10 to 18 s while an app kept the GPU busy. 200 ms from band 3 to 2,
   2 s from 2 to 1, never to 0.
 - Compute shaders whose groupshared counter is a one-element array (`groupshared int c[1]`, common in Unity) are translated
-  (built, not booted): six shaders of Novabench 3D were refused with "atomic i32 pointer targets Array" and skipped.
+  (booted): six shaders of Novabench 3D were refused with "atomic i32 pointer targets Array" and skipped, which left part of the scene black.
 - The GPU can switch to another process between the render passes of a frame (gfx 12.0). Mesa turns 3D preemption off on
   this generation, so WindowServer waited for the whole frame of an app whatever its priority. With a 170 ms frame of 60
   passes, a short job waits 4 to 5 ms instead of 159 ms; the app takes 230 ms instead of 175, because the rest of the
