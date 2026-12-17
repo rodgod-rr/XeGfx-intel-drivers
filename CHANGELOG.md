@@ -4,7 +4,7 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 ## rodgod-rr, unreleased
 
-Built, not booted yet. Same kexts as 0.1.0; only the Metal plugin and the shader translator change.
+Booted on the G15 (2026-12-16). Same kexts as 0.1.0; only the Metal plugin and the shader translator change.
 
 - The plugin and the translator are now based on NullMoth 3.4.1 (they were on 2.6.2). Everything this driver adds for
   Intel is kept: surfaces drawn in their own pages, the copy taken for a target that samples itself, the barriers ANV
@@ -13,6 +13,8 @@ Built, not booted yet. Same kexts as 0.1.0; only the Metal plugin and the shader
 - The plugin's Objective-C classes have names of their own (`tools/gera_nomes_xe.sh`), so it and NullMoth's NVIDIA plugin
   can live in one process. `NVMTLDevice` keeps its name until the accelerator kext asks for the new one.
 - The plugin only ever treats the `NMXAccel` accelerator as its own, even with an NVIDIA accelerator beside it.
+- Vision text recognition: no wrong reading in 48 on the short test, where 0.1.0's plugin had 6 in the same boot.
+  Pixel-coordinate linear samples use the exact blend, not the hardware filter (`NVMTL_PIXEL_HW_FILTER=1` turns it on).
 - Shader libraries the in-process reader refuses now go to `nvmtl-air-dis`, packed beside the plugin.
 
 ## rodgod-rr 0.1.0 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
