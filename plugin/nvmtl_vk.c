@@ -2985,6 +2985,15 @@ uint32_t nvmtl_vk_surface_gpu_mark(uint32_t surfaceID, int pending)
     if (!pnvk_surface_dirty || !g_dev) return 0x80000002u;
     return pnvk_surface_dirty(g_dev, surfaceID, 0x80000000u | (pending ? 1u : 0u));
 }
+void nvmtl_vk_surface_panel_wait(uint32_t surfaceID)
+{
+    static _Atomic int off;
+    if (atomic_load(&off) || !g_dev || nvmtl_vk_vendor() != 0x8086) return;
+    pthread_once(&g_xe_mark_once, nvmtl_xe_mark_open);
+    uint64_t in = surfaceID, out = 0;
+    uint32_t n = 1;
+    if (!g_xe_mark_conn || IOConnectCallScalarMethod(g_xe_mark_conn, 4, &in, 1, &out, &n) != KERN_SUCCESS) atomic_store(&off, 1);
+}
 /* 1 when NVAccel publishes NVAccelSurfaceWait: its page-off waits for a surface WindowServer's GPU is still writing */
 int nvmtl_vk_accel_surface_wait(void)
 {

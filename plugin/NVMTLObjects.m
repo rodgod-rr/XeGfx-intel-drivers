@@ -8076,6 +8076,9 @@ static BOOL nvmtl_ws_panel_surface(IOSurfaceRef surf) {
     os_unfair_lock_unlock(&lk);
     return n >= 4;
 }
+// The panel's own surfaces go round in threes and the kernel queues up to four frames, so WindowServer could draw a newer
+// frame over one still queued (the panel showed 41, 40, 44, 43 with the GPU busy). Before the commit, and so before its
+// pending marks, it waits here for a panel surface to leave that queue: the swap holding it waits for the older mark only.
 static BOOL nvmtl_ws_read_back(NVMTLCommandBuffer *cb) {
     static int ws = -1;
     if (ws < 0) ws = nvmtl_vk_vendor() == 0x8086 && getprogname() && !strcmp(getprogname(), "WindowServer");
@@ -8092,6 +8095,7 @@ static BOOL nvmtl_ws_read_back(NVMTLCommandBuffer *cb) {
         if ([ids containsObject:sid]) continue;   // once per command buffer
         [ids addObject:sid];
         if (!nvmtl_ws_panel_surface(t->_surf)) wait = YES;
+        else if (!(nvmtl_xe_live_raw() & 131072)) nvmtl_vk_surface_panel_wait(sid.unsignedIntValue);   // bit 131072 in xe-live: off, for an A/B
     }
     return wait;
 }

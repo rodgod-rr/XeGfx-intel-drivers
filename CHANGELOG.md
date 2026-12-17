@@ -18,7 +18,10 @@ Booted on the G15 (2026-12-16). Same kexts as 0.1.0; only the Metal plugin and t
 - Window and screen captures made by WindowServer were read before the GPU had drawn them (black or cut). WindowServer
   now waits for the surfaces it draws, except the panel's own (booted: 32 of 32 captures complete, 5-7 of 32 before).
 - Intel panel: a frame the GPU had not finished within 100 ms was copied to the panel anyway, showing an older picture
-  under heavy GPU load. The copy now waits up to 1 s, then keeps the current picture (built, not booted yet).
+  under heavy GPU load. The copy now waits up to 1 s, then keeps the current picture.
+- Intel panel: WindowServer drew into a surface still queued for the panel (the queue takes four frames, it has three
+  surfaces), so a newer frame was shown before an older one. It now waits for the surface to leave the queue (built, not
+  booted yet).
 - Shader libraries the in-process reader refuses now go to `nvmtl-air-dis`, packed beside the plugin.
 
 ## rodgod-rr 0.1.0 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)

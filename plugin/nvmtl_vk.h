@@ -578,4 +578,7 @@ int nvmtl_vk_surface_vram(uint32_t surfaceID, uint32_t plane, size_t need, nvk_b
 int nvmtl_vk_surface_dirty(uint32_t surfaceID, uint32_t plane);
 int nvmtl_vk_surface_dirty_try(uint32_t surfaceID, uint32_t plane);
 uint32_t nvmtl_vk_surface_gpu_mark(uint32_t surfaceID, int pending);
+/* Intel, WindowServer: returns once the surface is out of the panel's queue in the kernel (at most 1 s); an XeGfxAccel
+   without selector 4 answers at once */
+void nvmtl_vk_surface_panel_wait(uint32_t surfaceID);
 int nvmtl_vk_accel_surface_wait(void);
