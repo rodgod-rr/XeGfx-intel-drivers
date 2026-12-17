@@ -261,3 +261,14 @@ Regra: só listar como compatível a GPU que alguém testou e relatou. Hoje, des
 - Páginas cheias (`confere`, pacote 20261216-231515): 36 de 36 boas e iguais entre si por página (453/458, 472/487, 455/457, 496/503). Na 0.1.0 eram 14 ruins em 72. Sem GPU a segunda página dá 484: resta uma diferença fixa de 12 palavras, causa desconhecida.
 - Tempo: 9 a 16 s por página, com o Safari tocando vídeo; as ~9 s da 0.1.0 foram em outro boot e carga. Não comparável, mas sem GPU são ~3,4 s: a lentidão segue aberta.
 - Medidas em `xegfx-build/testes/ocr-341/` (`cruz.txt`, `paginas.txt`).
+
+### Base 3.4.1 em uso e os apagões do boot (16/12, boot das 23:32)
+
+Usuário confirmou: vídeo no QuickTime em tela cheia sem queda; nada preto nem piscando em uso. 0 quadros perdidos, sem hang.
+
+Apagões relatados no boot (diz que sempre ocorreram). Medido nos logs de 8 boots do dia (6 com XeGfx, 2 ou mais diários):
+- **~55 s antes do WindowServer:** igual no boot diário (19:47). Não é do XeGfx.
+- **Barra até a tela de login:** cache de shaders frio 13,5 a 15,8 s (17:14, 22:01, 23:33, após trocar plugin); quente 2,0 a 2,4 s (18:39, 19:08, 19:24); diário 1,4 a 1,7 s.
+- **Apagão logo antes do login:** troca de 120 para 90 Hz. O firmware liga em 120 e o macOS aplica os 90 Hz salvos (`Setting mode 0x2001`). Só nos boots com 90 Hz salvo (19:24: 0,7 s; 23:33, cache frio: 3,5 s). Ideia: o kext já começar no último Hz usado.
+- **Primeiro apagão, quando a UHD assume:** a primeira reconfiguração leva 0,6 a 0,9 s, contra 0,04 s no diário. Causa não isolada; a queda de luz sugere o brilho salvo sendo aplicado, sem prova.
+- **Duas piscadas após a senha:** não há troca de modo nesse momento. Causa não achada.
