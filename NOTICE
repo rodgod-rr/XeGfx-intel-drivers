@@ -41,7 +41,8 @@ plugin/, kexts/XeGfxAccel/, kexts/XeGfxAGDC/ and kexts/NMIntelFB/ are forks of
 NullMoth Systems' nvidia-macos-driver
 (https://github.com/nullmoth/nvidia-macos-driver), carried over from the
 NvGfx fork (https://github.com/watchthelight-labs/WTLNvidiaGfx, branch xe-2.6.2,
-commit 2b9e3b2), where their history is. The PolyForm Noncommercial 1.0.0
+commit 2b9e3b2), where their history is. plugin/ and translator/ were then
+moved from NullMoth 2.6.2 to NullMoth 3.4.1 (tag v3.4.1, f2ca179). The PolyForm Noncommercial 1.0.0
 text is in licenses/PolyForm-Noncommercial-1.0.0.md: no commercial use, and
 keep the notices. translator/ is a fork of steelbrain's metal2vulkan.
 

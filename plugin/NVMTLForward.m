@@ -28,26 +28,26 @@ static nvfwd_msfs_fn nvfwd_original_for(Class c)
 }
 
 static const char *const kNVCounterpart[][2] = {
-    {"NVMTLDevice",                 "MTLIOAccelDevice"},
-    {"NVMTLCommandQueue",           "MTLIOAccelCommandQueue"},
-    {"NVMTLCommandBuffer",          "MTLIOAccelCommandBuffer"},
-    {"NVMTLBuffer",                 "MTLIOAccelBuffer"},
-    {"NVMTLTexture",                "MTLIOAccelTexture"},
-    {"NVMTLRenderCommandEncoder",   "MTLIOAccelRenderCommandEncoder"},
-    {"NVMTLBlitCommandEncoder",     "MTLIOAccelBlitCommandEncoder"},
-    {"NVMTLAccelerationStructureCommandEncoder", "_MTLAccelerationStructureCommandEncoder"},
-    {"NVMTLAccelerationStructure",  "MTLIOAccelAccelerationStructure"},
-    {"NVMTLComputeCommandEncoder",  "MTLIOAccelComputeCommandEncoder"},
-    {"NVMTLHeap",                   "MTLIOAccelHeap"},
-    {"NVMTLFence",                  "MTLIOAccelFence"},
-    {"NVMTLSamplerState",           "MTLIOAccelSamplerState"},
-    {"NVMTLDepthStencilState",      "MTLIOAccelDepthStencilState"},
-    {"NVMTLLibrary",                "MTLLibrary"},
-    {"NVMTLFunction",               "MTLFunction"},
-    {"NVMTLArgumentEncoder",        "MTLArgumentEncoder"},
-    {"NVMTLRenderPipelineState",    "MTLRenderPipelineState"},
-    {"NVMTLComputePipelineState",   "MTLComputePipelineState"},
-    {"NVMTLIndirectCommandBuffer",  "MTLIndirectCommandBuffer"},
+    {NVMTL_CN(NVMTLDevice),                 "MTLIOAccelDevice"},
+    {NVMTL_CN(NVMTLCommandQueue),           "MTLIOAccelCommandQueue"},
+    {NVMTL_CN(NVMTLCommandBuffer),          "MTLIOAccelCommandBuffer"},
+    {NVMTL_CN(NVMTLBuffer),                 "MTLIOAccelBuffer"},
+    {NVMTL_CN(NVMTLTexture),                "MTLIOAccelTexture"},
+    {NVMTL_CN(NVMTLRenderCommandEncoder),   "MTLIOAccelRenderCommandEncoder"},
+    {NVMTL_CN(NVMTLBlitCommandEncoder),     "MTLIOAccelBlitCommandEncoder"},
+    {NVMTL_CN(NVMTLAccelerationStructureCommandEncoder), "_MTLAccelerationStructureCommandEncoder"},
+    {NVMTL_CN(NVMTLAccelerationStructure),  "MTLIOAccelAccelerationStructure"},
+    {NVMTL_CN(NVMTLComputeCommandEncoder),  "MTLIOAccelComputeCommandEncoder"},
+    {NVMTL_CN(NVMTLHeap),                   "MTLIOAccelHeap"},
+    {NVMTL_CN(NVMTLFence),                  "MTLIOAccelFence"},
+    {NVMTL_CN(NVMTLSamplerState),           "MTLIOAccelSamplerState"},
+    {NVMTL_CN(NVMTLDepthStencilState),      "MTLIOAccelDepthStencilState"},
+    {NVMTL_CN(NVMTLLibrary),                "MTLLibrary"},
+    {NVMTL_CN(NVMTLFunction),               "MTLFunction"},
+    {NVMTL_CN(NVMTLArgumentEncoder),        "MTLArgumentEncoder"},
+    {NVMTL_CN(NVMTLRenderPipelineState),    "MTLRenderPipelineState"},
+    {NVMTL_CN(NVMTLComputePipelineState),   "MTLComputePipelineState"},
+    {NVMTL_CN(NVMTLIndirectCommandBuffer),  "MTLIndirectCommandBuffer"},
     {NULL, NULL}
 };
 
@@ -210,8 +210,7 @@ static void nvfwd_forward(id self, SEL _cmd, NSInvocation *inv)
         CFRelease(k);
     }
     if (count <= 3 || (count % 1000) == 0) {
-        extern const char *nvmtl_log_path(void);
-        FILE *lf = fopen(nvmtl_log_path(), "a");
+        FILE *lf = nvmtl_log_begin();
         const char *rt_ = [[inv methodSignature] methodReturnType];
         static const char *const kApple_[] = { "_MTLFunctionInternal", "_MTLFunction", "_MTLLibrary",
                                                "_MTLDevice", "_MTLCommandQueue", "_MTLCommandBuffer", NULL };
@@ -223,7 +222,7 @@ static void nvfwd_forward(id self, SEL _cmd, NSInvocation *inv)
         }
         int deref_ = rt_ && (rt_[0] == '^' || (rt_[0] == 'r' && rt_[1] == '^'));
         if (lf) { fprintf(lf, "pid %d NVMTL: SPI-STUB -[%s %s]  (call #%ld, zero-returned — NOT IMPLEMENTED)%s\n", getpid(), cn, sn, count,
-                          deref_ ? "  POINTER RETURN — a caller that dereferences this NULL will crash" : ""); fclose(lf); }
+                          deref_ ? "  POINTER RETURN — a caller that dereferences this NULL will crash" : ""); nvmtl_log_end(lf); }
     }
 
     NSUInteger len = [[inv methodSignature] methodReturnLength];
@@ -234,14 +233,14 @@ static void nvfwd_forward(id self, SEL _cmd, NSInvocation *inv)
 }
 
 static const char *const kNVFwdClasses[] = {
-    "NVMTLDevice", "NVMTLCommandQueue", "NVMTLCommandBuffer", "NVMTLBuffer", "NVMTLTexture",
-    "NVMTLLibrary", "NVMTLFunction", "NVMTLArgumentEncoder", "NVMTLRenderPipelineState",
-    "NVMTLRenderCommandEncoder", "NVMTLBlitCommandEncoder", "NVMTLComputeCommandEncoder",
-    "NVMTLAccelerationStructureCommandEncoder", "NVMTLAccelerationStructure",
-    "NVMTLComputePipelineState", "NVMTLDepthStencilState", "NVMTLSamplerState", "NVMTLFence",
-    "NVMTLHeap", "NVMTLIndirectCommand", "NVMTLIndirectCommandBuffer",
-    "NVMTLParallelRenderCommandEncoder", "NVMTLRenderPipelineReflection", "NVMTLComputePipelineReflection", "NVMTLArgument",
-    "NVMTLStructType", "NVMTLStructMember", "NVMTLPointerType", "NVMTLTextureReferenceType", "NVMTLVertexAttribute",
+    NVMTL_CN(NVMTLDevice), NVMTL_CN(NVMTLCommandQueue), NVMTL_CN(NVMTLCommandBuffer), NVMTL_CN(NVMTLBuffer), NVMTL_CN(NVMTLTexture),
+    NVMTL_CN(NVMTLLibrary), NVMTL_CN(NVMTLFunction), NVMTL_CN(NVMTLArgumentEncoder), NVMTL_CN(NVMTLRenderPipelineState),
+    NVMTL_CN(NVMTLRenderCommandEncoder), NVMTL_CN(NVMTLBlitCommandEncoder), NVMTL_CN(NVMTLComputeCommandEncoder),
+    NVMTL_CN(NVMTLAccelerationStructureCommandEncoder), NVMTL_CN(NVMTLAccelerationStructure),
+    NVMTL_CN(NVMTLComputePipelineState), NVMTL_CN(NVMTLDepthStencilState), NVMTL_CN(NVMTLSamplerState), NVMTL_CN(NVMTLFence),
+    NVMTL_CN(NVMTLHeap), NVMTL_CN(NVMTLIndirectCommand), NVMTL_CN(NVMTLIndirectCommandBuffer),
+    NVMTL_CN(NVMTLParallelRenderCommandEncoder), NVMTL_CN(NVMTLRenderPipelineReflection), NVMTL_CN(NVMTLComputePipelineReflection), NVMTL_CN(NVMTLArgument),
+    NVMTL_CN(NVMTLStructType), NVMTL_CN(NVMTLStructMember), NVMTL_CN(NVMTLPointerType), NVMTL_CN(NVMTLTextureReferenceType), NVMTL_CN(NVMTLVertexAttribute),
     NULL
 };
 

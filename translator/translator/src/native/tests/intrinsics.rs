@@ -8,13 +8,13 @@ use super::super::emitter::Emitter;
 use super::super::ir::{LlType, LlValue};
 use super::super::parse::{parse_type, parse_typed_value};
 use super::*;
+use crate::fxhash::{HashMap, HashSet};
 use crate::passes::{self, Stage};
 use crate::spirv_module::load_bytes;
 use crate::spirv_module::Operand;
 use crate::spirv_module::{Block, Instruction};
 use crate::{disassemble, meta, tools};
 use spirv::{Decoration, Op, Scope, SelectionControl, StorageClass, Word};
-use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 #[test]
@@ -406,7 +406,8 @@ declare i16 @air.pack.unorm.rgb565.v3f16(<3 x half>)
     assert_eq!(asm.matches(" FClamp ").count(), 0, "{asm}");
     assert_eq!(asm.matches(" RoundEven ").count(), 3, "{asm}");
     assert_eq!(asm.matches(" Round ").count(), 0, "{asm}");
-    assert_eq!(asm.matches("OpIsNan").count(), 0, "{asm}");
+    // a NaN component packs as zero (one NaN test per component)
+    assert_eq!(asm.matches("OpIsNan").count(), 3, "{asm}");
     assert_eq!(asm.matches("OpShiftLeftLogical").count(), 2, "{asm}");
     assert!(asm.contains("OpUConvert"), "{asm}");
     if std::process::Command::new("spirv-val")
@@ -452,7 +453,8 @@ declare i32 @air.pack.unorm.rgb10a2.v4f32(<4 x float>)
     assert_eq!(asm.matches(" FClamp ").count(), 0, "{asm}");
     assert_eq!(asm.matches(" Fma ").count(), 4, "{asm}");
     assert_eq!(asm.matches(" Floor ").count(), 4, "{asm}");
-    assert_eq!(asm.matches("OpIsNan").count(), 0, "{asm}");
+    // a NaN component packs as zero (one NaN test per component)
+    assert_eq!(asm.matches("OpIsNan").count(), 4, "{asm}");
     assert_eq!(asm.matches("OpShiftLeftLogical").count(), 3, "{asm}");
 
     let module = load_bytes(&spv).expect("load native spv");
@@ -614,7 +616,7 @@ declare void @air.atomic.fence(i32, i32, i32)
     let _ = std::fs::create_dir_all(&tmp);
     let spv = crate::translate_sanitized_native(ll, Stage::Kernel, &tmp).expect("translate");
     let asm = disassemble(&spv).expect("disassemble");
-    let mut constants = std::collections::HashMap::new();
+    let mut constants = crate::fxhash::HashMap::default();
     for line in asm.lines() {
         let mut words = line.split_whitespace();
         if let (Some(result), Some("="), Some("OpConstant"), Some(_), Some(value)) = (
@@ -827,6 +829,38 @@ declare i32 @llvm.agx2.cluster.num()
         tools::spirv_val_bytes(&spv, &tmp).expect("spirv-val");
     }
     let _ = std::fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn native_empty_inline_asm_keeps_surrounding_instructions() {
+    for call in [
+        "call void asm \"\", \"\"()",
+        "tail call void asm sideeffect \"\", \"\"() #0, !srcloc !0",
+        "call void asm sideeffect \"\" , \"\" ( )",
+    ] {
+        let ll = format!(
+            "target triple = \"spirv-unknown-vulkan1.2\"\ndefine i32 @main(i32 %x) {{\nentry:\n  {call}\n  %next = add i32 %x, 1\n  ret i32 %next\n}}\nattributes #0 = {{ nounwind }}\n!0 = !{{i32 1}}\n"
+        );
+        let bytes = emit_vulkan_spirv(&ll).expect("empty assembly is a no-op");
+        let asm = disassemble(&bytes).expect("disassemble");
+        assert!(asm.contains("OpIAdd"), "{asm}");
+    }
+}
+
+#[test]
+fn native_nonempty_inline_asm_is_still_refused() {
+    for call in [
+        "call void asm sideeffect \"nop\", \"\"()",
+        "call void asm sideeffect \"\", \"~{memory}\"()",
+        "call void asm sideeffect \"\", \"r\"(i32 %x)",
+        "%result = call i32 asm sideeffect \"\", \"=r\"()",
+        "call void asm sideeffect \"\", \"\"() [ \"deopt\"(i32 %x) ]",
+    ] {
+        let ll = format!(
+            "target triple = \"spirv-unknown-vulkan1.2\"\ndefine void @main(i32 %x) {{\nentry:\n  {call}\n  ret void\n}}\n"
+        );
+        assert!(emit_vulkan_spirv(&ll).is_err(), "assembly must not be discarded: {call}");
+    }
 }
 
 #[test]
@@ -1916,8 +1950,47 @@ declare float @air.fast_tanpi.f32(float)
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+// NVMTL_XLATE_TRIG_FLUSH is read from the process environment; the two sin/cos tests take turns.
+static TRIG_KNOB: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
-fn native_fast_sincos_f32_zeroes_large_arguments() {
+fn native_fast_sincos_f32_is_plain_sin_and_cos_by_default() {
+    let ll = r#"
+target triple = "spirv-unknown-vulkan1.2"
+define void @main(float %x) {
+entry:
+  %cos = tail call fast float @air.fast_cos.f32(float %x)
+  %sin = tail call fast float @air.fast_sin.f32(float %x)
+  ret void
+}
+declare float @air.fast_cos.f32(float)
+declare float @air.fast_sin.f32(float)
+"#;
+    let _held = TRIG_KNOB.lock().unwrap_or_else(|e| e.into_inner());
+    let module = load_bytes(emit_vulkan_spirv(ll).expect("native emit")).expect("load native spv");
+    let out = passes::transform(module, Stage::Kernel, None, None, None, Some("main"))
+        .expect("interface transform")
+        .assemble()
+        .iter()
+        .flat_map(|w| w.to_le_bytes())
+        .collect::<Vec<_>>();
+    let asm = disassemble(&out).expect("disassemble transformed");
+    assert!(asm.contains(" Cos ") && asm.contains(" Sin "), "{asm}");
+    assert!(!asm.contains(" FAbs "), "{asm}");
+}
+
+#[test]
+fn native_fast_sincos_f32_zeroes_large_arguments_when_the_flush_knob_is_set() {
+    let _held = TRIG_KNOB.lock().unwrap_or_else(|e| e.into_inner());
+    // The zeroing of large arguments is opt-in (NVMTL_XLATE_TRIG_FLUSH=1); the default lowers to plain Sin and Cos.
+    std::env::set_var("NVMTL_XLATE_TRIG_FLUSH", "1");
+    let _reset = Reset;
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            std::env::remove_var("NVMTL_XLATE_TRIG_FLUSH");
+        }
+    }
     let ll = r#"
 target triple = "spirv-unknown-vulkan1.2"
 define void @main(float %x) {
@@ -2270,7 +2343,7 @@ declare float @air.powr.f32(float, float)
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-fn float_math_modes(asm: &str) -> std::collections::HashMap<String, String> {
+fn float_math_modes(asm: &str) -> crate::fxhash::HashMap<String, String> {
     asm.lines()
         .filter_map(|line| {
             let rest = line.trim().strip_prefix("OpDecorate ")?;
@@ -2468,9 +2541,9 @@ declare i32 @air.atomic.global.add.u.i32(ptr addrspace(1), i32, i32, i32, i1)
     let spv = crate::translate_sanitized_native(&san, Stage::Kernel, &tmp).expect("translate");
     let asm = disassemble(&spv).expect("disassemble");
 
-    let mut constants = std::collections::HashMap::new();
-    let mut pointer_class = std::collections::HashMap::new();
-    let mut result_type = std::collections::HashMap::new();
+    let mut constants = crate::fxhash::HashMap::default();
+    let mut pointer_class = crate::fxhash::HashMap::default();
+    let mut result_type = crate::fxhash::HashMap::default();
     for line in asm.lines() {
         let words: Vec<&str> = line.split_whitespace().collect();
         match words.as_slice() {
@@ -2574,8 +2647,8 @@ declare i32 @air.atomic.global.add.u.i32(ptr addrspace(1), i32, i32, i32, i1)
     let spv = crate::translate_sanitized_native(ll, Stage::Kernel, &tmp).expect("translate");
     let asm = disassemble(&spv).expect("disassemble");
 
-    let mut pointer_class = std::collections::HashMap::new();
-    let mut result_type = std::collections::HashMap::new();
+    let mut pointer_class = crate::fxhash::HashMap::default();
+    let mut result_type = crate::fxhash::HashMap::default();
     for line in asm.lines() {
         let words: Vec<&str> = line.split_whitespace().collect();
         match words.as_slice() {
@@ -2688,8 +2761,8 @@ entry:
             )
             .unwrap_or_else(|| panic!("no variable at binding {binding}\n{asm}"))
     };
-    let reached_from = |seeds: &[&str]| -> std::collections::HashSet<String> {
-        let mut reached: std::collections::HashSet<String> =
+    let reached_from = |seeds: &[&str]| -> crate::fxhash::HashSet<String> {
+        let mut reached: crate::fxhash::HashSet<String> =
             seeds.iter().map(|id| id.to_string()).collect();
         loop {
             let before = reached.len();
@@ -3032,7 +3105,7 @@ declare i16 @air.get_descriptor_size_tensor(i16, i16)
     let spv = crate::translate_sanitized_native(ll, Stage::Kernel, &tmp).expect("translate");
     let asm = disassemble(&spv).expect("disassemble");
 
-    let mut width = std::collections::HashMap::new();
+    let mut width = crate::fxhash::HashMap::default();
     for line in asm.lines() {
         let words: Vec<&str> = line.split_whitespace().collect();
         if let [result, "=", "OpTypeInt", bits, _sign] = words.as_slice() {

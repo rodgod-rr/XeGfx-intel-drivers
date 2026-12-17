@@ -2,6 +2,19 @@
 
 Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the test laptop (Legion 5 15IAX10, Arrow Lake iGPU `8086:7D67`); "built" means it compiled and has not been run. Prereleases with a binary: v0.0.27, v0.0.35, v0.0.36, v0.0.38, v0.0.45, v0.0.46 and v0.0.47.
 
+## rodgod-rr, unreleased
+
+Built, not booted yet. Same kexts as 0.1.0; only the Metal plugin and the shader translator change.
+
+- The plugin and the translator are now based on NullMoth 3.4.1 (they were on 2.6.2). Everything this driver adds for
+  Intel is kept: surfaces drawn in their own pages, the copy taken for a target that samples itself, the barriers ANV
+  needs, the recent descriptor sets, full-screen video on the Metal path.
+- The recent descriptor sets skip pipelines with a GL uniform layout, new in 3.4.1: those sets hold one more descriptor.
+- The plugin's Objective-C classes have names of their own (`tools/gera_nomes_xe.sh`), so it and NullMoth's NVIDIA plugin
+  can live in one process. `NVMTLDevice` keeps its name until the accelerator kext asks for the new one.
+- The plugin only ever treats the `NMXAccel` accelerator as its own, even with an NVIDIA accelerator beside it.
+- Shader libraries the in-process reader refuses now go to `nvmtl-air-dis`, packed beside the plugin.
+
 ## rodgod-rr 0.1.0 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
 
 First release of this repository, on top of gupaixao's G15 port and WTLIntelGfx `137618a`. Below this section the

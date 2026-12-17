@@ -105,9 +105,16 @@ fn emit_vulkan_spirv_inner(
             Ok(emitted) => return Ok(emitted),
             Err(failure) => failure,
         };
+        // An acceleration structure the entry stores into a local object (VFX's `Raytracer { ..., accel, table }`)
+        // and a helper loads back is the same shape as an unmodeled placeholder: the value cannot cross the call,
+        // so the ray-query lowering finds it "defined nowhere". Inlining the helpers puts the load next to the
+        // store. Measured on VFX (macOS 26.7.1): vfx_ray_tracer and the eight other RT kernels were refused this
+        // way, and loginwindow divided by the thread count of the nil pipeline (#624, #569).
         let whole_inline = failure.rejected.cursor_call_sites.is_empty()
             && !inlined_all
-            && failure.error.contains("an unmodeled pointer placeholder");
+            && (failure.error.contains("an unmodeled pointer placeholder")
+                || (failure.error.contains("ray query: the acceleration structure operand")
+                    && failure.error.contains("has no definition")));
         let Some(spliced) = (if whole_inline {
             inlined_all = true;
             inline::inline_all_internal_calls(&source)
@@ -167,7 +174,7 @@ fn emit_lowered_air_text(
         );
     }
     let raw_layout_params = if requires_device_addresses {
-        HashSet::new()
+        HashSet::default()
     } else {
         parsed
             .functions
@@ -242,9 +249,9 @@ fn pointer_parameter_roots(function: &ir::LlFunction, value: &str) -> HashSet<us
         .filter(|(_, (_, ty))| matches!(ty, LlType::Ptr(1)))
         .map(|(index, (name, _))| (name.as_str(), index))
         .collect::<HashMap<_, _>>();
-    let mut roots = HashSet::new();
+    let mut roots = HashSet::default();
     let mut pending = vec![value.to_string()];
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     while let Some(name) = pending.pop() {
         if !seen.insert(name.clone()) {
             continue;
@@ -345,7 +352,7 @@ pub(super) fn requires_device_address_model(parsed: &LlModule) -> bool {
                 continue;
             };
             let mut root = argument;
-            let mut seen = HashSet::new();
+            let mut seen = HashSet::default();
             while seen.insert(root.clone()) {
                 let Some(base) = aliases.get(root) else {
                     break;
@@ -374,7 +381,7 @@ pub(super) fn requires_device_address_model(parsed: &LlModule) -> bool {
         }
     }
 
-    let mut address_consuming_params = HashSet::<(String, usize)>::new();
+    let mut address_consuming_params = HashSet::<(String, usize)>::default();
     for function in &parsed.functions {
         for (index, (param, ty)) in function.params.iter().enumerate() {
             if !matches!(ty, LlType::Ptr(1)) {
@@ -435,7 +442,7 @@ pub(super) fn requires_device_address_model(parsed: &LlModule) -> bool {
         }
     }
 
-    let mut atomic_consuming_params = HashSet::<(String, usize)>::new();
+    let mut atomic_consuming_params = HashSet::<(String, usize)>::default();
     for function in &parsed.functions {
         for inst in function.carrier_insts() {
             let Some(call) = inst.call().as_deref() else {
@@ -769,8 +776,8 @@ pub fn emit_vulkan_spirv_all_buffers_raw(san_ll: &str) -> Result<Vec<u8>, String
         kern.as_ref(),
         entry_name.as_deref(),
         kern.as_ref().map(|meta| &meta.buffer_layouts),
-        &HashSet::new(),
-        &HashSet::new(),
+        &HashSet::default(),
+        &HashSet::default(),
     )?
     .into_bytes())
 }
@@ -804,8 +811,8 @@ pub fn emit_vulkan_spirv_all_buffers_raw_with_workgroup(san_ll: &str) -> Result<
         kern.as_ref(),
         entry_name.as_deref(),
         kern.as_ref().map(|meta| &meta.buffer_layouts),
-        &HashSet::new(),
-        &HashSet::new(),
+        &HashSet::default(),
+        &HashSet::default(),
     )?
     .into_bytes())
 }
@@ -870,8 +877,8 @@ pub fn emit_vulkan_spirv_all_buffers_raw_bda(san_ll: &str) -> Result<Vec<u8>, St
         kern.as_ref(),
         entry_name.as_deref(),
         kern.as_ref().map(|meta| &meta.buffer_layouts),
-        &HashSet::new(),
-        &HashSet::new(),
+        &HashSet::default(),
+        &HashSet::default(),
     )?
     .into_bytes())
 }

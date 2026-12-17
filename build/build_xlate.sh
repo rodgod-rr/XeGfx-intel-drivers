@@ -1,10 +1,10 @@
 #!/bin/bash
 # NvGfx: build the shader translator dylib (libnvmtl_translate.dylib, Metal AIR -> SPIR-V; LGPL, metal2vulkan fork) from
 # this checkout, like NullMoth's build/build_xlate.sh. Exports are checked against the shipped 2.1.0 dylib instead of
-# the unpublished LIVE/xlate.exports list. Needs rustup stable (>= 1.87).
+# the unpublished LIVE/xlate.exports list. Needs rustup stable (>= 1.87), or XEGFX_RUST set to a toolchain folder.
 # <wtl> project: xegfx | author: watchthelight </wtl>
 set -euo pipefail
-export PATH=$HOME/.cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin
+export PATH=${XEGFX_RUST:+$XEGFX_RUST/bin:}$HOME/.cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin
 R=$(cd "$(dirname "$0")/.." && pwd)
 X=$R/translator
 O=${XEGFX_OUT:-$HOME/src/XeGfx-build}/xlate; mkdir -p "$O"
