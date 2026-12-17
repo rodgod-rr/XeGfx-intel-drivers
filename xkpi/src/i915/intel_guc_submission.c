@@ -1386,8 +1386,23 @@ static ktime_t guc_engine_busyness(struct intel_engine_cs *engine, ktime_t *now)
 	return ns_to_ktime(stats->total);
 }
 
+/*
+ * XeGfx: the GuC's priority bands are strict. With Apple's four in use, a request in the last one waited 10 to 18 s
+ * here, for as long as an ordinary app kept the engine busy (dpc_promote_time did not help). So one that has waited
+ * this long goes up a band, never to 0, and its context with it, until it completes.
+ */
+#define XG_AGING_PERIOD		msecs_to_jiffies(100)
+#define XG_AGING_NORMAL		msecs_to_jiffies(200)	/* 3 -> 2 */
+#define XG_AGING_KMD_NORMAL	msecs_to_jiffies(2000)	/* 2 -> 1 */
+
+static struct xg_aging {
+	struct intel_guc *guc;
+	struct delayed_work work;
+} xg_aging[I915_MAX_GT];	/* by GT */
+
 static void guc_enable_busyness_worker(struct intel_guc *guc)
 {
+	mod_delayed_work(system_highpri_wq, &xg_aging[guc_to_gt(guc)->info.id].work, XG_AGING_PERIOD);
 	mod_delayed_work(system_highpri_wq, &guc->timestamp.work, guc->timestamp.ping_delay);
 }
 
@@ -1431,10 +1446,13 @@ static void guc_cancel_busyness_worker(struct intel_guc *guc)
 	 * intel_guc_submission_fini (when the reset flag/mutex are not).
 	 */
 	if (mutex_is_locked(&guc_to_gt(guc)->reset.mutex) ||
-	    test_bit(I915_RESET_BACKOFF, &guc_to_gt(guc)->reset.flags))
+	    test_bit(I915_RESET_BACKOFF, &guc_to_gt(guc)->reset.flags)) {
 		cancel_delayed_work(&guc->timestamp.work);
-	else
+		cancel_delayed_work(&xg_aging[guc_to_gt(guc)->info.id].work);
+	} else {
 		cancel_delayed_work_sync(&guc->timestamp.work);
+		cancel_delayed_work_sync(&xg_aging[guc_to_gt(guc)->info.id].work);
+	}
 }
 
 static void __reset_guc_busyness_stats(struct intel_guc *guc)
@@ -4336,6 +4354,58 @@ static void guc_init_breadcrumbs(struct intel_engine_cs *engine)
 	}
 }
 
+/* See XG_AGING_PERIOD. Runs, stops and stays out of a reset's way as guc_timestamp_ping() does. */
+static void xg_aging_worker(struct work_struct *wrk)
+{
+	struct xg_aging *aging = container_of(wrk, typeof(*aging), work.work);
+	struct intel_guc *guc = aging->guc;
+	struct intel_gt *gt = guc_to_gt(guc);
+	struct intel_context *ce;
+	struct i915_request *rq;
+	intel_wakeref_t wakeref;
+	unsigned long index, flags;
+	int srcu;
+
+	wakeref = intel_runtime_pm_get_if_active(&gt->i915->runtime_pm);
+	if (!wakeref)
+		return;
+	if (intel_gt_reset_trylock(gt, &srcu))
+		goto err_trylock;
+
+	xa_lock_irqsave(&guc->context_lookup, flags);
+	xa_for_each(&guc->context_lookup, index, ce) {
+		if (!kref_get_unless_zero(&ce->ref))
+			continue;
+		xa_unlock(&guc->context_lookup);
+
+		spin_lock(&ce->guc_state.lock);
+		list_for_each_entry(rq, &ce->guc_state.requests, sched.link) {
+			const u8 prio = rq->guc_prio;
+
+			if ((prio != GUC_CLIENT_PRIORITY_NORMAL && prio != GUC_CLIENT_PRIORITY_KMD_NORMAL) ||
+			    i915_request_completed(rq) ||
+			    !time_after(jiffies, rq->emitted_jiffies +
+					(prio == GUC_CLIENT_PRIORITY_NORMAL ? XG_AGING_NORMAL : XG_AGING_KMD_NORMAL)))
+				continue;
+			sub_context_inflight_prio(ce, prio);
+			rq->guc_prio = prio - 1;
+			add_context_inflight_prio(ce, rq->guc_prio);
+			update_context_prio(ce);
+		}
+		spin_unlock(&ce->guc_state.lock);
+
+		intel_context_put(ce);
+		xa_lock(&guc->context_lookup);
+	}
+	xa_unlock_irqrestore(&guc->context_lookup, flags);
+
+	intel_gt_reset_unlock(gt, srcu);
+	mod_delayed_work(system_highpri_wq, &aging->work, XG_AGING_PERIOD);
+
+err_trylock:
+	intel_runtime_pm_put(&gt->i915->runtime_pm, wakeref);
+}
+
 static void guc_bump_inflight_request_prio(struct i915_request *rq,
 					   int prio)
 {
@@ -4875,6 +4945,8 @@ void intel_guc_submission_init_early(struct intel_guc *guc)
 
 	spin_lock_init(&guc->timestamp.lock);
 	INIT_DELAYED_WORK(&guc->timestamp.work, guc_timestamp_ping);
+	xg_aging[guc_to_gt(guc)->info.id].guc = guc;
+	INIT_DELAYED_WORK(&xg_aging[guc_to_gt(guc)->info.id].work, xg_aging_worker);
 
 	guc->submission_state.sched_disable_delay_ms = SCHED_DISABLE_DELAY_MS;
 	guc->submission_state.num_guc_ids = GUC_MAX_CONTEXT_ID;

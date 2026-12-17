@@ -8223,7 +8223,9 @@ static BOOL nvmtl_ws_read_back(NVMTLCommandBuffer *cb) {
 - (int)nvmtlBand {
     static const int band[6] = { 0, 2, 3, 3, 1, 0 };
     const unsigned p = atomic_load(&_gpuPri);
-    return !p || (nvmtl_xe_live_raw() & 262144) ? 2 : band[p - 1];
+    const unsigned live = nvmtl_xe_live_raw();
+    nvmtl_vk_preemption_points(!(live & 524288));   // bit 524288 in xe-live: off, for an A/B
+    return !p || (live & 262144) ? 2 : band[p - 1];
 }
 - (void)setSubmissionQueue:(id)q { static int said; if (!said++) nvlog("setSubmissionQueue: %s ignored - this backend has no submission queue (said once)", q ? "a queue" : "nil"); }
 - (BOOL)setGPUPriority:(NSUInteger)priority {

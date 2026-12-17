@@ -583,4 +583,6 @@ uint32_t nvmtl_vk_surface_gpu_mark(uint32_t surfaceID, int pending);
 void nvmtl_vk_surface_panel_wait(uint32_t surfaceID);
 // Intel: the GuC priority band (0 most urgent .. 3, 2 = default) of this thread's next command-buffer submission
 void nvmtl_vk_next_submit_band(int band);
+// Intel: whether the GPU may switch to another process between the render passes recorded from now on (on by default)
+void nvmtl_vk_preemption_points(int on);
 int nvmtl_vk_accel_surface_wait(void);

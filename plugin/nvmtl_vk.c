@@ -149,6 +149,7 @@ static void *g_lib;
 static int g_sample_loader_unwrapped;
 static VkInstance g_inst; static VkPhysicalDevice g_pdev; static VkDevice g_dev; static VkQueue g_queue;
 static int (*pxe_set_priority)(VkDevice, int);   // XeGfx's ANV only
+static void (*pxe_set_points)(int);
 static int g_dlss_exts;   // the device was created with the extensions DLSS needs (nvmtl_dlss_device_exts)
 static int g_hz_dynr;   // the device enabled dynamicRendering (hazard-model passes begin with vkCmdBeginRendering)
 static int g_host_query_reset, g_occlusion_precise;
@@ -1143,6 +1144,7 @@ static int nvmtl_vk_initialize(void)
             pnvk_sparse = (int (*)(void))dlsym(g_lib, "nvmtl_nvk_sparse_bind_v1");
             pnvk_reprio = (int (*)(int, unsigned long))dlsym(g_lib, "nvmtl_nvk_tsg_reprioritise_v1");
             pxe_set_priority = (int (*)(VkDevice, int))dlsym(g_lib, "xegfx_anv_set_priority");
+            pxe_set_points = (void (*)(int))dlsym(g_lib, "xegfx_anv_set_preemption_points");
         }
         else { nvlog("vk: %s has no vkGetInstanceProcAddr", NVMTL_ICD_LIB); dlclose(g_lib); g_lib = NULL; }
     } else {
@@ -8689,6 +8691,11 @@ int nvmtl_vk_submit_wait_at(nvk_cmdbuf *c, const char *who)
 // comes down when that one is done.
 static _Thread_local int g_xe_next_band = -1;
 void nvmtl_vk_next_submit_band(int band) { g_xe_next_band = band; }
+void nvmtl_vk_preemption_points(int on)
+{
+    static _Atomic int cur = 1;
+    if (pxe_set_points && atomic_exchange(&cur, on) != on) pxe_set_points(on);
+}
 static void nvmtl_xe_apply_band(int band)   // nvmtl_submit_mutex held
 {
     static const int prio[4] = { 1023, 512, 0, -512 };   // i915's, for KMD_HIGH, HIGH, KMD_NORMAL, NORMAL

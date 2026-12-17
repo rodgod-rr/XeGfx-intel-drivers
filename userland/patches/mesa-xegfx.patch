@@ -1,6 +1,8 @@
+diff --git a/src/intel/common/intel_gem.h b/src/intel/common/intel_gem.h
+index 5a85ef1..7b0d88d 100644
 --- a/src/intel/common/intel_gem.h
 +++ b/src/intel/common/intel_gem.h
-@@ -75,6 +75,13 @@
+@@ -75,6 +75,13 @@ intel_48b_address(uint64_t v)
  extern int intel_virtio_ioctl(int fd, unsigned long request, void *arg);
  #endif
  
@@ -14,7 +16,7 @@
  /**
   * Call ioctl, restarting if it is interrupted
   */
-@@ -86,6 +93,8 @@
+@@ -86,6 +93,8 @@ intel_ioctl(int fd, unsigned long request, void *arg)
      do {
  #ifdef HAVE_INTEL_VIRTIO
        ret = intel_virtio_ioctl(fd, request, arg);
@@ -23,9 +25,125 @@
  #else
        ret = ioctl(fd, request, arg);
  #endif
+diff --git a/src/intel/vulkan/anv_allocator.c b/src/intel/vulkan/anv_allocator.c
+index ade4a8c..78f4951 100644
 --- a/src/intel/vulkan/anv_allocator.c
 +++ b/src/intel/vulkan/anv_allocator.c
-@@ -1872,6 +1872,10 @@
+@@ -31,6 +31,8 @@
+ #include "anv_slab_bo.h"
+ 
+ #include "common/intel_aux_map.h"
++#include "common/intel_gem.h"
++#include "drm-uapi/i915_drm.h"
+ #include "util/anon_file.h"
+ #include "util/futex.h"
+ #include "util/os_mman.h"
+@@ -1523,13 +1525,17 @@ anv_bo_cache_init(struct anv_bo_cache *cache, struct anv_device *device)
+ {
+    util_sparse_array_init(&cache->bo_map, sizeof(struct anv_bo), 1024);
+    simple_mtx_init(&cache->mutex, mtx_plain);
++   list_inithead(&cache->zombies);
+ 
+    return VK_SUCCESS;
+ }
+ 
++static void anv_bo_reap_zombies(struct anv_device *device, bool all);
++
+ void
+-anv_bo_cache_finish(struct anv_bo_cache *cache)
++anv_bo_cache_finish(struct anv_device *device, struct anv_bo_cache *cache)
+ {
++   anv_bo_reap_zombies(device, true /* all */);
+    util_sparse_array_finish(&cache->bo_map);
+    simple_mtx_destroy(&cache->mutex);
+ }
+@@ -1554,8 +1560,22 @@ anv_bo_vma_free(struct anv_device *device, struct anv_bo *bo)
+    bo->vma_heap = NULL;
+ }
+ 
++struct anv_bo_zombie {
++   struct list_head link;
++   struct anv_bo bo;
++};
++
++static bool
++anv_bo_busy(struct anv_device *device, const struct anv_bo *bo)
++{
++   struct drm_i915_gem_busy busy = { .handle = bo->gem_handle };
++
++   return intel_ioctl(device->fd, DRM_IOCTL_I915_GEM_BUSY, &busy) == 0 &&
++          busy.busy != 0;
++}
++
+ static void
+-anv_bo_finish(struct anv_device *device, struct anv_bo *bo)
++anv_bo_destroy_now(struct anv_device *device, struct anv_bo *bo)
+ {
+    /* Not releasing vma in case unbind fails */
+    if (device->kmd_backend->vm_unbind_bo(device, bo) == VK_SUCCESS)
+@@ -1564,6 +1584,61 @@ anv_bo_finish(struct anv_device *device, struct anv_bo *bo)
+    anv_bo_unmap_close(device, bo);
+ }
+ 
++static void
++anv_bo_reap_zombies(struct anv_device *device, bool all)
++{
++   list_for_each_entry_safe(struct anv_bo_zombie, z,
++                            &device->bo_cache.zombies, link) {
++      /* The ones after a busy BO were released later: likely busy too. */
++      if (!all && anv_bo_busy(device, &z->bo))
++         break;
++
++      list_del(&z->link);
++      anv_bo_destroy_now(device, &z->bo);
++      vk_free(&device->vk.alloc, z);
++   }
++}
++
++/* With i915 the driver picks the GPU address (softpin) and every submission
++ * lists the BOs, so a BO just released is usually still busy for the kernel.
++ * Handing its address to a new BO makes the next execbuf wait for the GPU
++ * before it can unbind the old one. As iris does, keep the BO and its address
++ * until it is idle.
++ */
++static void
++anv_bo_finish(struct anv_device *device, struct anv_bo *bo)
++{
++   if (device->info->kmd_type != INTEL_KMD_TYPE_I915) {
++      anv_bo_destroy_now(device, bo);
++      return;
++   }
++
++   anv_bo_reap_zombies(device, false /* all */);
++
++   /* A dma-buf imported again would give back this same handle: close it. */
++   const bool shareable =
++      !bo->from_host_ptr &&
++      (bo->alloc_flags & (ANV_BO_ALLOC_EXTERNAL | ANV_BO_ALLOC_IMPORTED));
++
++   struct anv_bo_zombie *z = NULL;
++   if (!shareable && anv_bo_busy(device, bo)) {
++      z = vk_alloc(&device->vk.alloc, sizeof(*z), 8,
++                   VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
++   }
++   if (z == NULL) {
++      anv_bo_destroy_now(device, bo);
++      return;
++   }
++
++   z->bo = *bo;
++   /* The CPU mapping goes now: only the GPU side has to wait. */
++   if (z->bo.map && !z->bo.from_host_ptr)
++      anv_device_unmap_bo(device, &z->bo, z->bo.map, z->bo.size,
++                          false /* replace */);
++   z->bo.map = NULL;
++   list_addtail(&z->link, &device->bo_cache.zombies);
++}
++
+ /* Return the minimum bo alignment requirement, not taking into consideration
+  * KMD bind requirements.
+  */
+@@ -1872,6 +1947,10 @@ anv_device_map_bo(struct anv_device *device,
     return VK_SUCCESS;
  }
  
@@ -36,7 +154,7 @@
  VkResult
  anv_device_unmap_bo(struct anv_device *device,
                      struct anv_bo *bo,
-@@ -1893,6 +1897,10 @@
+@@ -1893,6 +1972,10 @@ anv_device_unmap_bo(struct anv_device *device,
        assert(((uintptr_t)map & (page_size - 1)) == 0);
     }
  
@@ -47,7 +165,7 @@
     if (replace) {
        map = mmap(map, map_size, PROT_NONE,
                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
-@@ -1902,7 +1910,9 @@
+@@ -1902,7 +1985,9 @@ anv_device_unmap_bo(struct anv_device *device,
        }
     } else {
        VG(VALGRIND_FREELIKE_BLOCK(map, 0));
@@ -57,9 +175,11 @@
     }
     return VK_SUCCESS;
  }
+diff --git a/src/intel/vulkan/anv_device.c b/src/intel/vulkan/anv_device.c
+index 0addc9c..34bab22 100644
 --- a/src/intel/vulkan/anv_device.c
 +++ b/src/intel/vulkan/anv_device.c
-@@ -929,7 +929,11 @@
+@@ -929,7 +929,11 @@ VkResult anv_CreateDevice(
     device->kmd_backend = anv_kmd_backend_get(device->info->kmd_type);
  
     /* XXX(chadv): Can we dup() physicalDevice->fd here? */
@@ -71,7 +191,25 @@
     if (device->fd == -1) {
        result = vk_error(device, VK_ERROR_INITIALIZATION_FAILED);
        goto fail_device;
-@@ -2572,6 +2576,14 @@
+@@ -1451,7 +1455,7 @@ VkResult anv_CreateDevice(
+    anv_bo_pool_finish(&device->batch_bo_pool);
+    anv_slab_bo_deinit(device);
+  fail_cache:
+-   anv_bo_cache_finish(&device->bo_cache);
++   anv_bo_cache_finish(device, &device->bo_cache);
+  fail_null_vma_init:
+    anv_device_bind_null_va(device,
+                            &device->physical->va.null_initialized_heap,
+@@ -1596,7 +1600,7 @@ void anv_DestroyDevice(
+    anv_bo_pool_finish(&device->batch_bo_pool);
+ 
+    anv_slab_bo_deinit(device);
+-   anv_bo_cache_finish(&device->bo_cache);
++   anv_bo_cache_finish(device, &device->bo_cache);
+ 
+    anv_device_finish_vma_heaps(device);
+ 
+@@ -2572,6 +2576,14 @@ anv_device_get_pat_entry(struct anv_device *device,
     if (alloc_flags & ANV_BO_ALLOC_IMPORTED)
        return &device->info->pat.cached_coherent;
  
@@ -86,9 +224,11 @@
     if (alloc_flags & (ANV_BO_ALLOC_EXTERNAL | ANV_BO_ALLOC_SCANOUT))
        return &device->info->pat.scanout;
  
+diff --git a/src/intel/vulkan/anv_physical_device.c b/src/intel/vulkan/anv_physical_device.c
+index bc23769..e5679e0 100644
 --- a/src/intel/vulkan/anv_physical_device.c
 +++ b/src/intel/vulkan/anv_physical_device.c
-@@ -3014,7 +3014,11 @@
+@@ -3014,7 +3014,11 @@ anv_physical_device_try_create(struct vk_instance *vk_instance,
     int master_fd = -1;
     int ret;
  
@@ -100,93 +240,72 @@
     if (fd < 0) {
        if (errno == ENOMEM) {
           return vk_errorf(instance, VK_ERROR_OUT_OF_HOST_MEMORY,
---- a/src/intel/vulkan/i915/anv_kmd_backend.c
-+++ b/src/intel/vulkan/i915/anv_kmd_backend.c
-@@ -158,6 +158,10 @@
-    intel_ioctl(device->fd, DRM_IOCTL_GEM_CLOSE, &close);
+diff --git a/src/intel/vulkan/anv_private.h b/src/intel/vulkan/anv_private.h
+index fc28d40..38c2133 100644
+--- a/src/intel/vulkan/anv_private.h
++++ b/src/intel/vulkan/anv_private.h
+@@ -949,11 +949,20 @@ uint32_t anv_scratch_pool_get_surf(struct anv_device *device,
+ struct anv_bo_cache {
+    struct util_sparse_array bo_map;
+    simple_mtx_t mutex;
++   /* i915 only: released BOs that a submission in flight still lists, oldest
++    * first. Their GEM handle and address are kept until they are idle.
++    * Protected by mutex.
++    */
++   struct list_head zombies;
+ };
+ 
+ VkResult anv_bo_cache_init(struct anv_bo_cache *cache,
+                            struct anv_device *device);
+-void anv_bo_cache_finish(struct anv_bo_cache *cache);
++#ifdef __APPLE__
++extern int xegfx_anv_preemption_points;   /* i915/anv_device.c */
++#endif
++void anv_bo_cache_finish(struct anv_device *device,
++                         struct anv_bo_cache *cache);
+ 
+ /* Relocations */
+ struct anv_reloc_list {
+diff --git a/src/intel/vulkan/genX_cmd_buffer.c b/src/intel/vulkan/genX_cmd_buffer.c
+index fbdf92a..8160262 100644
+--- a/src/intel/vulkan/genX_cmd_buffer.c
++++ b/src/intel/vulkan/genX_cmd_buffer.c
+@@ -7260,6 +7260,13 @@ void genX(CmdEndRendering2KHR)(
+                                gfx->color_att_count,
+                                gfx->samples);
+ 
++#if defined(__APPLE__) && GFX_VERx10 == 120
++   /* XeGfx: preemption by 3DPRIMITIVE is off on this generation (see CS_CHICKEN1 in genX_init_state.c), so without
++    * this a whole frame runs before WindowServer, whatever its priority. Between render passes the GPU may switch. */
++   if (p_atomic_read(&xegfx_anv_preemption_points))
++      anv_batch_emit(&cmd_buffer->batch, GENX(MI_ARB_CHECK), arb);
++#endif
++
+    anv_cmd_buffer_reset_rendering(cmd_buffer);
  }
  
-+#ifdef __APPLE__
-+extern void *drmNmxMmap(size_t length, int prot, int flags, int fd, off_t offset);
-+#endif
-+
- static void *
- i915_gem_mmap_offset(struct anv_device *device, struct anv_bo *bo,
-                      uint64_t offset, uint64_t size, uint32_t flags,
-@@ -185,6 +189,17 @@
-     */
-    void *ptr;
- 
-+#ifdef __APPLE__
-+   /* mapped through the node's ioctl (libdrm drmNmxMmap): exactly the range asked for, since part of a kernel-made
-+    * mapping cannot be unmapped; placed mappings are not supported */
-+   if (placed_addr != NULL)
-+      return MAP_FAILED;
-+   ptr = drmNmxMmap(align64(size, 4096), PROT_READ | PROT_WRITE, MAP_SHARED, device->fd, gem_mmap.offset + offset);
-+   if (ptr == MAP_FAILED)   /* a node that maps with mmap(2), such as drm-shim */
-+      ptr = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, device->fd, gem_mmap.offset + offset);
-+   return ptr;
-+#endif
-+
-    if (device->physical->info.is_virtio)
-       ptr = intel_virtio_bo_mmap(device->fd, bo->gem_handle,
-                                  offset + size, placed_addr);
---- a/src/util/anon_file.c
-+++ b/src/util/anon_file.c
-@@ -114,7 +114,12 @@
-     const char* env;
-     char* buf;
-     struct stat st;
-+#ifdef __APPLE__
-+    /* WindowServer runs with real uid 0 and effective uid 88; the directory it can own is the effective one's */
-+    int uid = geteuid();
-+#else
-     int uid = getuid();
-+#endif
-     int n;
- 
-     env = os_get_option("XDG_RUNTIME_DIR");
-@@ -125,7 +130,7 @@
-         return buf;
-     }
- 
--    n = asprintf(&buf, "/tmp/xdg-runtime-mesa-%ld", (long)getuid());
-+    n = asprintf(&buf, "/tmp/xdg-runtime-mesa-%ld", (long)uid);
-     if (n < 0)
-        return NULL;
-     mesa_logd("%s: XDG_RUNTIME_DIR not set; falling back to temp dir %s",
-@@ -203,6 +208,21 @@
-    fd = shm_mkstemp(template);
-    if (fd != -1)
-       shm_unlink(template);
-+#elif defined(__APPLE__)
-+   /* the per-user temp dir, not /tmp/xdg-runtime-mesa-<uid>: processes of several users (and set-uid ones) share
-+    * /tmp, and a directory one of them made refuses the others (XeGfx N-238); shm_open objects can be sized once
-+    * only, and ANV grows its state table with ftruncate, so this stays a real, already unlinked file */
-+   {
-+      char dir[PATH_MAX - 32];
-+      size_t n = confstr(_CS_DARWIN_USER_TEMP_DIR, dir, sizeof(dir));
-+      char *name = NULL;
-+
-+      if (n > 0 && n < sizeof(dir) &&
-+          asprintf(&name, "%smesa-shared-%s-XXXXXX", dir, debug_name ? debug_name : "anon") > 0 && name) {
-+         fd = create_tmpfile_cloexec(name);
-+         free(name);
-+      }
-+   }
- #endif
- 
-     /*
 diff --git a/src/intel/vulkan/i915/anv_device.c b/src/intel/vulkan/i915/anv_device.c
-index 75f2e335531..0b49f3f9627 100644
+index 75f2e33..6ac0a7c 100644
 --- a/src/intel/vulkan/i915/anv_device.c
 +++ b/src/intel/vulkan/i915/anv_device.c
-@@ -419,3 +419,32 @@ anv_i915_device_setup_vm(struct anv_device *device)
+@@ -419,3 +419,44 @@ anv_i915_device_setup_vm(struct anv_device *device)
     device->vm_id = create.vm_id;
     return VK_SUCCESS;
  }
 +
 +#ifdef __APPLE__
++/* XeGfx: let the GPU switch contexts between render passes (gfx 12.0), for command buffers recorded from now on */
++int xegfx_anv_preemption_points = 1;
++
++__attribute__((visibility("default"))) void
++xegfx_anv_set_preemption_points(int on);
++
++void
++xegfx_anv_set_preemption_points(int on)
++{
++   p_atomic_set(&xegfx_anv_preemption_points, on);
++}
++
 +/* XeGfx: the i915 priority of every context behind this device's queues, for the requests submitted from now on. The
 + * Metal plugin has one VkQueue for all the MTLCommandQueues of a process, each with a priority of its own, and calls
 + * this before a submission whose priority is not the last one's. 0 or -errno. */
@@ -214,3 +333,84 @@ index 75f2e335531..0b49f3f9627 100644
 +   return 0;
 +}
 +#endif
+diff --git a/src/intel/vulkan/i915/anv_kmd_backend.c b/src/intel/vulkan/i915/anv_kmd_backend.c
+index d7e4e38..837922c 100644
+--- a/src/intel/vulkan/i915/anv_kmd_backend.c
++++ b/src/intel/vulkan/i915/anv_kmd_backend.c
+@@ -158,6 +158,10 @@ i915_gem_close(struct anv_device *device, struct anv_bo *bo)
+    intel_ioctl(device->fd, DRM_IOCTL_GEM_CLOSE, &close);
+ }
+ 
++#ifdef __APPLE__
++extern void *drmNmxMmap(size_t length, int prot, int flags, int fd, off_t offset);
++#endif
++
+ static void *
+ i915_gem_mmap_offset(struct anv_device *device, struct anv_bo *bo,
+                      uint64_t offset, uint64_t size, uint32_t flags,
+@@ -185,6 +189,17 @@ i915_gem_mmap_offset(struct anv_device *device, struct anv_bo *bo,
+     */
+    void *ptr;
+ 
++#ifdef __APPLE__
++   /* mapped through the node's ioctl (libdrm drmNmxMmap): exactly the range asked for, since part of a kernel-made
++    * mapping cannot be unmapped; placed mappings are not supported */
++   if (placed_addr != NULL)
++      return MAP_FAILED;
++   ptr = drmNmxMmap(align64(size, 4096), PROT_READ | PROT_WRITE, MAP_SHARED, device->fd, gem_mmap.offset + offset);
++   if (ptr == MAP_FAILED)   /* a node that maps with mmap(2), such as drm-shim */
++      ptr = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, device->fd, gem_mmap.offset + offset);
++   return ptr;
++#endif
++
+    if (device->physical->info.is_virtio)
+       ptr = intel_virtio_bo_mmap(device->fd, bo->gem_handle,
+                                  offset + size, placed_addr);
+diff --git a/src/util/anon_file.c b/src/util/anon_file.c
+index 0cb6cfa..b258cb6 100644
+--- a/src/util/anon_file.c
++++ b/src/util/anon_file.c
+@@ -114,7 +114,12 @@ get_or_create_user_temp_dir(void) {
+     const char* env;
+     char* buf;
+     struct stat st;
++#ifdef __APPLE__
++    /* WindowServer runs with real uid 0 and effective uid 88; the directory it can own is the effective one's */
++    int uid = geteuid();
++#else
+     int uid = getuid();
++#endif
+     int n;
+ 
+     env = os_get_option("XDG_RUNTIME_DIR");
+@@ -125,7 +130,7 @@ get_or_create_user_temp_dir(void) {
+         return buf;
+     }
+ 
+-    n = asprintf(&buf, "/tmp/xdg-runtime-mesa-%ld", (long)getuid());
++    n = asprintf(&buf, "/tmp/xdg-runtime-mesa-%ld", (long)uid);
+     if (n < 0)
+        return NULL;
+     mesa_logd("%s: XDG_RUNTIME_DIR not set; falling back to temp dir %s",
+@@ -203,6 +208,21 @@ os_create_anonymous_file(int64_t size, const char *debug_name)
+    fd = shm_mkstemp(template);
+    if (fd != -1)
+       shm_unlink(template);
++#elif defined(__APPLE__)
++   /* the per-user temp dir, not /tmp/xdg-runtime-mesa-<uid>: processes of several users (and set-uid ones) share
++    * /tmp, and a directory one of them made refuses the others (XeGfx N-238); shm_open objects can be sized once
++    * only, and ANV grows its state table with ftruncate, so this stays a real, already unlinked file */
++   {
++      char dir[PATH_MAX - 32];
++      size_t n = confstr(_CS_DARWIN_USER_TEMP_DIR, dir, sizeof(dir));
++      char *name = NULL;
++
++      if (n > 0 && n < sizeof(dir) &&
++          asprintf(&name, "%smesa-shared-%s-XXXXXX", dir, debug_name ? debug_name : "anon") > 0 && name) {
++         fd = create_tmpfile_cloexec(name);
++         free(name);
++      }
++   }
+ #endif
+ 
+     /*

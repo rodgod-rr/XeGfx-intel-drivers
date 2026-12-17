@@ -311,3 +311,8 @@ Apagões relatados no boot (diz que sempre ocorreram). Medido nos logs de 8 boot
   - Testado na GPU simulada do Mesa: sequencia certa em todos os niveis; com kext antigo recusa uma vez e fica no normal; com Mesa antigo nao faz nada.
   - No boot: `sudo bash testes/foto/prio.sh` (composicoes por segundo com a GPU cheia, com e sem; chave 262144). O Mesa novo muda a identidade do cache de pipelines: o primeiro boot refaz os shaders.
   - Aberto: prioridade de fundo guardada, nao aplicada.
+  - **Bootado (17/12, v0.1.0-22): sem ganho no `prio.sh` e com um defeito.** Composicoes/s com GPU cheia: com 23 e 40, sem 47 e 23 (ruido). A carga era um desenho so. Com `lat.m` (trabalho curto): pedido 2 ficou parado 10 e 18 s (faixas do GuC sao estritas; `dpc_promote_time` nao ajudou), e 0 esperava o quadro inteiro do app como o 1.
+  - Causa da espera: o ANV desliga a preempcao por 3DPRIMITIVE em gfx 12.0 (constantes do VS corrompidas na troca por objeto) e so deixa a troca em `MI_ARB_CHECK`, que ninguem emitia. Agora ha um no fim de cada passagem. `carga 60 10000 s 60` (60 passagens, 175 ms): espera 159 -> 4 a 5 ms; app 175 -> 230 ms, com WindowServer e WebKit levando a parte deles. Parada antes do ponto nao muda nada. Imagem conferida sob disputa (`certo.m`, `certo2.m`): 457 quadros, 0 errados.
+  - Promocao por tempo no kext (`xg_aging_worker`, 100 ms): 3 -> 2 em 200 ms, 2 -> 1 em 2 s. Compilada, nao bootada.
+  - Efeito esperado no Novabench: tela mais fluida e talvez menos fps. Comparar com `xe-live` 524288.
+  - Aberto: quadro de uma passagem so nao e interrompido; gfx 12.5+ nao mudou (nao testado).
