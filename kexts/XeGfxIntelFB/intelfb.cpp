@@ -272,9 +272,16 @@ static uint32_t xifbPhase(uint32_t src, uint32_t dst)
 // Screen power. debug.xefb_power, and the same bits at boot in xeintelfbpower=<n>; 0, the default, leaves the panel as
 // the firmware set it. debug.xefb_power_info shows what was computed and what the hardware holds.
 //   bit 0      watermark levels above 0, without which the memory cannot sleep while the screen is lit (xifb_wm.h)
+//   bits 1, 2  two settings i915 makes when it starts a display of version 12 (12 and 13 for bit 2). Its display code is off
+//              here and the firmware does not make them: the display's "memory up" override off (Wa_14013723622), and how it
+//              answers the package's sleep requests (Wa_14011508470)
 //   bits 8-11  with bit 0: the highest level to allow, 0 for all that fit
 #define XIFB_PW_WM       1u
-#define XIFB_PW_KNOWN    (XIFB_PW_WM | 0xf00u)
+#define XIFB_PW_MEMUP    2u
+#define XIFB_PW_DCPR     4u
+#define XIFB_PW_KNOWN    (XIFB_PW_WM | XIFB_PW_MEMUP | XIFB_PW_DCPR | 0xf00u)
+#define XIFB_CLKREQ      0x101038                    // CLKREQ_POLICY, bit 1: MEM_UP_OVRD
+#define XIFB_DCPR2       0x46434                     // CHICKEN_DCPR_2, bits 27:24
 #define XIFB_P1_WM0      0x70240
 #define XIFB_PIPE_STATUS 0x70058                     // bit 31: the pipe ran out of data (sticky, written back to clear)
 #define XIFB_PCODE_CTL   0x138124
@@ -426,7 +433,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     // --- screen power (see XIFB_PW_WM) ---
     uint32_t fCurBlocks = 32, fLat[XIFB_WM_LEVELS] = {}, fSagvUs = 0, fWmP[XIFB_WM_LEVELS] = {}, fWmC[XIFB_WM_LEVELS] = {}, fWmFw[XIFB_WM_LEVELS] = {};
     unsigned fWmLevels = 0, fWmTop = 0;          // levels this display has; the highest usable one, 0 for none
-    uint32_t fPower = 0;
+    uint32_t fPower = 0, fFwClkreq = 0, fFwDcpr2 = 0;
     IOLock *fPowerLock = nullptr;
     static XeGfxIntelFramebuffer *gFb;
     // Only early in start(): later the mailbox belongs to i915 in XeGfx, which starts after this framebuffer
@@ -466,8 +473,18 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     // changing speed. The last two registers of display 13 and later are not levels, so only fWmLevels are written
     IOReturn powerSet(uint32_t v) {
         if ((v & ~XIFB_PW_KNOWN) || !fPowerLock) return kIOReturnBadArgument;
-        if (!fWmTop) return v ? kIOReturnUnsupported : kIOReturnSuccess;   // nothing computed, nothing was changed
+        if (((v & XIFB_PW_WM) && !fWmTop) || ((v & XIFB_PW_MEMUP) && !isDisplay12()) || ((v & XIFB_PW_DCPR) && isMtl())) return kIOReturnUnsupported;
         IOLockLock(fPowerLock);
+        // only the bits concerned, and back to what the firmware had in them
+        if ((v ^ fPower) & XIFB_PW_MEMUP) wr(XIFB_CLKREQ, (rd(XIFB_CLKREQ) & ~2u) | (v & XIFB_PW_MEMUP ? 0 : fFwClkreq & 2u));
+        if ((v ^ fPower) & XIFB_PW_DCPR) wr(XIFB_DCPR2, (rd(XIFB_DCPR2) & ~0x0f000000u) | (v & XIFB_PW_DCPR ? 0x0f000000u : fFwDcpr2 & 0x0f000000u));
+        if (fWmTop) wmWrite(v);
+        fPower = v;
+        IOLockUnlock(fPowerLock);
+        powerNote();
+        return kIOReturnSuccess;
+    }
+    void wmWrite(uint32_t v) {
         unsigned top = v & XIFB_PW_WM ? fWmTop : 0;
         if (((v >> 8) & 15) && ((v >> 8) & 15) < top) top = (v >> 8) & 15;
         IOInterruptState is = IOSimpleLockLockDisableInterrupt(fCurLock);
@@ -476,10 +493,6 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         for (unsigned i = 1; i < fWmLevels; i++) wr(XIFB_P1_WM0 + 4 * i, i <= top ? fWmP[i] : fWmFw[i]);
         wr(XIFB_P1_SURF, rd(XIFB_P1_SURF));
         IOSimpleLockUnlockEnableInterrupt(fCurLock, is);
-        fPower = v;
-        IOLockUnlock(fPowerLock);
-        powerNote();
-        return kIOReturnSuccess;
     }
     int powerInfo(char *b, size_t n) {
         int o = snprintf(b, n, "set %x top %u of %u cursor %u blocks sagv %u us latency", fPower, fWmTop, fWmLevels, fCurBlocks, fSagvUs);
@@ -489,6 +502,8 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         o += snprintf(b + o, n - o, " | cursor");
         for (unsigned i = 0; i < XIFB_WM_LEVELS; i++) o += snprintf(b + o, n - o, " %08x", rd(XIFB_CUR_WM0 + 4 * i));
         o += snprintf(b + o, n - o, " | buf %08x %08x arb %08x status %08x", rd(XIFB_P1_BUF), rd(XIFB_CUR_BUF), rd(0x45004), rd(XIFB_PIPE_STATUS));
+        o += snprintf(b + o, n - o, " | clkreq %08x (firmware %08x) dcpr %08x %08x (firmware %08x) vblank mask %08x", rd(XIFB_CLKREQ), fFwClkreq,
+                      rd(0x46430), rd(XIFB_DCPR2), fFwDcpr2, rd(0x44404));
         return o;
     }
 public:
@@ -1003,14 +1018,14 @@ int XeGfxIntelFramebuffer::powerInfoCtl(struct sysctl_oid *oidp, void *arg1, int
     const int e = SYSCTL_OUT(req, b, strlen(b) + 1); IOFree(b, n); return e;
 }
 SYSCTL_PROC(_debug, OID_AUTO, xefb_power, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, XeGfxIntelFramebuffer::powerCtl, "I",
-            "screen power saving: bit 0 watermark levels above 0, bits 8-11 the highest one (0: all that fit)");
+            "screen power saving: bit 0 watermark levels above 0 (bits 8-11 the highest one, 0: all that fit), bit 1 memory-up override off, bit 2 sleep request answers");
 SYSCTL_PROC(_debug, OID_AUTO, xefb_power_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, XeGfxIntelFramebuffer::powerInfoCtl, "A",
             "what was computed and what the hardware holds");
 // the first framebuffer to start with registers gets the controls; the kext stays loaded once one has started
 void XeGfxIntelFramebuffer::powerStart()
 {
     if (gFb || !fR || !(fPowerLock = IOLockAlloc())) return;
-    gFb = this;
+    gFb = this; fFwClkreq = rd(XIFB_CLKREQ); fFwDcpr2 = rd(XIFB_DCPR2);
     sysctl_register_oid(&sysctl__debug_xefb_power); sysctl_register_oid(&sysctl__debug_xefb_power_info);
     uint32_t v = 0;
     if (PE_parse_boot_argn("xeintelfbpower", &v, sizeof v) && v) { const IOReturn e = powerSet(v); XIFBLOG("power: xeintelfbpower=%x gives 0x%x", v, e); }
