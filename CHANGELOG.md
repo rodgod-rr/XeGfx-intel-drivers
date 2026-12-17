@@ -6,6 +6,10 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 Booted on the G15 (2026-12-16). The first tests used the kexts of 0.1.0; XeGfxAccel and XeGfx changed later, as noted.
 
+- Hardware cursor: an image up to 128x128 goes to the next of four slots instead of over the one on screen, so the wait
+  cursor no longer mixes two of its images (built, not booted). Larger cursors are unchanged.
+- `debug.nvaccel_iop_clk`: reads a test clock from each frame copied to the Intel panel (surface before and after the copy,
+  and the panel), to find which step brings an old picture back. Off by default.
 - GPU priorities, as in Apple's driver: the plugin takes the priority an app or WindowServer gives a
   command queue (`setGPUPriority:`, 0 1 2 4 5) and turns it into the same GuC bands as Apple's Intel driver (0, 2, 3, 1,
   0). Before, every request was refused and all work ran in one band. One Vulkan queue per process is kept: the i915

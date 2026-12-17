@@ -328,3 +328,9 @@ Apagões relatados no boot (diz que sempre ocorreram). Medido nos logs de 8 boot
   - **Bootado (17/12 14h20, v0.1.0-24), `prio.sh` em duas voltas iguais** (composicoes/s com GPU cheia, 60 passagens | quadro do app): tudo ligado 117,6 e 116,8 | 209 ms; sem prioridades 75 e 75 | 190 ms; sem pontos de troca 12 e 12 | 167 ms; sem os dois 6,2 e 6,2 | 166 ms; sem carga 117. Ultima faixa com GPU cheia: metade ate 155 ms, pior 263 ms (antes 10 a 18 s parada). lost 0, timeouts 0. Falta o Novabench.
   - Efeito esperado no Novabench: tela mais fluida e talvez menos fps. Comparar com `xe-live` 524288.
   - Aberto: quadro de uma passagem so nao e interrompido; gfx 12.5+ nao mudou (nao testado).
+
+### A tela inteira volta, nao so a lua (17/12, 16h)
+- `lua.sh` (`xe-live` 8): a lua ainda volta, com 5599 composicoes e 0 atrasadas. O usuario ve o mesmo nas letras que digita durante o Novabench: e a tela toda.
+- **A sonda `cap` nao serve para isso:** ler 384x384 do painel (memoria sem cache) segura cada copia por dezenas de ms e so deixa umas 12 leituras por segundo. O primeiro `testes/volta` deu 0 voltas nos quatro modos por causa disso; nao prova nada. O `painel.sh` tem o mesmo limite.
+- Nova sonda no kext: `debug.nvaccel_iop_clk` le 60 pontos de um relogio desenhado na tela, em todo quadro, sem tirar a copia da fila. `testes/volta/volta.sh` reveza quatro modos durante o Novabench e diz se o quadro ja chegou velho na superficie, se a superficie mudou durante a copia ou se outro escreveu no painel. Compilada, nao bootada.
+- Cursor: por hardware (CUR_CTL 0x23, base fffa0000), FBC desligado. A imagem era regravada no lugar durante a varredura; agora alterna quatro posicoes de 128x128. Compilado, nao bootado.

@@ -1614,6 +1614,52 @@ static void nvXeIopCapLater(const volatile unsigned *d, unsigned dpr, const vola
         for (unsigned x = 0; x < kIopCap; x++) gIopCapBuf2[y * kIopCap + x] = s[(unsigned long)(y0 + y) * spr + x0 + x];
     gIopCapArm = 0; OSIncrementAtomic(&gIopCapSeq);
 }
+// A clock on the screen, read from every frame copied to the panel. A test program draws two rows of 20 black or white
+// cells (a counter in milliseconds, 18 pixels per cell, the rows 28 apart); for each copy the ring keeps what the surface
+// said before and after it, what the panel showed until then, and the surface's id. A counter that goes back shows which
+// step brought the old picture. Only 60 pixels are read: the 384x384 crop takes tens of milliseconds and changes the timing.
+struct NVXeClk { uint64_t ns; uint32_t seq, sid, src[2], after, panel; };
+static const unsigned kXeClk = 512;
+static NVXeClk *gXeClk;
+static int gXeClkOn, gXeClkX = 1557, gXeClkY = 54;
+static unsigned gXeClkSeq;
+SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_clk, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeClkOn, 0, "1 = read the test clock from every frame copied to the Intel panel");
+SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_clk_x, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeClkX, 0, "middle of the clock's first cell, pixels");
+SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_clk_y, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeClkY, 0, "middle of the clock's first row, pixels");
+static int nvaccel_iop_clkbuf_sysctl SYSCTL_HANDLER_ARGS
+{
+    if (!gXeClk) return ENOENT;
+    return SYSCTL_OUT(req, gXeClk, sizeof(NVXeClk) * kXeClk);
+}
+SYSCTL_PROC(_debug, OID_AUTO, nvaccel_iop_clkbuf, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0, nvaccel_iop_clkbuf_sysctl, "S", "the last 512 clock readings");
+// ~0 = not a clock: a cell that is neither black nor white, or a position outside the frame
+static uint32_t nvXeClkRead(const volatile unsigned *p, unsigned ppr, unsigned w, unsigned h, unsigned row)
+{
+    const int x0 = gXeClkX, y = gXeClkY + (int)row * 28;
+    if (x0 < 0 || y < 0 || (unsigned)y >= h || (unsigned)x0 + 19 * 18 >= w) return ~0u;
+    uint32_t v = 0;
+    for (unsigned i = 0; i < 20; i++) {
+        const unsigned g = (p[(unsigned long)y * ppr + (unsigned)x0 + i * 18] >> 8) & 255;
+        if (g > 70 && g < 185) return ~0u;
+        if (g >= 185) v |= 1u << i;
+    }
+    return v;
+}
+static NVXeClk *nvXeClkBefore(const volatile unsigned *d, unsigned dpr, const volatile unsigned *s, unsigned spr, unsigned w, unsigned h, unsigned sid)
+{
+    if (!gXeClkOn || !gXeClk) return nullptr;
+    NVXeClk *e = &gXeClk[gXeClkSeq % kXeClk];
+    e->seq = 0; e->sid = sid; e->after = ~0u;
+    e->src[0] = nvXeClkRead(s, spr, w, h, 0); e->src[1] = nvXeClkRead(s, spr, w, h, 1); e->panel = nvXeClkRead(d, dpr, w, h, 0);
+    return e;
+}
+static void nvXeClkAfter(NVXeClk *e, const volatile unsigned *s, unsigned spr, unsigned w, unsigned h)
+{
+    if (!e) return;
+    e->after = nvXeClkRead(s, spr, w, h, 0);
+    absolutetime_to_nanoseconds(mach_absolute_time(), &e->ns);
+    e->seq = ++gXeClkSeq;
+}
 static IOMemoryMap *gXeMmio;
 // I-119: read-only window on the display registers (PSR, FBC, cursor and plane state the firmware left), 64 dwords
 // from mmio_addr; nothing here writes MMIO.
@@ -1716,6 +1762,9 @@ static void nvXeVblSysctls(void)
     sysctl_register_oid(&sysctl__debug_nvaccel_iop_vblsync);   sysctl_register_oid(&sysctl__debug_nvaccel_iop_copy_us);
     if (!gIopCapBuf) gIopCapBuf = (unsigned *)IOMalloc((size_t)kIopCap * kIopCap * 4);
     if (!gIopCapBuf2) gIopCapBuf2 = (unsigned *)IOMalloc((size_t)kIopCap * kIopCap * 4);
+    if (!gXeClk && (gXeClk = (NVXeClk *)IOMalloc(sizeof(NVXeClk) * kXeClk))) bzero(gXeClk, sizeof(NVXeClk) * kXeClk);
+    sysctl_register_oid(&sysctl__debug_nvaccel_iop_clk); sysctl_register_oid(&sysctl__debug_nvaccel_iop_clkbuf);
+    sysctl_register_oid(&sysctl__debug_nvaccel_iop_clk_x); sysctl_register_oid(&sysctl__debug_nvaccel_iop_clk_y);
     sysctl_register_oid(&sysctl__debug_nvaccel_iop_clflush);   sysctl_register_oid(&sysctl__debug_nvaccel_iop_capbuf); sysctl_register_oid(&sysctl__debug_nvaccel_iop_capbuf2); sysctl_register_oid(&sysctl__debug_nvaccel_iop_cap_delay_us);
     sysctl_register_oid(&sysctl__debug_nvaccel_iop_cap_x);     sysctl_register_oid(&sysctl__debug_nvaccel_iop_cap_y);
     sysctl_register_oid(&sysctl__debug_nvaccel_iop_cap_arm);   sysctl_register_oid(&sysctl__debug_nvaccel_iop_cap_seq);
@@ -1849,11 +1898,13 @@ static bool nvXeSwapCopy(void)
     OSAddAtomic64(1, nvXeWaitVblank(a->fPCI, a->fPanelLines ? a->fPanelLines : h) ? &gCntIopVblHit : &gCntIopVblMiss);
     const uint64_t t0 = mach_absolute_time();
     unsigned char *d = (unsigned char *)q.kva;
+    NVXeClk *clk = nvXeClkBefore((const volatile unsigned *)d, q.pitch / 4, src, pitch / 4, w, h, (unsigned)gXeSwap.s->getSurfaceID());
     if (pitch == q.pitch) memcpy(d, src, (size_t)h * pitch);
     else {
         const size_t row = ((pitch < q.pitch) ? pitch : q.pitch) & ~3u;
         for (unsigned y = 0; y < h; y++) memcpy(d + (size_t)y * q.pitch, (const unsigned char *)src + (size_t)y * pitch, row);
     }
+    nvXeClkAfter(clk, src, pitch / 4, w, h);
     gIopCopyUs = (int)nvXeUs(t0);
     if (gIopCopyUs > gIopCopyUsMax) gIopCopyUsMax = gIopCopyUs;
     return true;
@@ -2010,9 +2061,11 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
         nvXeIopCapture(d, dpr, w, h, 3);   // anything written into the panel during the vblank (a kernel cursor) shows here
         const uint64_t t0 = mach_absolute_time();
         if (gIopClflush) nvXeIopClflush(src, (size_t)h * pitch);
+        NVXeClk *clk = nvXeClkBefore(d, dpr, src, spr, w, h, s ? (unsigned)s->getSurfaceID() : 0u);
         if (pitch == q.pitch) memcpy((void *)d, (const void *)src, (size_t)h * pitch);
         else for (unsigned y = 0; y < h; y++)
             memcpy((void *)(d + (unsigned long)y * dpr), (const void *)(src + (unsigned long)y * spr), (size_t)words * 4);
+        nvXeClkAfter(clk, src, spr, w, h);
         gIopCopyUs = (int)nvXeUs(t0);
         nvXeIopCapture(d, dpr, w, h, 1);
         nvXeIopCapLater(d, dpr, src, spr, w, h);
