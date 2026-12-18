@@ -1,9 +1,19 @@
 --- a/xf86drm.c
 +++ b/xf86drm.c
-@@ -122,6 +122,51 @@
+@@ -60,6 +60,8 @@
+ #include "xf86drm_xegfx.h"
+ #ifdef __APPLE__
+ #define xg_open drmXeGfxOpen
++/* a descriptor from a nodeless open is a pipe: its stat is the node's (xf86drm_xegfx.c) */
++#define fstat(fd, st) drmXeGfxFstat(fd, st)
+ #else
+ #define xg_open open
+ #endif
+@@ -121,6 +123,51 @@
+ #define DRM_DARWIN_SLOT_MASK	0x3ff
  /* stat on a /dev/dri entry already goes through the clone, so both sides carry instance bits (N-232) */
  #define DRM_DARWIN_SLOT(m)	(((m) & DRM_DARWIN_INST_FLAG) ? ((m) & DRM_DARWIN_SLOT_MASK) : (m))
- 
++
 +/* Listing /dev/dri: a sandbox may deny reading the directory while it allows the nodes themselves (QuickTime
 + * Player's denies file-read-data on /dev/dri, 18/12). Then the usual node names that exist stand in for the listing. */
 +typedef struct { DIR *d; int i, n; char names[8][16]; struct dirent ent; } DRM_DRI_DIR;
@@ -48,11 +58,10 @@
 +        closedir(x->d);
 +    free(x);
 +}
-+
+ 
  static int drm_darwin_name_minor(const char *name)
  {
-     int id;
-@@ -138,12 +183,12 @@
+@@ -138,12 +185,12 @@
  
  static void drm_darwin_scan(void)
  {
@@ -67,7 +76,7 @@
              char path[PATH_MAX];
              struct stat sbuf;
              int id = drm_darwin_name_minor(ent->d_name);
-@@ -159,7 +204,7 @@
+@@ -159,7 +206,7 @@
              snprintf(drm_darwin_nodes[n].name, sizeof(drm_darwin_nodes[n].name), "%s", ent->d_name);
              n++;
          }
@@ -76,7 +85,86 @@
      }
      drm_darwin_nnodes = n;
  }
-@@ -4789,7 +4834,7 @@
+@@ -1061,7 +1108,36 @@
+     if ((fd = xg_open(buf, O_RDWR | O_CLOEXEC)) >= 0)
+         return fd;
+     return -errno;
++}
++
++#if defined(__OpenBSD__) || defined(__DragonFly__) || defined(__APPLE__)
++/* the PCI info of a node; an App Sandbox may refuse the primary node, then its render node answers (primary minor
++ * + 128, as DRM numbers them) */
++static int drm_bsd_info_open(int min, int type)
++{
++    int fd = drmOpenMinor(min, 0, type);
++
++#ifdef __APPLE__
++    if ((fd == -EPERM || fd == -EACCES) && type == DRM_NODE_PRIMARY) {
++        int r = drmOpenMinor(min + 128, 0, DRM_NODE_RENDER);
++
++        if (r >= 0)
++            return r;
++        errno = -fd;
++    }
++#endif
++    return fd;
++}
++
++static void drm_bsd_info_close(int fd)
++{
++#ifdef __APPLE__
++    drmXeGfxClose(fd);   /* one opened with no node stands for an IOKit open (xf86drm_xegfx.c) */
++#else
++    close(fd);
++#endif
+ }
++#endif
+ 
+ 
+ /**
+@@ -3844,15 +3920,16 @@
+     if (type == -1)
+         return -ENODEV;
+ 
+-    fd = drmOpenMinor(min, 0, type);
++    fd = drm_bsd_info_open(min, type);
+     if (fd < 0)
+         return -errno;
+ 
+     if (drmIoctl(fd, DRM_IOCTL_GET_PCIINFO, &pinfo)) {
+-        close(fd);
+-        return -errno;
++        int e = errno;
++        drm_bsd_info_close(fd);
++        return -e;
+     }
+-    close(fd);
++    drm_bsd_info_close(fd);
+ 
+     info->domain = pinfo.domain;
+     info->bus = pinfo.bus;
+@@ -4015,15 +4092,16 @@
+     if (type == -1)
+         return -ENODEV;
+ 
+-    fd = drmOpenMinor(min, 0, type);
++    fd = drm_bsd_info_open(min, type);
+     if (fd < 0)
+         return -errno;
+ 
+     if (drmIoctl(fd, DRM_IOCTL_GET_PCIINFO, &pinfo)) {
+-        close(fd);
+-        return -errno;
++        int e = errno;
++        drm_bsd_info_close(fd);
++        return -e;
+     }
+-    close(fd);
++    drm_bsd_info_close(fd);
+ 
+     device->vendor_id = pinfo.vendor_id;
+     device->device_id = pinfo.device_id;
+@@ -4789,7 +4867,7 @@
  #else
      drmDevicePtr local_devices[MAX_DRM_NODES];
      drmDevicePtr d;
@@ -85,7 +173,7 @@
      struct dirent *dent;
      int subsystem_type;
      int maj, min;
-@@ -4811,12 +4856,12 @@
+@@ -4811,12 +4889,12 @@
      if (subsystem_type < 0)
          return subsystem_type;
  
@@ -100,7 +188,7 @@
          ret = process_device(&d, dent->d_name, subsystem_type, true, flags);
          if (ret)
              continue;
-@@ -4846,7 +4891,7 @@
+@@ -4846,7 +4924,7 @@
              drmFreeDevice(&local_devices[i]);
      }
  
@@ -109,7 +197,7 @@
      if (*device == NULL)
          return -ENODEV;
      return 0;
-@@ -4934,19 +4979,19 @@
+@@ -4934,19 +5012,19 @@
  {
      drmDevicePtr local_devices[MAX_DRM_NODES];
      drmDevicePtr device;
@@ -132,7 +220,7 @@
          ret = process_device(&device, dent->d_name, -1, devices != NULL, flags);
          if (ret)
              continue;
-@@ -4977,7 +5022,7 @@
+@@ -4977,7 +5055,7 @@
          device_count++;
      }
  
@@ -143,15 +231,17 @@
          return MIN2(device_count, max_devices);
 --- a/xf86drm_xegfx.c
 +++ b/xf86drm_xegfx.c
-@@ -17,6 +17,7 @@
+@@ -16,7 +16,9 @@
+ #include <fcntl.h>
  #include <pthread.h>
  #include <stdint.h>
++#include <stdio.h>
  #include <stdlib.h>
 +#include <string.h>
  #include <sys/ioctl.h>
  #include <sys/stat.h>
  #include <unistd.h>
-@@ -80,11 +81,60 @@
+@@ -80,11 +82,60 @@
      }
  }
  
@@ -162,7 +252,7 @@
 + * drmXeGfxClose gives it back, and whatever is left closes with the process. Own lock: raw ioctls run under xg_lock.
 + */
 +#define XG_VFD_MAX 64
-+static struct xg_vfd { int fd, minor; dev_t dev; ino_t ino; } xg_vfd[XG_VFD_MAX];
++static struct xg_vfd { int fd, minor; dev_t dev; ino_t ino; char path[64]; } xg_vfd[XG_VFD_MAX];
 +static int xg_nvfd;
 +static pthread_mutex_t xg_vlock = PTHREAD_MUTEX_INITIALIZER;
 +
@@ -213,7 +303,7 @@
      if (fl == -1 || (fl & O_ACCMODE) != O_RDONLY || fstat(fd, &st) != 0 || !S_ISCHR(st.st_mode))
          return -1;
      if ((st.st_rdev & XG_FD_INST_FLAG) == 0)
-@@ -127,16 +177,89 @@
+@@ -127,14 +178,99 @@
      return ret;
  }
  
@@ -256,7 +346,8 @@
 +        }
 +    }
 +    if (xg_nvfd < XG_VFD_MAX) {
-+        xg_vfd[xg_nvfd++] = (struct xg_vfd){ .fd = p[0], .minor = minor, .dev = st.st_dev, .ino = st.st_ino };
++        xg_vfd[xg_nvfd] = (struct xg_vfd){ .fd = p[0], .minor = minor, .dev = st.st_dev, .ino = st.st_ino };
++        snprintf(xg_vfd[xg_nvfd++].path, sizeof(xg_vfd[0].path), "%s", path);
 +        ok = 1;
 +    }
 +    pthread_mutex_unlock(&xg_vlock);
@@ -281,8 +372,19 @@
 +    if (fd < 0 && (errno == EPERM || errno == EACCES))
 +        fd = nodeless_open(path, flags, errno);
      return fd;
- }
- 
++}
++
++/* fstat(2) for libdrm: a descriptor standing for a node opened with no node answers with the node's own stat (its
++ * metadata is readable in the sandbox), so drmGetDevice2 and the name lookups find the device */
++drm_public int drmXeGfxFstat(int fd, struct stat *st)
++{
++    struct xg_vfd v;
++
++    if (vfd_minor(fd) >= 0 && vfd_find(fd, &v))
++        return stat(v.path, st);
++    return fstat(fd, st);
++}
++
 +/* close(2) for a descriptor from drmXeGfxOpen */
 +drm_public int drmXeGfxClose(int fd)
 +{
@@ -299,17 +401,17 @@
 +    if (minor >= 0)
 +        remote_close(minor);
 +    return close(fd);
-+}
-+
- #define raw_ioctl drmXeGfxRawIoctl
+ }
  
- static void syncobj_destroy(int drm_fd, uint32_t h)
+ #define raw_ioctl drmXeGfxRawIoctl
 --- a/xf86drm_xegfx.h
 +++ b/xf86drm_xegfx.h
-@@ -11,5 +11,6 @@
+@@ -11,5 +11,8 @@
  /* ioctl(2), or the XeGfxAccel user client for a read-only node; open(2) with that read-only fallback */
  int drmXeGfxRawIoctl(int fd, unsigned long request, void *arg);
  int drmXeGfxOpen(const char *path, int flags);
 +int drmXeGfxClose(int fd);
++struct stat;
++int drmXeGfxFstat(int fd, struct stat *st);
  #endif
  #endif
