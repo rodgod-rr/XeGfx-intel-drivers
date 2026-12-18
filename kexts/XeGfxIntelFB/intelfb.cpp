@@ -1644,6 +1644,10 @@ public:
             const uint32_t v = value ? (uint32_t)*value : 0xffffffffu;
             if (attr == kConnectionCheckEnable) { fDiagCena = r; fDiagCenaV = v; fDiagCenaN++; } else { fDiagEnab = r; fDiagEnabV = v; }
             if (fDiagConnLogs < 12) { fDiagConnLogs++; XIFBLOG("power: connection %s -> %08x value %u", attr == kConnectionCheckEnable ? "cena" : "enab", r, v); }
+            // IOGraphics takes "success, 0" as an offline display: it then neither sends WindowServer kIOFBNS_Sleep nor
+            // waits for its ack before powering down (IOFramebuffer::updateOnline, notifyServer). Apple's framebuffers
+            // leave cena unanswered (IOFramebuffer's default), which reads as online. A pipe we drive is online.
+            if (attr == kConnectionCheckEnable && fR && value && (r != kIOReturnSuccess || !*value)) { *value = 1; r = kIOReturnSuccess; }
         }
         if (fBlPeriod && attr == kConnectionFlags && value) {
             if (r != kIOReturnSuccess) *value = 0;
