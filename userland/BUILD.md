@@ -31,7 +31,7 @@ meson setup mesa/build mesa --native-file native-target.ini --prefix=$X/prefix -
   -Dmesa-clc=system -Dprecomp-compiler=auto \
   -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Degl=disabled -Dglx=disabled -Dglvnd=disabled -Dgbm=disabled \
   -Dvulkan-layers= -Dbuild-tests=false -Dexpat=enabled -Dzstd=disabled -Dlibunwind=disabled -Dlmsensors=disabled \
-  -Dvalgrind=disabled -Dxlib-lease=disabled -Dgallium-rusticl=false -Dvideo-codecs=
+  -Dvalgrind=disabled -Dxlib-lease=disabled -Dgallium-rusticl=false -Dvideo-codecs=all
 ```
 
 `native-target.ini` sets `cmake = 'false'` and `llvm-config = 'false'`; `PATH` has `host/bin` first so `-Dmesa-clc=system` finds `mesa_clc` and `vtn_bindgen2`; `PKG_CONFIG_LIBDIR=$X/prefix/lib/pkgconfig:$X/sdk-pc`. `-Dllvm=disabled` works: ANV needs LLVM only for its precompiled OpenCL helper kernels (`src/intel/shaders`, built by `mesa_clc` + `vtn_bindgen2`), and no `intel_clc` is needed at this commit. The target dylib links no LLVM. 62 compiler warnings, none fatal.

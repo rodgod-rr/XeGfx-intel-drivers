@@ -15,5 +15,5 @@ meson setup $XB/obj/mesa $W/mesa --prefix=$P --libdir=lib -Dbuildtype=release -D
   -Dvulkan-drivers=intel -Dgallium-drivers= -Dplatforms= -Dtools=drm-shim -Dllvm=disabled -Dmesa-clc=system -Dprecomp-compiler=system \
   -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Degl=disabled -Dglx=disabled -Dglvnd=disabled -Dgbm=disabled \
   -Dvulkan-layers= -Dbuild-tests=false -Dexpat=disabled -Dzstd=disabled -Dlibunwind=disabled -Dlmsensors=disabled \
-  -Dvalgrind=disabled -Dxlib-lease=disabled -Dgallium-rusticl=false -Dvideo-codecs= -Dspirv-tools=disabled -Dc_args="$M" -Dcpp_args="$M"
+  -Dvalgrind=disabled -Dxlib-lease=disabled -Dgallium-rusticl=false -Dvideo-codecs=${VIDEO_CODECS-all} -Dspirv-tools=disabled -Dc_args="$M" -Dcpp_args="$M"
 nice ninja -C $XB/obj/mesa -j8; meson install -C $XB/obj/mesa

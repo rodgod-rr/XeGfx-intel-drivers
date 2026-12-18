@@ -15,6 +15,6 @@ meson setup $X/mesa/build $X/mesa --native-file $X/native-target.ini --prefix=$X
   -Dmesa-clc=system -Dprecomp-compiler=auto \
   -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Degl=disabled -Dglx=disabled -Dglvnd=disabled -Dgbm=disabled \
   -Dvulkan-layers= -Dbuild-tests=false -Dexpat=enabled -Dzstd=disabled -Dlibunwind=disabled -Dlmsensors=disabled \
-  -Dvalgrind=disabled -Dxlib-lease=disabled -Dgallium-rusticl=false -Dvideo-codecs= ${EXTRA_MESON:-}
+  -Dvalgrind=disabled -Dxlib-lease=disabled -Dgallium-rusticl=false -Dvideo-codecs=${VIDEO_CODECS-all} ${EXTRA_MESON:-}
 ninja -C $X/mesa/build
 meson install -C $X/mesa/build
