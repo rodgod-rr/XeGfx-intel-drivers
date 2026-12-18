@@ -124,6 +124,18 @@ Medido em 16/12 no boot nativo:
   Proximo: contar no IntelBTPatcher (fork `scan-filter`, so leitura, numa sysctl) os eventos HCI e pacotes ACL por tipo com o mouse
   parado; decidir entre ocio menor (`ibtidle`, hoje 2000 ms) e atacar a origem (relato de bateria, atualizacao de conexao, sniff).
   O macOS nao poe o mouse na lista de aceitos (`accept list 0`), entao o filtro modo 1 nao resolve.
+- **Repouso, plano de 18/12 (prioridade do usuario).** Conferido hoje: continua `System sleep preventers: .Display_boot`
+  (XeGfxIntelFB, CapabilityFlags 0x8010); nenhum kext do XeGfx registra energia (o `XeGfx` tem `i915_pm_ops` e
+  `intel_display_driver_suspend` compilados, ninguem chama); o XeGfxIntelFB nao sabe ligar o painel nem treinar o link (vive do
+  modo do GOP). Sono do macOS aqui: Deep Idle, hibernatemode 0. Etapas:
+  1. Diagnostico: boot-arg `-xefbsleep` (desligado por padrao) faz o XeGfxIntelFB registrar 2 estados sem a marca que proibe o
+     repouso e responder na hora (como o NMIntelFB); no sono apaga o brilho e grava um retrato dos registradores da tela; na
+     volta grava outro antes de mexer em nada e so religa o brilho. Responde: o que a tela perde e se a GPU sobrevive sem suspender.
+     Risco: voltar com tela preta ou travada; reinicia pelo pendrive e le o `log show --last boot`.
+  2. GPU: chamar `i915_pm_ops` (suspend/resume) pelo `XeGfx` nos estados de energia; testar antes sem dormir, por sysctl.
+  3. Tela: refazer o painel na volta pela ordem do i915 (energia do painel, PLL, DDI, treino do link por AUX, transcoder, pipe,
+     plano). Base possivel: `nm_hybrid_resume.h` do NullMoth (escrito para S3, nunca rodou em hardware, licenca PolyForm
+     Noncommercial: avaliar antes de copiar) ou o codigo de tela do i915 ja compilado.
 - **Vídeo por hardware:** não existe em nenhuma camada; a Mesa é compilada sem codecs. É o item mais caro e o que mais pesa no uso diário.
 - **Panic do `spindump`:** uma CPU não responde ao NMI. O WTLIntelGfx tem um panic parecido em aberto (CPU com interrupções desligadas).
 
