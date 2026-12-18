@@ -23,5 +23,7 @@ wait
 git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-on-bffd919.patch"
 # o patch do pacote esqueceu este arquivo novo; ele vem do patch completo do WTLIntelGfx
 git -C "$S/xe-userland/mesa" apply --include='src/drm-shim/drm_shim_darwin.c' "$R/userland/patches/mesa-macos.patch"
+# fila de video do ANV ligada por padrao (o decodificador do VideoToolbox, video/)
+git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-video-decode-default.patch"
 git -C "$S/xe-userland/drm" apply "$R/package/patches/libdrm-on-b97cbde.patch"
 echo FIM
