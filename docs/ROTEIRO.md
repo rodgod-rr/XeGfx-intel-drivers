@@ -119,6 +119,11 @@ Medido em 16/12 no boot nativo:
     (display 12 a 14, opção `nmhybridresume=1`). Serve de base para nós, com crédito, mas eles dizem que nunca rodou em hardware.
   - A espera de 30 s do WindowServer também acontece com o NullMoth neste G15 (`SONO-MACOS.md`): não é só nossa.
   - O nosso `XeGfx` já traz compiladas as funções do i915 (`i915_drm_suspend`, `i915_drm_resume`, `intel_uc_resume`); ninguém as chama.
+- **Mouse BT conectado segura a porta (18/12, a investigar):** com a chave 1 e o segurador, o BT ligado sem aparelho mantem PC8
+  (porta 81-92% suspensa, 3,0-3,5 W); com o G603 conectado e parado a porta fica 74-82% ligada e o pacote volta a PC2 (6-7 W).
+  Proximo: contar no IntelBTPatcher (fork `scan-filter`, so leitura, numa sysctl) os eventos HCI e pacotes ACL por tipo com o mouse
+  parado; decidir entre ocio menor (`ibtidle`, hoje 2000 ms) e atacar a origem (relato de bateria, atualizacao de conexao, sniff).
+  O macOS nao poe o mouse na lista de aceitos (`accept list 0`), entao o filtro modo 1 nao resolve.
 - **Vídeo por hardware:** não existe em nenhuma camada; a Mesa é compilada sem codecs. É o item mais caro e o que mais pesa no uso diário.
 - **Panic do `spindump`:** uma CPU não responde ao NMI. O WTLIntelGfx tem um panic parecido em aberto (CPU com interrupções desligadas).
 
