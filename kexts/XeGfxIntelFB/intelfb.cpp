@@ -293,13 +293,20 @@ static uint32_t xifbPhase(uint32_t src, uint32_t dst)
 //   bit 4      display 12: drop the driver's requests for power wells 2-5 when pipes B-D are off, last first, as
 //              hsw_power_well_disable() does. The firmware's GOP leaves wells 1-4 requested on the G15; Apple's driver
 //              keeps only well 1 for the internal panel on pipe A. Clearing the bit requests them again
+//   bit 5      display 12: move plane 1 and our cursor from the second DBUF slice, where the GOP put them on the G15, to
+//              the first, and power the second slice down (i915 gives a lone pipe A only the first slice, tgl_allowed_dbufs,
+//              and powers unused slices off, gen9_dbuf_slices_update). Only when both sit exactly in the second slice and
+//              the first is on; clearing the bit powers it up again and moves them back
 //   bits 8-11  with bit 0: the highest level to allow, 0 for all that fit
 #define XIFB_PW_WM       1u
 #define XIFB_PW_MEMUP    2u
 #define XIFB_PW_DCPR     4u
 #define XIFB_PW_DMC      8u
 #define XIFB_PW_WELLS    16u
-#define XIFB_PW_KNOWN    (XIFB_PW_WM | XIFB_PW_MEMUP | XIFB_PW_DCPR | XIFB_PW_DMC | XIFB_PW_WELLS | 0xf00u)
+#define XIFB_PW_DBUF     32u
+#define XIFB_PW_KNOWN    (XIFB_PW_WM | XIFB_PW_MEMUP | XIFB_PW_DCPR | XIFB_PW_DMC | XIFB_PW_WELLS | XIFB_PW_DBUF | 0xf00u)
+#define XIFB_DBUF_S0     0x45008                     // DBUF_CTL_S(0): bit 31 power request, bit 30 power state
+#define XIFB_DBUF_S1     0x44fe8                     // DBUF_CTL_S(1)
 #define XIFB_PWR_DRIVER  0x45404                     // HSW_PWR_WELL_CTL2: well i requested at bit 2i+1, on at bit 2i
 #define XIFB_FUSE_STATUS 0x42000                     // bit 27-n: power gate n distributed
 #define XIFB_CLKREQ      0x101038                    // CLKREQ_POLICY, bit 1: MEM_UP_OVRD
@@ -498,7 +505,11 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         if (((v & XIFB_PW_WM) && !fWmTop) || ((v & XIFB_PW_MEMUP) && !isDisplay12()) || ((v & XIFB_PW_DCPR) && isMtl())) return kIOReturnUnsupported;
         if ((v & XIFB_PW_DMC) && !(fPower & XIFB_PW_DMC) && !xifbDmcFw(fDevice)) return kIOReturnUnsupported;
         if ((v & XIFB_PW_WELLS) && !isDisplay12()) return kIOReturnUnsupported;
+        if ((v & XIFB_PW_DBUF) && !(fPower & XIFB_PW_DBUF) && !dbufMovable()) return kIOReturnUnsupported;
         IOLockLock(fPowerLock);
+        if ((v ^ fPower) & XIFB_PW_DBUF) {
+            if (!dbufMove(v & XIFB_PW_DBUF)) { IOLockUnlock(fPowerLock); return kIOReturnIOError; }
+        }
         if ((v ^ fPower) & XIFB_PW_WELLS) {
             if (v & XIFB_PW_WELLS) { if (!wellsOff()) { IOLockUnlock(fPowerLock); return kIOReturnBusy; } }
             else wellsRestore();
@@ -530,6 +541,39 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     // DMC), 2 = the program did not read back
     int fDmcResult = -1;
     uint32_t fFwWells = 0;
+    // --- DBUF (XIFB_PW_DBUF) ---
+    // blocks per slice: display 12 has two slices, 2048 blocks in all and 4096 on Rocket Lake (i915 XE_D_DISPLAY, rkl)
+    uint32_t dbufHalf() const { return (fDevice & 0xff00) == 0x4c00 ? 2048u : 1024u; }
+    bool dbufMovable() {
+        if (!isDisplay12() || isMtl() || !fCurDdb) return false;
+        const uint32_t h = dbufHalf(), p = rd(XIFB_P1_BUF), c = rd(XIFB_CUR_BUF);
+        static const uint32_t pipes[] = { 0x71008, 0x72008, 0x73008 };
+        for (uint32_t t : pipes) if (rd(t) & 0x80000000u) return false;                   // only pipe A uses the DBUF
+        return (p & 0xfffu) == h && ((c >> 16) & 0xfffu) == 2 * h - 1 && ((p >> 16) & 0xfffu) + 1u == (c & 0xfffu) &&
+               (rd(XIFB_DBUF_S0) & (1u << 30)) && (rd(XIFB_DBUF_S1) & (1u << 30));
+    }
+    // one slice on or off as gen9_dbuf_slice_set() does: request, then the state within 10 us
+    bool dbufSlice(uint32_t reg, bool on) {
+        wr(reg, on ? rd(reg) | (1u << 31) : rd(reg) & ~(1u << 31));
+        for (int t = 0; t < 10; t++) { if (!!(rd(reg) & (1u << 30)) == on) return true; IODelay(10); }
+        return !!(rd(reg) & (1u << 30)) == on;
+    }
+    // down: both allocations one slice lower in the same frame (no block of the old and new ranges is shared), then the
+    // second slice off. up: the slice on first, then back
+    bool dbufMove(bool down) {
+        const uint32_t d = dbufHalf() | (dbufHalf() << 16);
+        if (!down && !dbufSlice(XIFB_DBUF_S1, true)) { XIFBLOG("power: DBUF slice 2 did not power up (%08x)", rd(XIFB_DBUF_S1)); return false; }
+        IOInterruptState is = IOSimpleLockLockDisableInterrupt(fCurLock);
+        const uint32_t p = rd(XIFB_P1_BUF), c = rd(XIFB_CUR_BUF);
+        wr(XIFB_P1_BUF, down ? p - d : p + d); wr(XIFB_CUR_BUF, down ? c - d : c + d);
+        wr(XIFB_P1_SURF, rd(XIFB_P1_SURF)); wr(XIFB_CUR_BASE, rd(XIFB_CUR_BASE));
+        IOSimpleLockUnlockEnableInterrupt(fCurLock, is);
+        waitFrame(); waitFrame();
+        if (down && !dbufSlice(XIFB_DBUF_S1, false)) XIFBLOG("power: DBUF slice 2 still on (%08x)", rd(XIFB_DBUF_S1));
+        XIFBLOG("power: DBUF %s, plane %08x cursor %08x slices %08x %08x", down ? "on slice 1 only" : "back on slice 2", rd(XIFB_P1_BUF),
+                rd(XIFB_CUR_BUF), rd(XIFB_DBUF_S0), rd(XIFB_DBUF_S1));
+        return true;
+    }
     // pipes B-D must be off: their transcoders live in wells 3-5 (tgl_power_wells_main)
     bool wellsOff() {
         static const uint32_t trans[] = { 0x71008, 0x72008, 0x73008 };
@@ -1103,7 +1147,7 @@ int XeGfxIntelFramebuffer::powerInfoCtl(struct sysctl_oid *oidp, void *arg1, int
     const int e = SYSCTL_OUT(req, b, strlen(b) + 1); IOFree(b, n); return e;
 }
 SYSCTL_PROC(_debug, OID_AUTO, xefb_power, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, XeGfxIntelFramebuffer::powerCtl, "I",
-            "screen power saving: bit 0 watermark levels above 0 (bits 8-11 the highest one, 0: all that fit), bit 1 memory-up override off, bit 2 sleep request answers, bit 3 load the DMC firmware (DC states stay off), bit 4 release display power wells 2-5 (pipes B-D off)");
+            "screen power saving: bit 0 watermark levels above 0 (bits 8-11 the highest one, 0: all that fit), bit 1 memory-up override off, bit 2 sleep request answers, bit 3 load the DMC firmware (DC states stay off), bit 4 release display power wells 2-5 (pipes B-D off), bit 5 plane and cursor on DBUF slice 1 only, slice 2 off (live only)");
 SYSCTL_PROC(_debug, OID_AUTO, xefb_power_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, XeGfxIntelFramebuffer::powerInfoCtl, "A",
             "what was computed and what the hardware holds");
 // Diagnostics, read only: writing an offset picks the register (below 2 MB, 4-byte aligned), reading returns its value
