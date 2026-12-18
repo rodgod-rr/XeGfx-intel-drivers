@@ -21,6 +21,7 @@ Copy your working EFI to a FAT32 stick, then change the copy only (except the la
 | `DeviceProperties` > `PciRoot(0x0)/Pci(0x2,0x0)` | only `device-id` = `FFFF0000` (data). Remove `AAPL,ig-platform-id` and the framebuffer properties |
 | `Kernel` > `Add` | disable WhateverGreen, WhateverXe, NootedBlue and XeGuC |
 | `Kernel` > `Block` | `com.apple.iokit.IONDRVSupport` must not be blocked |
+| `DeviceProperties` > the NVIDIA GPU (laptops with two GPUs) | `AAPL,iokit-ignore-ndrv` = `01000000` (data), when the NVIDIA GPU has no driver: otherwise Apple's generic framebuffer takes it and sleep waits 30 s with no lock screen |
 | `boot-args` | add `-xegfxteste xegfxboot=1`; remove the arguments of the kexts above. With an NVIDIA GPU on the NullMoth driver, add `-nvoff nvfb=0 nvaccel=0` |
 | `NVRAM` > `Delete` | list `boot-args` on **both** EFIs, or the normal boot inherits the stick's |
 
@@ -55,3 +56,5 @@ Do not run `spindump` or `stackshot` with the driver loaded: they panicked anoth
 | `-xeintelfbnobl` | no brightness control |
 | `xeintelfbblmin=<0-64>` | lowest brightness, in 1/255 (13 unless the firmware's table gives another) |
 | `-xeintelfboff` | the panel stays on Apple's basic framebuffer |
+| `xeintelfbpower=<bits>` | screen power settings at boot, as `debug.xefb_power` (see CHANGELOG 0.1.1); 20505 on the G15 |
+| `-xefbsleep` | logs the sleep path and the IOGraphics handshake; `sysctl debug.xefb_sleep_info` |

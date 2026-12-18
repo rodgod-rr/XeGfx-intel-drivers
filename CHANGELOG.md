@@ -2,20 +2,23 @@
 
 Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the test laptop (Legion 5 15IAX10, Arrow Lake iGPU `8086:7D67`); "built" means it compiled and has not been run. Prereleases with a binary: v0.0.27, v0.0.35, v0.0.36, v0.0.38, v0.0.45, v0.0.46 and v0.0.47.
 
-## rodgod-rr, unreleased
+## rodgod-rr 0.1.1 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
 
-Booted on the G15 (2026-12-16). The first tests used the kexts of 0.1.0; XeGfxAccel and XeGfx changed later, as noted.
+Booted on the G15 (2026-12-17 and 18). With the screen lit and still the package reaches PC10 (it stayed in PC2), and
+sleep from the menu ends at the lock screen.
+
+- Screen power and sleep, off by default: `xeintelfbpower=<bits>` at boot or `debug.xefb_power` (root) at once; the G15
+  boots with 20505. Watermarks, DMC firmware, display wells, PSR1, DC5/DC6 as in i915; panel, port and PLL off while the
+  display sleeps, with retraining at wake; DC9 during system sleep. `debug.xefb_power_info` and `-xefbsleep` show what
+  each setting did.
+- Laptops with an NVIDIA GPU left without a driver: set `AAPL,iokit-ignore-ndrv` on it (INSTALL). Otherwise Apple's
+  generic framebuffer takes it, and each sleep waits 30 s and skips the lock screen.
+
+Changes since 0.1.0 (plugin on NullMoth 3.4.1, GPU priorities, cursor, Intel panel and Vision fixes), booted on the G15 from 2026-12-16:
 
 - Fixed a rare panic, seen once, 66 s after a boot: "thread_invoke: preemption_level 1" in WindowServer, `idr_preload` under
   `drm_syncobj_get_handle`. LinuxKPI's `idr_preload` allocated with the thread pinned, which on XNU means preemption off, so
   an allocation that had to wait for memory stopped the machine. Every new syncobj and GEM handle goes through it. Built, not run.
-- Screen power, step 1 of 3 (booted; no underrun, and no gain by itself: the package stayed in PC2 with the discrete GPU powered): watermark levels above 0 for the panel and the cursor, as i915 computes them, from
-  the memory latencies the power controller gives. The firmware leaves only level 0 on, and the package stays in PC2 with the
-  screen lit. Off by default: `debug.xefb_power=1` (root) turns them on and 0 puts the firmware's values back, at once;
-  `xeintelfbpower=1` does it at boot. `debug.xefb_power_info` shows what was computed and what the hardware holds.
-  `g15/teste_wm.cpp` checks the arithmetic outside the kernel.
-  Bits 1 and 2 of the same switch (run on the G15: the firmware makes neither, and making them changed nothing there): two settings i915 makes for display 12 and the firmware may not, the memory-up
-  override off (Wa_14013723622) and the answers to the package's sleep requests (Wa_14011508470).
 - A command buffer that draws in an IOSurface or a drawable reports "scheduled" only once the GPU has finished it, in every app
   on Intel (it was so only for Chrome, Chromium and Edge). Unity presents its drawable from the scheduled handler and
   Electron can hand its layers over the same way; "scheduled" came 0.3 ms after the commit of a 770 ms frame, and the

@@ -39,7 +39,8 @@ On the Dell G15 5530, built from this repository:
 | Text recognition (Vision) on the GPU | sometimes wrong without an error, cause unknown |
 | Video playback | full screen QuickTime works, decoded by the CPU |
 | Hardware video decode and encode | none |
-| Sleep and wake | the Mac does not sleep, from the menu or with the lid: the framebuffer kext blocks it |
+| Sleep and wake | from the menu, with the lock screen at wake (G15, 0.1.1); the lid does not sleep yet. The PCH does not reach SLP_S0 |
+| Screen power | PSR1, DC5/DC6 and DC9 with `xeintelfbpower` (off by default): PC10 with the screen lit and still on the G15 |
 | NVIDIA GPU, HDMI | off during these tests |
 | GPU hang from [WhateverXe #239](https://github.com/b00t0x/WhateverXe/issues/239) | not seen in one 10 minute reproducer run |
 | `spindump` / `stackshot` | panicked gupaixao's machine twice, cause unknown |
