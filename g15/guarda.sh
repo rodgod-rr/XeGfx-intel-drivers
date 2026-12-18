@@ -2,6 +2,7 @@
 # Servico do boot pelo pendrive do XeGfx (boot-arg -g15xegfx ou -xegfxteste). No boot normal sai logo, sem fazer nada.
 # Guarda os logs em /Library/XeGfx-G15/logs e, no boot nativo, confirma o boot quando ha quadros na tela por 3 min.
 # Nunca reinicia a maquina: para voltar ao normal, basta ligar sem o pendrive.
+# Com /Library/XeGfx-G15/sem-sonda (modo medida) a guarda sai logo depois do CONFIRMADO.
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 BA=" $(sysctl -n kern.bootargs) "
 case "$BA" in *" -g15xegfx "*|*" -xegfxteste "*) ;; *) exit 0;; esac
@@ -21,7 +22,9 @@ for i in $(seq 1 720); do
   dmesg > "$D/dmesg.n" 2>/dev/null && mv -f "$D/dmesg.n" "$D/dmesg.txt"
   if [ -n "$NAT" ]; then
     if [ -n "$ws" ] && [ "$ws" = "$ws0" ] && [ "${q:-0}" -ge 60 ] && [ "${ruim:-0}" = 0 ]; then bons=$((bons+1)); else bons=0; fi
-    [ "$bons" = 36 ] && { nvram -d xegfx-boot-starts 2>/dev/null; diz "CONFIRMADO: area de trabalho no XeGfx por 3 min"; }
+    [ "$bons" = 36 ] && { nvram -d xegfx-boot-starts 2>/dev/null; diz "CONFIRMADO: area de trabalho no XeGfx por 3 min"
+      # modo medida: sem as sondas a cada 5 s (dmesg, logs, sync) depois de confirmar o boot
+      [ -f /Library/XeGfx-G15/sem-sonda ] && { diz "sem-sonda: a guarda sai depois da confirmacao"; chmod -R a+rX /Library/XeGfx-G15/logs; exit 0; }; }
   fi
   ws0=$ws; [ $((i % 6)) = 0 ] && { cp /private/tmp/nvmtl*.log "$D/" 2>/dev/null
     ioreg -r -c XeGfxBoot -d1 > "$D/boot-nativo.txt" 2>/dev/null; ioreg -r -c XeGfxResident -d1 -w0 > "$D/residente.txt" 2>/dev/null; }
