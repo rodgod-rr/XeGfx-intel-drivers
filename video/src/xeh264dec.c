@@ -73,6 +73,8 @@ static int vk_open(XeVk *v, unsigned maxW, unsigned maxH)
         char b[256]; snprintf(b, sizeof b, "%s%svideo-decode", dbg ? dbg : "", dbg && *dbg ? "," : "");
         setenv("ANV_DEBUG", b, 1);
     }
+    // the XeGfx ANV (the Metal plugin sets the same in the processes it starts Vulkan in; VTDecoderXPCService has none)
+    if (!getenv("VK_ICD_FILENAMES") && !getenv("VK_DRIVER_FILES")) setenv("VK_ICD_FILENAMES", "/Library/GPUBundles/nvmtl-xe/intel_icd.json", 1);
     const char *lp = getenv("XEVIDEO_VULKAN") ? getenv("XEVIDEO_VULKAN") : "/Library/GPUBundles/nvmtl-xe/libvulkan.dylib";
     if (!(v->lib = dlopen(lp, RTLD_NOW | RTLD_LOCAL))) { fprintf(stderr, "xeh264dec: %s\n", dlerror()); return -1; }
     v->gipa = (PFN_vkGetInstanceProcAddr)dlsym(v->lib, "vkGetInstanceProcAddr");

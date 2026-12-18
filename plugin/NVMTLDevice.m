@@ -495,9 +495,19 @@ static void nvmtl_nmxvt_register(void)
         const char *e = getenv("NMXVT");
         int on = (e && !strcmp(e, "1")) ? 1 : 0;
         char bootargs[1024] = {0}; size_t n = sizeof bootargs - 1;
+#ifdef XEGFX_OWN_DEVICE_CLASS
+        /* XeGfx: H.264 on the Intel video engine (video/vt/xevt.c), on unless xegfxvideo=0 on the boot line or NMXVT=0 */
+        on = !(e && !strcmp(e, "0"));
+        if (on && sysctlbyname("kern.bootargs", bootargs, &n, NULL, 0) == 0) {
+            for (char *t = strtok(bootargs, " "); t; t = strtok(NULL, " ")) if (!strcmp(t, "xegfxvideo=0")) on = 0;
+        }
+        /* Apple's sandboxed apps decode in VTDecoderXPCService, where the constructor below registers */
+        if (on && nvmtl_decode_is_delegated(getprogname())) on = 0;
+#else
         if (!on && sysctlbyname("kern.bootargs", bootargs, &n, NULL, 0) == 0) {
             for (char *t = strtok(bootargs, " "); t; t = strtok(NULL, " ")) if (!strcmp(t, "nmxvt=1")) on = 1;
         }
+#endif
         if (!on) return;
         if (!strcmp(getprogname(), "WindowServer")) return;
         Dl_info di;
@@ -505,6 +515,9 @@ static void nvmtl_nmxvt_register(void)
         char dir[1024], path[1200];
         strlcpy(dir, di.dli_fname, sizeof dir);
         snprintf(path, sizeof path, "%s/libnmxvt.dylib", dirname(dir));
+#ifdef XEGFX_OWN_DEVICE_CLASS
+        if (!nvmtl_loadable_root_only(path)) snprintf(path, sizeof path, "/Library/GPUBundles/nvmtl-xe/libnmxvt.dylib");
+#endif
         if (!nvmtl_loadable_root_only(path))   /* not beside the plugin: where the AMD/Intel package puts it */
             snprintf(path, sizeof path, "/Library/NullMoth/gpu-userland/video/libnmxvt.dylib");
         if (!nvmtl_loadable_root_only(path)) { nvlog("nmxvt: %s is absent, or is not a root-owned file inside a root-owned directory - REFUSED", path); return; }
@@ -514,10 +527,26 @@ static void nvmtl_nmxvt_register(void)
         typedef int32_t (*RegFn)(int);
         RegFn r = (RegFn)dlsym(h, "NMXVT_Register");
         if (!r) { nvlog("nmxvt: %s has no NMXVT_Register", path); return; }
+#ifdef XEGFX_OWN_DEVICE_CLASS
+        int rating = 1200;   /* above libnvencvt (1100) and NullMoth's NVDEC (1000): the Intel engine decodes, the RTX sleeps */
+        { const char *rv = getenv("XEVT_RATING"); if (rv && atoi(rv) > 0) rating = atoi(rv); }
+        int32_t st = r(rating);
+        nvlog("nmxvt: XeGfx H.264 decoder %s in %s (%d, rating %d, %s)", st ? "NOT registered" : "REGISTERED", getprogname(), (int)st, rating, path);
+#else
         int32_t st = r(1100);
         nvlog("nmxvt: AV1 and VP9 decoders %s in %s (%d)", st ? "NOT registered" : "REGISTERED", getprogname(), (int)st);
+#endif
     });
 }
+#ifdef XEGFX_OWN_DEVICE_CLASS
+/* VTDecoderXPCService maps this bundle but never makes a Metal device (see nvmtl_nvdec_in_decode_service below): register
+   the XeGfx decoder there at load, off the loader's thread. The decoder opens Vulkan on its own. */
+__attribute__((constructor)) static void nvmtl_xevt_in_decode_service(void)
+{
+    if (!nvmtl_is_decode_service(getprogname())) return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ nvmtl_nmxvt_register(); });
+}
+#endif
 static void nvmtl_nvencvt_register(bool decodersOnly)
 {
     static dispatch_once_t once;

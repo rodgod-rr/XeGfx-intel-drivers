@@ -64,6 +64,10 @@ done
 cp "$XB/userland/lib/libdrm.2.dylib" "$XB/userland/lib/libvulkan_intel.dylib" "$O/xlate/libnvmtl_translate.dylib" "$P/nvmtl-xe/"
 # o carregador Vulkan da Khronos que ja vem com o driver NVIDIA instalado
 cp /Library/GPUBundles/nvmtl/libvulkan.1.4.362.dylib "$P/nvmtl-xe/libvulkan.dylib"
+# decodificador H.264 do VideoToolbox (video/), carregado pelo gancho libnmxvt do plugin
+XEVIDEO_OUT=$O/video bash "$R/video/build.sh" >/dev/null
+cp "$O/video/libnmxvt.dylib" "$P/nvmtl-xe/libnmxvt.dylib"; install_name_tool -id $G/libnmxvt.dylib "$P/nvmtl-xe/libnmxvt.dylib" 2>/dev/null
+codesign -f -s - "$P/nvmtl-xe/libnmxvt.dylib" 2>/dev/null
 D=$(otool -L "$P/nvmtl-xe/libvulkan_intel.dylib" | awk '/libdrm/{print $1}')
 install_name_tool -id $G/libdrm.2.dylib "$P/nvmtl-xe/libdrm.2.dylib" 2>/dev/null
 install_name_tool -id $G/libvulkan_intel.dylib -change "$D" @loader_path/libdrm.2.dylib "$P/nvmtl-xe/libvulkan_intel.dylib" 2>/dev/null
