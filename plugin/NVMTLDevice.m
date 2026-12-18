@@ -896,6 +896,27 @@ static uint64_t nvmtl_rt_gate_working_set(uint64_t ws)
     return (uint64_t)floor_mb << 20;
 }
 @implementation NVMTLDevice
+#ifdef XEGFX_OWN_DEVICE_CLASS
+// An Intel integrated GPU next to another GPU (a discrete one in a hybrid laptop, an eGPU) is the low-power device,
+// as Apple's own drivers report it. Without this both devices read lowPower NO and apps or frameworks that look for a
+// discrete GPU (Vision, Spotlight, Chromium) pick the other one and keep it awake. Alone it stays NO, as on Apple's
+// single-GPU Macs. Counted once: a GPU that shows up later (an eGPU plugged in) is seen by the next process.
+- (BOOL)isLowPower
+{
+    static int low = -1;
+    if (low < 0) {
+        int n = 0;
+        io_iterator_t it = IO_OBJECT_NULL;
+        if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOAccelerator"), &it) == KERN_SUCCESS) {
+            io_object_t s;
+            while ((s = IOIteratorNext(it))) { n++; IOObjectRelease(s); }
+            IOObjectRelease(it);
+        }
+        low = n > 1;
+    }
+    return low == 1;
+}
+#endif
 @dynamic depth24Stencil8PixelFormatSupported, headless, location, locationNumber, lowPower, maxArgumentBufferSamplerCount, maxTransferRate, peerCount, peerGroupID, peerIndex, registryID, removable, sparseTileSizeInBytes, supportsPlacementSparse;
 + (void)load {
     char me[1200], ts[40] = "?"; time_t now = time(NULL); struct tm tm;
