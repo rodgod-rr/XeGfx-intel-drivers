@@ -4,6 +4,7 @@
 #   sudo bash g15/pendrive.sh preparar           copia a EFI do disco e adapta; comeca no modo manual
 #   sudo bash g15/pendrive.sh manual|nativo      manual: estagios a mao | nativo: area de trabalho no XeGfx (xegfxboot=1)
 #   sudo bash g15/pendrive.sh rtx-corta|rtx-normal   RTX sem energia desde o boot (para medir consumo) | como antes
+#   sudo bash g15/pendrive.sh nvidia|sem-nvidia      RTX como 2a GPU Metal (NullMoth, Intel compoe) | volta ao -nvoff
 #   sudo bash g15/pendrive.sh arg X=1 | sem-arg X | ver
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 NOME=G15XEGFX; UUID=${EFIUUID:-CFD11AC9-931E-4F31-89E8-37CD6D11AF6B}; A=$(cd "$(dirname "$0")" && pwd)
@@ -30,7 +31,7 @@ case "${1:-}" in
     [ $rc = 0 ] && /usr/bin/python3 -I "$A/config-pendrive.py" preparar "$T" "$C" && plutil -lint "$C" >/dev/null; rc=$?
     rm -f "$T"; [ $rc = 0 ] || { rm -f "$C"; echo "falhou: o pendrive ficou sem config e nao da boot"; exit 1; }
     sync; echo "pendrive pronto (modo manual): F12 -> pendrive";;
-  manual|nativo|arg|sem-arg|rtx-corta|rtx-normal|ver)
+  manual|nativo|arg|sem-arg|rtx-corta|rtx-normal|nvidia|sem-nvidia|ver)
     acha; [ -f "$C" ] || { echo "rode preparar antes"; exit 1; }
     if [ "$1" = rtx-corta ]; then   # a tabela antes do config: sem ela o OpenCore pararia no boot
       S=$A/../../../acpi/opt/SSDT-RTXBOOT.aml; [ "$(head -c 4 "$S" 2>/dev/null)" = SSDT ] || { echo "falta $S"; exit 1; }
