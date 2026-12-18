@@ -2,6 +2,19 @@
 
 Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the test laptop (Legion 5 15IAX10, Arrow Lake iGPU `8086:7D67`); "built" means it compiled and has not been run. Prereleases with a binary: v0.0.27, v0.0.35, v0.0.36, v0.0.38, v0.0.45, v0.0.46 and v0.0.47.
 
+## rodgod-rr 0.1.2 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
+
+Dual GPU: XeGfx runs beside NullMoth's NVIDIA driver, as on Windows. Booted on the G15 on 2026-12-18 with both loaded:
+the Intel GPU composites, a window drawn by the RTX shows on the Intel panel, the RTX sleeps in GC6, and sleep and wake work.
+
+- The boot with NullMoth hung at 45 %: both accelerators registered `debug.nvaccelfb`. Ours is now `debug.xeaccelfb`, and
+  the other shared sysctls are `debug.xeaccel_*`.
+- Apps saw only the Intel GPU: both plugins named their device class `NVMTLDevice`. Ours is `XeMTLDevice`.
+- The Intel device reports `isLowPower` when another GPU is present, as on Apple's dual-GPU Macs, so the Intel GPU stays
+  the default. Switch: boot-arg `xegfxdual` (absent = automatic, 0 = off, 1 = on), `debug.xeaccel_dual`. The switch itself is built, not yet run.
+- Chromium (Electron apps) and CoreML/Vision still pick the NVIDIA GPU and keep it awake; on the G15 they are denied in
+  NullMoth's `nvmtl-allow.txt` (`-Name` lines before `*`). Cause not found yet.
+
 ## rodgod-rr 0.1.1 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
 
 Booted on the G15 (2026-12-17 and 18). With the screen lit and still the package reaches PC10 (it stayed in PC2), and

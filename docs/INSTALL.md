@@ -56,5 +56,6 @@ Do not run `spindump` or `stackshot` with the driver loaded: they panicked anoth
 | `-xeintelfbnobl` | no brightness control |
 | `xeintelfbblmin=<0-64>` | lowest brightness, in 1/255 (13 unless the firmware's table gives another) |
 | `-xeintelfboff` | the panel stays on Apple's basic framebuffer |
-| `xeintelfbpower=<bits>` | screen power settings at boot, as `debug.xefb_power` (see CHANGELOG 0.1.1); 20505 on the G15 |
+| `xeintelfbpower=<bits>` | screen power settings at boot, as `debug.xefb_power` (see CHANGELOG 0.1.1); 249881 on the G15 |
 | `-xefbsleep` | logs the sleep path and the IOGraphics handshake; `sysctl debug.xefb_sleep_info` |
+| `xegfxdual=0\|1` | dual-GPU mode (README): absent = automatic, 0 = off, 1 = on; `debug.xeaccel_dual` |
