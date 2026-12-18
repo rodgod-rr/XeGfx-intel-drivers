@@ -701,6 +701,9 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         wr(pllEn(s.dpll), rd(pllEn(s.dpll)) & ~(1u << 31)); waitReg(pllEn(s.dpll), 1u << 30, 0, 5);
         wr(pllEn(s.dpll), rd(pllEn(s.dpll)) & ~(1u << 27)); waitReg(pllEn(s.dpll), 1u << 26, 0, 5);
         fPanelOff = true; fPanelErr = 0; fPanelCount++; fPanelDownMs = msSince(t0); fPanelOffAt = mach_absolute_time();
+        // with every pipe off the DMC can take the display to DC5/DC6 (i915 keeps DC6 allowed with the display off);
+        // without it the halt stayed in PC8 (18/12, sleep with the panel off and DC0)
+        if (fPower & XIFB_PW_DC) dcSet(fPower & XIFB_PW_DC6 ? 2 : 1);
         XIFBLOG("panel: off in %u ms (pp %08x ddi %08x func %08x pll%u %08x, dpcd bw %02x lanes %02x rate %02x set %02x %02x %02x %02x)",
                 fPanelDownMs, s.pp, s.ddi, s.func, s.dpll, s.pll, fPnlDpcd[0], fPnlDpcd[1], fPnlDpcd[4], fPnlDpcd[5], fPnlDpcd[6],
                 fPnlDpcd[7], fPnlDpcd[8]);
@@ -752,6 +755,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         const XifbPanel &s = fPnl;
         // eDP T12: at least 500 ms with the panel off before it goes on again (the firmware's PPS delays are near zero)
         { const uint32_t off = msSince(fPanelOffAt); if (off < 500) IOSleep(500 - off); }
+        if (fPower & XIFB_PW_DC) dcSet(0);                          // out of DC5/DC6 before touching the display
         // AUX A and DDI A IO power wells requested by the driver (the WEX lesson: without AUX A power the sink is mute)
         wr(0x45444, rd(0x45444) | 2u); wr(0x45454, rd(0x45454) | 2u);
         waitReg(0x45444, 1u, 1u, 10); waitReg(0x45454, 1u, 1u, 10);
