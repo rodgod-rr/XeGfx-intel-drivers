@@ -1,0 +1,143 @@
+--- a/xf86drm.c
++++ b/xf86drm.c
+@@ -122,6 +122,51 @@
+ /* stat on a /dev/dri entry already goes through the clone, so both sides carry instance bits (N-232) */
+ #define DRM_DARWIN_SLOT(m)	(((m) & DRM_DARWIN_INST_FLAG) ? ((m) & DRM_DARWIN_SLOT_MASK) : (m))
+ 
++/* Listing /dev/dri: a sandbox may deny reading the directory while it allows the nodes themselves (QuickTime
++ * Player's denies file-read-data on /dev/dri, 18/12). Then the usual node names that exist stand in for the listing. */
++typedef struct { DIR *d; int i, n; char names[8][16]; struct dirent ent; } DRM_DRI_DIR;
++static DRM_DRI_DIR *drm_dri_opendir(void)
++{
++    static const char *const guess[] = { "card0", "card1", "card2", "card3", "renderD128", "renderD129", "renderD130", "renderD131" };
++    DRM_DRI_DIR *x = calloc(1, sizeof *x);
++
++    if (!x)
++        return NULL;
++    x->d = opendir(DRM_DIR_NAME);
++    if (!x->d) {
++        for (unsigned g = 0; g < sizeof guess / sizeof guess[0]; g++) {
++            char path[PATH_MAX];
++            struct stat st;
++
++            snprintf(path, sizeof(path), "%s/%s", DRM_DIR_NAME, guess[g]);
++            if (stat(path, &st) == 0 && S_ISCHR(st.st_mode))
++                snprintf(x->names[x->n++], sizeof(x->names[0]), "%s", guess[g]);
++        }
++        if (!x->n) {
++            free(x);
++            errno = ENOENT;
++            return NULL;
++        }
++    }
++    return x;
++}
++static struct dirent *drm_dri_readdir(DRM_DRI_DIR *x)
++{
++    if (x->d)
++        return readdir(x->d);
++    if (x->i >= x->n)
++        return NULL;
++    memset(&x->ent, 0, sizeof(x->ent));
++    snprintf(x->ent.d_name, sizeof(x->ent.d_name), "%s", x->names[x->i++]);
++    return &x->ent;
++}
++static void drm_dri_closedir(DRM_DRI_DIR *x)
++{
++    if (x->d)
++        closedir(x->d);
++    free(x);
++}
++
+ static int drm_darwin_name_minor(const char *name)
+ {
+     int id;
+@@ -138,12 +183,12 @@
+ 
+ static void drm_darwin_scan(void)
+ {
+-    DIR *dir = opendir(DRM_DIR_NAME);
++    DRM_DRI_DIR *dir = drm_dri_opendir();
+     struct dirent *ent;
+     int n = 0;
+ 
+     if (dir) {
+-        while (n < 16 && (ent = readdir(dir)) != NULL) {
++        while (n < 16 && (ent = drm_dri_readdir(dir)) != NULL) {
+             char path[PATH_MAX];
+             struct stat sbuf;
+             int id = drm_darwin_name_minor(ent->d_name);
+@@ -159,7 +204,7 @@
+             snprintf(drm_darwin_nodes[n].name, sizeof(drm_darwin_nodes[n].name), "%s", ent->d_name);
+             n++;
+         }
+-        closedir(dir);
++        drm_dri_closedir(dir);
+     }
+     drm_darwin_nnodes = n;
+ }
+@@ -4789,7 +4834,7 @@
+ #else
+     drmDevicePtr local_devices[MAX_DRM_NODES];
+     drmDevicePtr d;
+-    DIR *sysdir;
++    DRM_DRI_DIR *sysdir;
+     struct dirent *dent;
+     int subsystem_type;
+     int maj, min;
+@@ -4811,12 +4856,12 @@
+     if (subsystem_type < 0)
+         return subsystem_type;
+ 
+-    sysdir = opendir(DRM_DIR_NAME);
++    sysdir = drm_dri_opendir();
+     if (!sysdir)
+         return -errno;
+ 
+     i = 0;
+-    while ((dent = readdir(sysdir))) {
++    while ((dent = drm_dri_readdir(sysdir))) {
+         ret = process_device(&d, dent->d_name, subsystem_type, true, flags);
+         if (ret)
+             continue;
+@@ -4846,7 +4891,7 @@
+             drmFreeDevice(&local_devices[i]);
+     }
+ 
+-    closedir(sysdir);
++    drm_dri_closedir(sysdir);
+     if (*device == NULL)
+         return -ENODEV;
+     return 0;
+@@ -4934,19 +4979,19 @@
+ {
+     drmDevicePtr local_devices[MAX_DRM_NODES];
+     drmDevicePtr device;
+-    DIR *sysdir;
++    DRM_DRI_DIR *sysdir;
+     struct dirent *dent;
+     int ret, i, node_count, device_count;
+ 
+     if (drm_device_validate_flags(flags))
+         return -EINVAL;
+ 
+-    sysdir = opendir(DRM_DIR_NAME);
++    sysdir = drm_dri_opendir();
+     if (!sysdir)
+         return -errno;
+ 
+     i = 0;
+-    while ((dent = readdir(sysdir))) {
++    while ((dent = drm_dri_readdir(sysdir))) {
+         ret = process_device(&device, dent->d_name, -1, devices != NULL, flags);
+         if (ret)
+             continue;
+@@ -4977,7 +5022,7 @@
+         device_count++;
+     }
+ 
+-    closedir(sysdir);
++    drm_dri_closedir(sysdir);
+ 
+     if (devices != NULL)
+         return MIN2(device_count, max_devices);
