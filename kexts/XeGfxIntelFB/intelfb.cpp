@@ -1152,6 +1152,8 @@ public:
                          fSnapDownTo, fSnapUpFrom, (unsigned long long)fSleptMs);
         o += snprintf(b + o, n - o, "down wait %d ms max | waited %u (timeouts %u, last %u ms, max %u ms), at once %u | wsaa %08x\n",
                       gDownWaitMs, fDownWaits, fDownTimeouts, fDownLastMs, fDownMaxMs, fDownNow, fWsaa);
+        o += snprintf(b + o, n - o, "handshake: will-change to %u flags %08x | pwrs %u at %u ms | cena %08x value %u (x%u) enab %08x value %u\n",
+                      fDiagWillState, fDiagWillFlags, fDiagPwrs, fDiagPwrsMs, fDiagCena, fDiagCenaV, fDiagCenaN, fDiagEnab, fDiagEnabV);
         for (unsigned i = 0; i < XIFB_SLEEP_N && o < (int)n - 64; i++)
             o += snprintf(b + o, n - o, "%06x %-20s %08x %08x%s\n", kXifbSleepRegs[i].off, kXifbSleepRegs[i].name, fSnapDown[i],
                           fSnapUp[i], fSnapDown[i] != fSnapUp[i] ? "  *" : "");
@@ -1196,7 +1198,22 @@ public:
         const IOReturn r = me->powerBody(me->fDownOrd, me->fDownDev);
         if (r == kIOPMAckImplied) me->acknowledgeSetPowerState();
     }
+    // diagnostics for the WindowServer sleep handshake (IOFramebuffer sends kIOFBNS_Sleep only for an online display,
+    // after powerStateWillChangeTo clears isUsable; it powers the hardware with setAttribute(kIOPowerStateAttribute))
+    uint64_t fDiagDownAt = 0; uint32_t fDiagWillFlags = 0, fDiagWillState = 9, fDiagWillMs = 0, fDiagPwrs = 9, fDiagPwrsMs = 0;
+    IOReturn fDiagCena = 0, fDiagEnab = 0; uint32_t fDiagCenaV = 0, fDiagEnabV = 0, fDiagCenaN = 0, fDiagConnLogs = 0;
+    uint32_t sinceDownMs() {
+        if (!fDiagDownAt) return 0;
+        uint64_t ns = 0; absolutetime_to_nanoseconds(mach_absolute_time() - fDiagDownAt, &ns); return (uint32_t)(ns / 1000000);
+    }
+    IOReturn powerStateWillChangeTo(IOPMPowerFlags flags, unsigned long st, IOService *dev) override {
+        if (st < 2) fDiagDownAt = mach_absolute_time();
+        fDiagWillFlags = (uint32_t)flags; fDiagWillState = (uint32_t)st; fDiagWillMs = 0;
+        XIFBLOG("power: will change to %lu, flags %08lx (usable %d)", st, (unsigned long)flags, !!(flags & kIOPMDeviceUsable));
+        return IONDRVFramebuffer::powerStateWillChangeTo(flags, st, dev);
+    }
     IOReturn setPowerState(unsigned long ord, IOService *dev) override {
+        if (ord < 2) XIFBLOG("power: setPowerState %lu, %u ms after will-change", ord, sinceDownMs());
         if (ord < 2 && fPwrState == 2 && fDownCall && gDownWaitMs > 0 && !fWsAsleep) {
             fDownOrd = ord; fDownDev = dev;
             thread_call_enter(fDownCall);
@@ -1479,7 +1496,13 @@ public:
         if (fBlPeriod && attr == XIFB_ATTR_BKSV) return kIOReturnSuccess;   // "commit": the PWM already holds the level
         if (attr == kIOWindowServerActiveAttribute) {                       // state in bits 3:0: 4 sleep, 5 hibernate
             const uint32_t st = (uint32_t)value & 0xf;
-            fWsaa = (uint32_t)value; fWsAsleep = st == 4 || st == 5;
+            fWsaa = (uint32_t)value; fWsAsleep = st == kIOWSAA_Sleep;
+            XIFBLOG("power: WindowServer WSAA %08lx (state %u)", (unsigned long)value, st);
+        }
+        if (attr == kIOPowerStateAttribute || attr == kIODriverPowerAttribute) {
+            fDiagPwrs = (uint32_t)value; fDiagPwrsMs = sinceDownMs();
+            XIFBLOG("power: IOGraphics applies %s %lu, %u ms after setPowerState", attr == kIOPowerStateAttribute ? "pwrs" : "dpow",
+                    (unsigned long)value, fDiagPwrsMs);
         }
         return IONDRVFramebuffer::setAttribute(attr, value);
     }
@@ -1617,6 +1640,11 @@ public:
         // AppleBacklight passes a zeroed 128 byte block: lowest level at offset 8, highest at offset 16
         if (fBlPeriod && attr == XIFB_ATTR_BKLT && value) { blProfile(); value[1] = 0; value[2] = XIFB_BL_MAX; return kIOReturnSuccess; }
         IOReturn r = IONDRVFramebuffer::getAttributeForConnection(ci, attr, value);
+        if (attr == kConnectionCheckEnable || attr == kConnectionEnable) {   // IOGraphics: success with 0 = display offline
+            const uint32_t v = value ? (uint32_t)*value : 0xffffffffu;
+            if (attr == kConnectionCheckEnable) { fDiagCena = r; fDiagCenaV = v; fDiagCenaN++; } else { fDiagEnab = r; fDiagEnabV = v; }
+            if (fDiagConnLogs < 12) { fDiagConnLogs++; XIFBLOG("power: connection %s -> %08x value %u", attr == kConnectionCheckEnable ? "cena" : "enab", r, v); }
+        }
         if (fBlPeriod && attr == kConnectionFlags && value) {
             if (r != kIOReturnSuccess) *value = 0;
             *value |= kIOConnectionBuiltIn;
