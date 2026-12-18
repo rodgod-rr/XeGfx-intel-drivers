@@ -650,6 +650,19 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     // tables, so there is no vswing programming here; if the sink wants other levels the training fails and says so.
     struct XifbPanel { uint32_t pp, ddi, tp, func, conf, clk, pll, cfg0, cfg1, dpclka, p1, blctl, blduty; unsigned dpll; };
     XifbPanel fPnl = {}; uint8_t fPnlDpcd[11] = {};
+    // transcoder A, pipe A, plane 1A and cursor A registers that DC5/DC6 does not keep for a disabled pipe (seen
+    // 18/12: LINK_N1 0x60044 came back 0 after a sleep in DC6 with the panel off, picture split in four); written back
+    // before the transcoder is enabled, as intel_set_transcoder_timings / intel_cpu_transcoder_set_m1_n1 / skl planes do
+    static constexpr uint32_t kPnlRegs[] = {
+        0x60000, 0x60004, 0x60008, 0x6000c, 0x60010, 0x60014, 0x60028, 0x6001c,       // timings, vsync shift, pipe source
+        0x60030, 0x60034, 0x60040, 0x60044, 0x60038, 0x6003c, 0x60048, 0x6004c,       // data/link M/N 1 and 2
+        0x60410, 0x70030,                                                             // MSA misc, PIPEMISC
+        0x70188, 0x7018c, 0x70190, 0x701a4, 0x701cc, 0x701c0, 0x7027c,                // plane 1: stride, pos, size, offset, color, aux, DBUF
+        0x70240, 0x70244, 0x70248, 0x7024c, 0x70250, 0x70254, 0x70258, 0x7025c, 0x70268,  // plane 1 watermarks
+        0x7017c, 0x70140, 0x70144, 0x70148, 0x7014c, 0x70150, 0x70154, 0x70158, 0x7015c, 0x70168,  // cursor DBUF, watermarks
+        0x70084, 0x70088,                                                             // cursor base, position
+    };
+    uint32_t fPnlRegv[sizeof(kPnlRegs) / sizeof(kPnlRegs[0])] = {}; uint32_t fPanelRegFix = 0;
     bool fPanelOff = false; int fPanelErr = -1; uint64_t fPanelOffAt = 0; uint32_t fPanelAuxMs = 0, fPanelDownMs = 0, fPanelUpMs = 0, fPanelCr = 0, fPanelEq = 0, fPanelCount = 0;
     uint8_t fPanelSt[3] = {}, fPanelAdj[2] = {}, fPnlRev = 0; thread_call_t fPanelCall = nullptr; uint32_t fPanelTestS = 0;
     static uint32_t msSince(uint64_t t0) { uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns); return (uint32_t)(ns / 1000000); }
@@ -677,6 +690,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         fPnlRev = 0; xifbDpcd(0x000, &fPnlRev, false);
         XifbPanel &s = fPnl;
         s.dpclka = rd(0x164280); s.dpll = s.dpclka & 3;
+        for (unsigned i = 0; i < sizeof(kPnlRegs) / sizeof(kPnlRegs[0]); i++) fPnlRegv[i] = rd(kPnlRegs[i]);
         s.pp = rd(0xc7204); s.ddi = rd(0x64000); s.tp = rd(0x60540); s.func = rd(0x60400); s.conf = rd(XIFB_TRANSCONF);
         s.clk = rd(0x46140); s.pll = rd(pllEn(s.dpll)); s.cfg0 = rd(pllCfg0(s.dpll)); s.cfg1 = rd(pllCfg1(s.dpll));
         s.p1 = fBlank ? fBlankCtl : rd(XIFB_P1_CTL); s.blctl = rd(fBlCtl); s.blduty = fBlDark ? fBlSaved[2] : rd(fBlCtl + 8);
@@ -774,6 +788,12 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         uint8_t rev = 0; uint32_t auxWait = 0;
         while (!xifbDpcd(0x000, &rev, false) && auxWait < 300) { IOSleep(10); auxWait += 10; }
         fPanelAuxMs = 200 + auxWait;
+        // timings, M/N, pipe and plane registers back (count the ones DC5/DC6 lost)
+        fPanelRegFix = 0;
+        for (unsigned i = 0; i < sizeof(kPnlRegs) / sizeof(kPnlRegs[0]); i++) {
+            if (rd(kPnlRegs[i]) != fPnlRegv[i]) { fPanelRegFix++; if (fPanelRegFix <= 4) XIFBLOG("panel: %05x lost %08x -> %08x", kPnlRegs[i], fPnlRegv[i], rd(kPnlRegs[i])); }
+            wr(kPnlRegs[i], fPnlRegv[i]);
+        }
         // port clock on (same PLL), transcoder clock, transcoder function set up but not enabled
         wr(0x164280, rd(0x164280) & ~(1u << 10)); wr(0x46140, s.clk); wr(0x60400, s.func & ~(1u << 31));
         // sink: D0, then the link settings the firmware chose
@@ -977,9 +997,9 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
                       fQgvDclk[1], fQgvDclk[2], fQgvDclk[3], fQgvPsf, fQgvReq, fQgvReply, fQgvTries);
         o += snprintf(b + o, n - o, " | psr ctl %08x status %08x perf %u dbg %08x sink v%u caps %02x tps3 %d sync %u err %d", rd(XIFB_PSR_CTL),
                       rd(XIFB_PSR_STATUS), rd(XIFB_PSR_PERF), rd(XIFB_PSR_DBG), fPsrVer, fPsrCaps, fPsrTps3, fPsrSync, fPsrErr);
-        o += snprintf(b + o, n - o, " | panel %s capable %d count %u err %d down %u ms up %u ms aux %u ms cr %u eq %u lanes %02x %02x align %02x adjust %02x %02x rev %02x",
+        o += snprintf(b + o, n - o, " | panel %s capable %d count %u err %d down %u ms up %u ms aux %u ms fixed %u cr %u eq %u lanes %02x %02x align %02x adjust %02x %02x rev %02x",
                       fPanelOff ? "OFF" : "on", fPanelOff ? 1 : (int)panelCapable(), fPanelCount, fPanelErr, fPanelDownMs, fPanelUpMs,
-                      fPanelAuxMs, fPanelCr, fPanelEq, fPanelSt[0], fPanelSt[1], fPanelSt[2], fPanelAdj[0], fPanelAdj[1], fPnlRev);
+                      fPanelAuxMs, fPanelRegFix, fPanelCr, fPanelEq, fPanelSt[0], fPanelSt[1], fPanelSt[2], fPanelAdj[0], fPanelAdj[1], fPnlRev);
         o += snprintf(b + o, n - o, " | wells driver %08x (firmware %08x) bios %08x fuse %08x dbuf %08x %08x", rd(XIFB_PWR_DRIVER),
                       fFwWells, rd(0x45400), rd(XIFB_FUSE_STATUS), rd(0x45008), rd(0x44fe8));
         return o;
