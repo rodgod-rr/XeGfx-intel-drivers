@@ -328,13 +328,19 @@ static uint32_t xifbPhase(uint32_t src, uint32_t dst)
 // the way out of state 0, before anything touches the display.
 #define XIFB_PW_REFCLK   0x10000u
 #define XIFB_SCHICKEN1   0xC2000u
+// bit 17 (with 15 and 16): during system sleep the display core goes down as i915 does for s2idle on display 11+
+// (intel_display_power_suspend_late: icl_display_core_uninit, then bxt_enable_dc9): DC states and DMC handlers off,
+// DBUF slices off, CDCLK PLL off, every display power well request cleared (PWR_WELL_CTL1/2, AUX, DDI: wells to 0),
+// DC9. On the way back, before the panel: DC9 off, wells, CDCLK, DBUF and the DMC program as they were. The combo PHY
+// is left initialised. All Raptor Lake reports that reached SLP_S0 with S0ixStandby release the wells and use DC9.
+#define XIFB_PW_DC9      0x20000u
 // PSR, transcoder A (display 12+ keep the SRD registers per transcoder: i915 _SRD_*_A at 0x60800)
 #define XIFB_PSR_STATUS  0x60840                     // bits 31:29 state (0 idle, 2 in self refresh)
 #define XIFB_PSR_PERF    0x60844                     // counts while in self refresh
 #define XIFB_PSR_DBG     0x60860                     // exit masks
 #define XIFB_DC_STATE    0x45504                     // DC_STATE_EN: bits 1:0 = 1 up to DC5, 2 up to DC6
 #define XIFB_BLANK_S     120
-#define XIFB_PW_KNOWN    (XIFB_PW_WM | XIFB_PW_MEMUP | XIFB_PW_DCPR | XIFB_PW_DMC | XIFB_PW_WELLS | XIFB_PW_DBUF | XIFB_PW_QGV | XIFB_PW_BLANK | 0xf00u | XIFB_PW_PSR | XIFB_PW_DC | XIFB_PW_PANEL | XIFB_PW_REFCLK)
+#define XIFB_PW_KNOWN    (XIFB_PW_WM | XIFB_PW_MEMUP | XIFB_PW_DCPR | XIFB_PW_DMC | XIFB_PW_WELLS | XIFB_PW_DBUF | XIFB_PW_QGV | XIFB_PW_BLANK | 0xf00u | XIFB_PW_PSR | XIFB_PW_DC | XIFB_PW_PANEL | XIFB_PW_REFCLK | XIFB_PW_DC9)
 #define XIFB_DBUF_S0     0x45008                     // DBUF_CTL_S(0): bit 31 power request, bit 30 power state
 #define XIFB_DBUF_S1     0x44fe8                     // DBUF_CTL_S(1)
 #define XIFB_PWR_DRIVER  0x45404                     // HSW_PWR_WELL_CTL2: well i requested at bit 2i+1, on at bit 2i
@@ -561,6 +567,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         if ((v & XIFB_PW_PSR) && !psrCapable()) return kIOReturnUnsupported;
         if ((v & XIFB_PW_PANEL) && !(fPower & XIFB_PW_PANEL) && !panelCapable()) return kIOReturnUnsupported;
         if ((v & XIFB_PW_REFCLK) && !(v & XIFB_PW_PANEL)) return kIOReturnBadArgument;
+        if ((v & XIFB_PW_DC9) && (!(v & XIFB_PW_REFCLK) || !isDisplay12() || isMtl())) return kIOReturnBadArgument;
         if (fPanelOff) return kIOReturnNotReady;                     // nothing changes while the panel is down
         // the DMC enters DC5/DC6 only with the other pipes' wells off and the eDP pipe idle in self refresh (i915:
         // assert_can_enable_dc5/dc6); without its firmware nothing restores the display on the way out
@@ -834,10 +841,57 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
                 trained ? "ok" : "FAILED", fPanelCr, fPanelEq, fPanelSt[0], fPanelSt[1], fPanelSt[2], fPanelErr, rd(XIFB_TRANSCONF));
         return trained;
     }
+    // display core down / up for system sleep (XIFB_PW_DC9), with fPowerLock held
+    struct XifbDc9 { uint32_t dc, w1, w2, a1, a2, d1, d2, cdctl, cdpll, db0, db1; };
+    XifbDc9 fDc9 = {}; bool fDc9On = false; uint32_t fDc9Count = 0, fDc9Err = 0, fDc9After[4] = {};
+    static constexpr uint32_t kReq = 0xAAAAAAAAu;                     // request bits of a PWR_WELL_CTL register
+    void dc9Down() {
+        XifbDc9 &d = fDc9;
+        d.dc = rd(0x45504); d.w1 = rd(0x45400); d.w2 = rd(0x45404); d.a1 = rd(0x45440); d.a2 = rd(0x45444);
+        d.d1 = rd(0x45450); d.d2 = rd(0x45454); d.cdctl = rd(0x46000); d.cdpll = rd(0x46070); d.db0 = rd(XIFB_DBUF_S0); d.db1 = rd(XIFB_DBUF_S1);
+        fDc9Err = 0;
+        dcSet(0); dmcHandlersOff();
+        if (!dbufSlice(XIFB_DBUF_S1, false)) fDc9Err |= 1;
+        if (!dbufSlice(XIFB_DBUF_S0, false)) fDc9Err |= 2;
+        wr(0x46070, rd(0x46070) & ~(1u << 31));
+        if (!waitReg(0x46070, 1u << 30, 0, 2)) fDc9Err |= 4;
+        // AUX and DDI IO wells, then power well 1 (and 2+ if any), driver and BIOS requests
+        wr(0x45444, rd(0x45444) & ~kReq); wr(0x45440, rd(0x45440) & ~kReq);
+        wr(0x45454, rd(0x45454) & ~kReq); wr(0x45450, rd(0x45450) & ~kReq);
+        wr(0x45404, rd(0x45404) & ~kReq); wr(0x45400, rd(0x45400) & ~kReq);
+        if (!waitReg(0x45404, 1u, 0, 10)) fDc9Err |= 8;
+        wr(0x45504, (rd(0x45504) & ~3u) | 8u);                          // DC9
+        fDc9After[0] = rd(0x45404); fDc9After[1] = rd(0x45504); fDc9After[2] = rd(0x46070); fDc9After[3] = rd(XIFB_DBUF_S0);
+        fDc9On = true; fDc9Count++;
+    }
+    void dc9Up() {
+        if (!fDc9On) return;
+        const XifbDc9 &d = fDc9;
+        wr(0x45504, rd(0x45504) & ~8u);                                 // DC9 off
+        wr(0x45400, rd(0x45400) | (d.w1 & kReq)); wr(0x45404, rd(0x45404) | (d.w2 & kReq));
+        if (!waitReg(0x45404, d.w2 & (kReq >> 1), d.w2 & (kReq >> 1), 10)) fDc9Err |= 0x10;
+        for (int t = 0; t < 100 && !(rd(XIFB_FUSE_STATUS) & (1u << 26)); t++) IODelay(10);   // PG1 distribution done
+        wr(0x45440, rd(0x45440) | (d.a1 & kReq)); wr(0x45444, rd(0x45444) | (d.a2 & kReq));
+        wr(0x45450, rd(0x45450) | (d.d1 & kReq)); wr(0x45454, rd(0x45454) | (d.d2 & kReq));
+        waitReg(0x45444, d.a2 & (kReq >> 1), d.a2 & (kReq >> 1), 10); waitReg(0x45454, d.d2 & (kReq >> 1), d.d2 & (kReq >> 1), 10);
+        if (d.cdpll & (1u << 31)) {                                     // bxt_de_pll_enable: ratio, then enable, lock
+            wr(0x46070, d.cdpll & ~(1u << 31)); wr(0x46070, d.cdpll | (1u << 31));
+            if (!waitReg(0x46070, 1u << 30, 1u << 30, 2)) fDc9Err |= 0x20;
+        }
+        wr(0x46000, d.cdctl);
+        if ((d.db0 & (1u << 31)) && !dbufSlice(XIFB_DBUF_S0, true)) fDc9Err |= 0x40;
+        if ((d.db1 & (1u << 31)) && !dbufSlice(XIFB_DBUF_S1, true)) fDc9Err |= 0x80;
+        if (fPower & XIFB_PW_DCPR) wr(XIFB_DCPR2, rd(XIFB_DCPR2) | 0x0f000000u);
+        if (fPower & XIFB_PW_DMC) { fDmcResult = dmcLoad(); if (fDmcResult) fDc9Err |= 0x100; }
+        fDc9On = false;
+        XIFBLOG("power: display core back from DC9, wells %08x cdclk %08x/%08x dbuf %08x %08x, err %x", rd(0x45404), rd(0x46070),
+                rd(0x46000), rd(XIFB_DBUF_S0), rd(XIFB_DBUF_S1), fDc9Err);
+    }
     bool fRefclkSet = false; uint32_t fRefclkSaved = 0, fRefclkCount = 0, fRefclkRead = 0;
     void refclkSet(bool on) {
         if (!fPowerLock) return;
         IOLockLock(fPowerLock);
+        if (on && !fRefclkSet && (fPower & XIFB_PW_DC9)) dc9Down();
         if (on && !fRefclkSet) {
             fRefclkSaved = rd(XIFB_SCHICKEN1);
             wr(XIFB_SCHICKEN1, fRefclkSaved | (1u << 7)); fRefclkRead = rd(XIFB_SCHICKEN1);
@@ -845,6 +899,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         } else if (!on && fRefclkSet) {
             wr(XIFB_SCHICKEN1, (rd(XIFB_SCHICKEN1) & ~(1u << 7)) | (fRefclkSaved & (1u << 7)));
             fRefclkSet = false;
+            dc9Up();
         }
         IOLockUnlock(fPowerLock);
     }
@@ -1018,9 +1073,10 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
                       fQgvDclk[1], fQgvDclk[2], fQgvDclk[3], fQgvPsf, fQgvReq, fQgvReply, fQgvTries);
         o += snprintf(b + o, n - o, " | psr ctl %08x status %08x perf %u dbg %08x sink v%u caps %02x tps3 %d sync %u err %d", rd(XIFB_PSR_CTL),
                       rd(XIFB_PSR_STATUS), rd(XIFB_PSR_PERF), rd(XIFB_PSR_DBG), fPsrVer, fPsrCaps, fPsrTps3, fPsrSync, fPsrErr);
-        o += snprintf(b + o, n - o, " | panel %s capable %d count %u err %d down %u ms up %u ms aux %u ms fixed %u cr %u eq %u lanes %02x %02x align %02x adjust %02x %02x rev %02x refclk %u (%08x, now %08x)",
+        o += snprintf(b + o, n - o, " | panel %s capable %d count %u err %d down %u ms up %u ms aux %u ms fixed %u cr %u eq %u lanes %02x %02x align %02x adjust %02x %02x rev %02x refclk %u (%08x, now %08x) dc9 %u err %x (wells %08x dc %08x cdclk %08x dbuf %08x)",
                       fPanelOff ? "OFF" : "on", fPanelOff ? 1 : (int)panelCapable(), fPanelCount, fPanelErr, fPanelDownMs, fPanelUpMs,
-                      fPanelAuxMs, fPanelRegFix, fPanelCr, fPanelEq, fPanelSt[0], fPanelSt[1], fPanelSt[2], fPanelAdj[0], fPanelAdj[1], fPnlRev, fRefclkCount, fRefclkRead, rd(XIFB_SCHICKEN1));
+                      fPanelAuxMs, fPanelRegFix, fPanelCr, fPanelEq, fPanelSt[0], fPanelSt[1], fPanelSt[2], fPanelAdj[0], fPanelAdj[1], fPnlRev, fRefclkCount, fRefclkRead, rd(XIFB_SCHICKEN1),
+                      fDc9Count, fDc9Err, fDc9After[0], fDc9After[1], fDc9After[2], fDc9After[3]);
         o += snprintf(b + o, n - o, " | wells driver %08x (firmware %08x) bios %08x fuse %08x dbuf %08x %08x", rd(XIFB_PWR_DRIVER),
                       fFwWells, rd(0x45400), rd(XIFB_FUSE_STATUS), rd(0x45008), rd(0x44fe8));
         return o;
@@ -1639,7 +1695,7 @@ int XeGfxIntelFramebuffer::powerInfoCtl(struct sysctl_oid *oidp, void *arg1, int
     const int e = SYSCTL_OUT(req, b, strlen(b) + 1); IOFree(b, n); return e;
 }
 SYSCTL_PROC(_debug, OID_AUTO, xefb_power, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, XeGfxIntelFramebuffer::powerCtl, "I",
-            "screen power saving: bit 0 watermark levels above 0 (bits 8-11 the highest one, 0: all that fit), bit 1 memory-up override off, bit 2 sleep request answers, bit 3 load the DMC firmware (DC states stay off), bit 4 release display power wells 2-5 (pipes B-D off), bit 5 plane and cursor on DBUF slice 1 only, slice 2 off (live only), bit 6 all memory points allowed (QGV/PSF), bit 7 test: black screen (plane and cursor off) for 120 s, bit 12 panel self refresh (PSR1), bit 13 DC5, bit 14 DC6 (both need bits 3, 4 and 12), bit 15 panel, port and PLL off while the display sleeps, bit 16 (with 15) display refclk request off in system sleep");
+            "screen power saving: bit 0 watermark levels above 0 (bits 8-11 the highest one, 0: all that fit), bit 1 memory-up override off, bit 2 sleep request answers, bit 3 load the DMC firmware (DC states stay off), bit 4 release display power wells 2-5 (pipes B-D off), bit 5 plane and cursor on DBUF slice 1 only, slice 2 off (live only), bit 6 all memory points allowed (QGV/PSF), bit 7 test: black screen (plane and cursor off) for 120 s, bit 12 panel self refresh (PSR1), bit 13 DC5, bit 14 DC6 (both need bits 3, 4 and 12), bit 15 panel, port and PLL off while the display sleeps, bit 16 (with 15) display refclk request off in system sleep, bit 17 (with 16) display core down and DC9 in system sleep");
 SYSCTL_PROC(_debug, OID_AUTO, xefb_power_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, XeGfxIntelFramebuffer::powerInfoCtl, "A",
             "what was computed and what the hardware holds");
 // Diagnostics, read only: writing an offset picks the register (below 2 MB, 4-byte aligned), reading returns its value
