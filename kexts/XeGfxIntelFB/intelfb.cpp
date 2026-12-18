@@ -301,6 +301,8 @@ static uint32_t xifbPhase(uint32_t src, uint32_t dst)
 //              as icl_pcode_restrict_qgv_points() does with an empty mask when the watermarks allow SAGV. The GOP may
 //              leave the memory pinned for its own display, and only a display driver lifts that. Clearing the bit
 //              restricts it to the fastest point, i915's choice when SAGV cannot be used
+//   bit 7      test only, live only: plane 1 and the cursor off (black screen, the pipe keeps running), to see whether
+//              the display's memory reads hold the package. Back on by itself after XIFB_BLANK_S seconds, or by clearing it
 //   bits 8-11  with bit 0: the highest level to allow, 0 for all that fit
 #define XIFB_PW_WM       1u
 #define XIFB_PW_MEMUP    2u
@@ -309,7 +311,9 @@ static uint32_t xifbPhase(uint32_t src, uint32_t dst)
 #define XIFB_PW_WELLS    16u
 #define XIFB_PW_DBUF     32u
 #define XIFB_PW_QGV      64u
-#define XIFB_PW_KNOWN    (XIFB_PW_WM | XIFB_PW_MEMUP | XIFB_PW_DCPR | XIFB_PW_DMC | XIFB_PW_WELLS | XIFB_PW_DBUF | XIFB_PW_QGV | 0xf00u)
+#define XIFB_PW_BLANK    128u
+#define XIFB_BLANK_S     120
+#define XIFB_PW_KNOWN    (XIFB_PW_WM | XIFB_PW_MEMUP | XIFB_PW_DCPR | XIFB_PW_DMC | XIFB_PW_WELLS | XIFB_PW_DBUF | XIFB_PW_QGV | XIFB_PW_BLANK | 0xf00u)
 #define XIFB_DBUF_S0     0x45008                     // DBUF_CTL_S(0): bit 31 power request, bit 30 power state
 #define XIFB_DBUF_S1     0x44fe8                     // DBUF_CTL_S(1)
 #define XIFB_PWR_DRIVER  0x45404                     // HSW_PWR_WELL_CTL2: well i requested at bit 2i+1, on at bit 2i
@@ -422,6 +426,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         fCurDdb = true;
     }
     void curRegs(SInt32 x, SInt32 y, bool on) {
+        if (fBlank) on = false;
         uint32_t pos = (x < 0 ? (1u << 15) | (uint32_t)(-x & 0xfff) : (uint32_t)(x & 0xfff)) |
                        (y < 0 ? (1u << 31) | ((uint32_t)(-y & 0xfff) << 16) : ((uint32_t)(y & 0xfff) << 16));
         wr(XIFB_CUR_POS, pos);
@@ -512,7 +517,9 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         if ((v & XIFB_PW_WELLS) && !isDisplay12()) return kIOReturnUnsupported;
         if ((v & XIFB_PW_DBUF) && !(fPower & XIFB_PW_DBUF) && !dbufMovable()) return kIOReturnUnsupported;
         if ((v & XIFB_PW_QGV) && (!isDisplay12() || isMtl())) return kIOReturnUnsupported;
+        if ((v & XIFB_PW_BLANK) && !(fPower & XIFB_PW_BLANK) && (!fCurReady || !fBlankCall)) return kIOReturnUnsupported;
         IOLockLock(fPowerLock);
+        if ((v ^ fPower) & XIFB_PW_BLANK) blank(v & XIFB_PW_BLANK);
         if ((v ^ fPower) & XIFB_PW_QGV) {
             if (!qgvSet(v & XIFB_PW_QGV)) { IOLockUnlock(fPowerLock); return kIOReturnIOError; }
         }
@@ -550,6 +557,24 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     // DMC), 2 = the program did not read back
     int fDmcResult = -1;
     uint32_t fFwWells = 0;
+    // --- black screen for a test (XIFB_PW_BLANK) ---
+    // plane 1 off and armed; the cursor off under fCurLock, and curRegs() keeps it off while fBlank. Restored as it was
+    bool fBlank = false; uint32_t fBlankCtl = 0; thread_call_t fBlankCall = nullptr;
+    void blank(bool on) {
+        IOInterruptState is = IOSimpleLockLockDisableInterrupt(fCurLock);
+        if (on) { fBlankCtl = rd(XIFB_P1_CTL); fBlank = true; wr(XIFB_P1_CTL, fBlankCtl & ~(1u << 31)); }
+        else { fBlank = false; wr(XIFB_P1_CTL, fBlankCtl); }
+        wr(XIFB_P1_SURF, rd(XIFB_P1_SURF));
+        if (fCurDdb) curRegs(fCurX, fCurY, fCurVis && fCurImg);
+        IOSimpleLockUnlockEnableInterrupt(fCurLock, is);
+        if (on) { uint64_t dl; clock_interval_to_deadline(XIFB_BLANK_S, NSEC_PER_SEC, &dl); thread_call_enter_delayed(fBlankCall, dl); }
+        else thread_call_cancel(fBlankCall);
+        XIFBLOG("power: screen %s (plane %08x)", on ? "black for a test" : "back", rd(XIFB_P1_CTL));
+    }
+    static void blankEnd(thread_call_param_t me_, thread_call_param_t) {
+        XeGfxIntelFramebuffer *me = (XeGfxIntelFramebuffer *)me_;
+        me->powerSet(me->fPower & ~XIFB_PW_BLANK);
+    }
     // --- memory points (XIFB_PW_QGV) ---
     // what the power controller says about the memory (ICL_PCODE_MEM_SUBSYSYSTEM_INFO): global info, then each QGV
     // point's clock (16.666 MHz units) and the PSF GV clocks, a byte each
@@ -1191,7 +1216,7 @@ int XeGfxIntelFramebuffer::powerInfoCtl(struct sysctl_oid *oidp, void *arg1, int
     const int e = SYSCTL_OUT(req, b, strlen(b) + 1); IOFree(b, n); return e;
 }
 SYSCTL_PROC(_debug, OID_AUTO, xefb_power, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, XeGfxIntelFramebuffer::powerCtl, "I",
-            "screen power saving: bit 0 watermark levels above 0 (bits 8-11 the highest one, 0: all that fit), bit 1 memory-up override off, bit 2 sleep request answers, bit 3 load the DMC firmware (DC states stay off), bit 4 release display power wells 2-5 (pipes B-D off), bit 5 plane and cursor on DBUF slice 1 only, slice 2 off (live only), bit 6 all memory points allowed (QGV/PSF)");
+            "screen power saving: bit 0 watermark levels above 0 (bits 8-11 the highest one, 0: all that fit), bit 1 memory-up override off, bit 2 sleep request answers, bit 3 load the DMC firmware (DC states stay off), bit 4 release display power wells 2-5 (pipes B-D off), bit 5 plane and cursor on DBUF slice 1 only, slice 2 off (live only), bit 6 all memory points allowed (QGV/PSF), bit 7 test: black screen (plane and cursor off) for 120 s");
 SYSCTL_PROC(_debug, OID_AUTO, xefb_power_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, XeGfxIntelFramebuffer::powerInfoCtl, "A",
             "what was computed and what the hardware holds");
 // Diagnostics, read only: writing an offset picks the register (below 2 MB, 4-byte aligned), reading returns its value
@@ -1213,6 +1238,7 @@ SYSCTL_PROC(_debug, OID_AUTO, xefb_reg, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBO
 void XeGfxIntelFramebuffer::powerStart()
 {
     if (gFb || !fR || !(fPowerLock = IOLockAlloc())) return;
+    fBlankCall = thread_call_allocate(&XeGfxIntelFramebuffer::blankEnd, this);
     gFb = this; fFwClkreq = rd(XIFB_CLKREQ); fFwDcpr2 = rd(XIFB_DCPR2); fFwWells = rd(XIFB_PWR_DRIVER);
     sysctl_register_oid(&sysctl__debug_xefb_power); sysctl_register_oid(&sysctl__debug_xefb_power_info); sysctl_register_oid(&sysctl__debug_xefb_reg);
     uint32_t v = 0;
