@@ -8,8 +8,8 @@ func eb() -> [String: Int64] { // "calls N bufs N binds N | setup us N max ..."
 func wsCPU() -> Double { let p = Process(); p.executableURL = URL(fileURLWithPath: "/bin/sh"); p.arguments = ["-c", "ps -o time= -p $(pgrep -x WindowServer)"]
   let o = Pipe(); p.standardOutput = o; try! p.run(); let t = String(decoding: o.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":"); return Double(t[0])! * 60 + Double(t[1])! }
 nonisolated(unsafe) var q: [(Double, Int64, Int64, Int64)] = []; nonisolated(unsafe) var viva = true; let lk = NSLock()
-let th = Thread { var u = sc("debug.nvaccel_iop_ok")
-  while viva { let v = sc("debug.nvaccel_iop_ok"); if v != u { let a = (CACurrentMediaTime(), v - u, sc("debug.nvaccel_iop_copy_us"), sc("debug.nvaccel_iop_vbl_wait_us")); lk.withLock { q.append(a) }; u = v }; usleep(400) } }
+let th = Thread { var u = sc("debug.xeaccel_iop_ok")
+  while viva { let v = sc("debug.xeaccel_iop_ok"); if v != u { let a = (CACurrentMediaTime(), v - u, sc("debug.xeaccel_iop_copy_us"), sc("debug.xeaccel_iop_vbl_wait_us")); lk.withLock { q.append(a) }; u = v }; usleep(400) } }
 th.qualityOfService = .userInteractive; th.start()
 let rep = CommandLine.arguments.count > 1 ? Int(CommandLine.arguments[1])! : 5
 let app = NSApplication.shared; app.setActivationPolicy(.regular)
@@ -19,7 +19,7 @@ w.makeKeyAndOrderFront(nil); app.activate(ignoringOtherApps: true)
 func espera(_ s: Double) { RunLoop.main.run(until: Date().addingTimeInterval(s)) }
 var res: [String: [(Int, Double, Double, Double, Double)]] = [:]; var cpu: [String: Double] = [:], ebs: [String: [String: Int64]] = [:], tot: [String: Double] = [:]
 func mede(_ nome: String, _ f: () -> Void) {
-  lk.withLock { q.removeAll() }; let to0 = sc("debug.nvaccel_surface_gpu_timeouts"), c0 = wsCPU(), e0 = eb(), t0 = CACurrentMediaTime(); f(); let chamada = CACurrentMediaTime() - t0; espera(max(0.05, 1.3 - chamada))
+  lk.withLock { q.removeAll() }; let to0 = sc("debug.xeaccel_surface_gpu_timeouts"), c0 = wsCPU(), e0 = eb(), t0 = CACurrentMediaTime(); f(); let chamada = CACurrentMediaTime() - t0; espera(max(0.05, 1.3 - chamada))
   let t = CACurrentMediaTime() - t0; let e1 = eb(); cpu[nome, default: 0] += wsCPU() - c0; tot[nome, default: 0] += t
   for (k, v) in e1 { ebs[nome, default: [:]][k, default: 0] += v - (e0[k] ?? 0) }
   let s = lk.withLock { q }; guard s.count > 2 else { return }
@@ -27,7 +27,7 @@ func mede(_ nome: String, _ f: () -> Void) {
   // quadros da animacao: os de 0 a 0,6 s
   let an = s.filter { $0.0 - t0 < 0.6 }; let ia = zip(an.dropFirst(), an).map { ($0.0 - $1.0) * 1000 }.sorted()
   for (x, y) in zip(an.dropFirst(), an) where x.1 == 1 { let t = (x.0 - y.0) * 1000, v = Double(x.3) / 1000, c = Double(x.2) / 1000; partes[nome, default: []].append((t, v, c)) }
-  esp[nome, default: 0] += sc("debug.nvaccel_surface_gpu_timeouts") - to0; _ = iv; res[nome, default: []].append((an.reduce(0) { $0 + Int($1.1) }, ia.isEmpty ? 0 : ia[ia.count / 2], ia.last ?? 0, (s[0].0 - t0) * 1000, chamada * 1000)) }
+  esp[nome, default: 0] += sc("debug.xeaccel_surface_gpu_timeouts") - to0; _ = iv; res[nome, default: []].append((an.reduce(0) { $0 + Int($1.1) }, ia.isEmpty ? 0 : ia[ia.count / 2], ia.last ?? 0, (s[0].0 - t0) * 1000, chamada * 1000)) }
 var partes: [String: [(Double, Double, Double)]] = [:], esp: [String: Int64] = [:]
 espera(2)
 mede("parado") {}

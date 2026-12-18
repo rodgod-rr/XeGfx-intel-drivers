@@ -806,7 +806,7 @@ static bool nvmtl_process_is_allowed(void)
       const int xe_owns_panel = nvmtl_vk_vendor() == 0x8086 &&
                                 sysctlbyname("debug.nmxaccel_headless", &nx, &nn, NULL, 0) == 0 && nx == 0;
       if (!strcmp(me, "WindowServer") && !xe_owns_panel && (nvmtl_vk_vendor() != 0x10de ||
-                                          (sysctlbyname("debug.nvaccel_headless", &hv, &hn, NULL, 0) == 0 && hv))) {
+                                          (sysctlbyname("debug.xeaccel_headless", &hv, &hn, NULL, 0) == 0 && hv))) {
           nvlog("  headless GPU: no device for WindowServer (it composites on the GPU that owns the display)"); return false; } }
     if (getenv("NVMTL_ENABLE")) return true;
     if (!strcmp(me, "mtlprobe") || !strcmp(me, "nvmtltest") || !strcmp(me, "nvmtlrender")) return true;

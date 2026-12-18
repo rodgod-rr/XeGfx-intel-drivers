@@ -48,8 +48,8 @@ static void               nvAccelWriteStamp(int index, unsigned int value);
 #define ALOG(fmt, ...) do { kprintf(NV_LOG_TAG fmt "\n", ##__VA_ARGS__); IOLog(NV_LOG_TAG fmt "\n", ##__VA_ARGS__); } while (0)
 // Per-allocation lines: WindowServer and every Metal app create resources continuously, and logging each one filled the
 // system log (#242). They print only with the -nvaccelverbose boot-arg.
-static bool nvaccel_verbose() { static int v = -1; if (v < 0) { int x = 0; v = PE_parse_boot_argn("-nvaccelverbose", &x, sizeof x) ? 1 : 0; } return v == 1; }
-#define ALOGV(fmt, ...) do { if (nvaccel_verbose()) ALOG(fmt, ##__VA_ARGS__); } while (0)
+static bool xeaccel_verbose() { static int v = -1; if (v < 0) { int x = 0; v = PE_parse_boot_argn("-nvaccelverbose", &x, sizeof x) ? 1 : 0; } return v == 1; }
+#define ALOGV(fmt, ...) do { if (xeaccel_verbose()) ALOG(fmt, ##__VA_ARGS__); } while (0)
 #include <libkern/c++/OSSymbol.h>
 #include "nvrm_vram_abi.h"
 #include <IOKit/IODeviceMemory.h>
@@ -98,7 +98,7 @@ static int gNvHeadless = 0;
 SYSCTL_INT(_debug, OID_AUTO, nmxaccel_headless, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gNvHeadless, 0,
            "1 = AMD/Intel Metal device for apps; frames are copied to the framebuffer WindowServer draws");
 #else
-SYSCTL_INT(_debug, OID_AUTO, nvaccel_headless, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gNvHeadless, 0,
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_headless, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gNvHeadless, 0,
            "1 = no NVIDIA display: Metal device for apps only, WindowServer on the GPU that owns the display");
 #endif
 // 4 NVIDIA heads (nvfbheads=4) + 1 for an Intel built-in panel (NMIntelFB, IOFBDependentIndex 4): WindowServer composites
@@ -114,7 +114,7 @@ static int gNvIgpu = 1;   // over XeGfx the Intel panel (NMIntelFB, head 4) is t
 #else
 static int gNvIgpu = 0;
 #endif
-SYSCTL_INT(_debug, OID_AUTO, nvaccel_igpu, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gNvIgpu, 0,
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_igpu, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gNvIgpu, 0,
            "1 = give an Intel built-in panel (NMIntelFB, head 4) a display pipe on this accelerator");
 
 extern "C" kern_return_t _start(kmod_info_t *ki, void *d); extern "C" kern_return_t _stop(kmod_info_t *ki, void *d);
@@ -632,7 +632,7 @@ public:
                 break;
             }
             if (fFBRegistered & (1u << i)) continue;
-            if (i == 4 && !gNvIgpu) break;   // the Intel panel waits for debug.nvaccel_igpu=1
+            if (i == 4 && !gNvIgpu) break;   // the Intel panel waits for debug.xeaccel_igpu=1
             // When the accelerator is up before WindowServer opens the framebuffer (a boot with no script), the family
             // adds the pipe by itself (measured 10-12: count 0 at start, 1 before this walk). Record that pipe: asking
             // again adds nothing, and the accelerator would never be marked armed.
@@ -1151,7 +1151,7 @@ IOAccelMemory *NVDisplayPipe::initFramebufferResource(unsigned int index, IOAcce
         // no NVIDIA VRAM address. No vidmem may stand for it (addToAperture/getApertureMemoryDescriptor would hand
         // BAR1 offset 0 to the GPU), and none may be allocated in its place (fresh VRAM mapped here is the 10-10
         // os_map_kernel_space hang shape). NULL is the family's own default: frames reach this panel only through
-        // performTransaction's copy into kva (debug.nvaccel_iop_ok_h4 counts them).
+        // performTransaction's copy into kva (debug.xeaccel_iop_ok_h4 counts them).
         ALOG("NVDisplayPipe::initFramebufferResource(head %u, index %u): CPU-only scanout %u x %u pitch %u (another GPU's "
              "panel) -- no framebuffer resource, frames are copied", head, index, r.width, r.height, r.pitch);
         return nullptr;
@@ -1288,7 +1288,7 @@ bool NVVidMemory::allocPhysical()
     if (ret != kIOReturnSuccess || !r.handle || !r.phys) {
         // A full BAR1 window refuses every frame (~100/s on a 256 MB BAR1, a third of everything the machine logs:
         // #387). Same throttle as the framebuffer's nvAllocVram: the first eight, then every 256th with the count;
-        // debug.nvaccel_vm_refused keeps the exact total.
+        // debug.xeaccel_vm_refused keeps the exact total.
         const SInt64 nRefused = OSAddAtomic64(1, &gCntVmRefused) + 1;
         if (nRefused <= 8 || (nRefused & 255) == 0)
             ALOG("NVVidMemory::allocPhysical(%p): %llu bytes REFUSED by the framebuffer (0x%x, #%lld)",
@@ -1448,9 +1448,9 @@ static IOLock *gXePanelLock;
 static SInt64 gCntXePanelWaits, gCntXePanelTimeouts;
 static int gXePanelWaitMaxUs;
 static const unsigned kXePanelWaitMs = 1000;
-SYSCTL_QUAD(_debug, OID_AUTO, nvaccel_iop_xe_queue_waits, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXePanelWaits, "times WindowServer waited for a surface still queued for the Intel panel");
-SYSCTL_QUAD(_debug, OID_AUTO, nvaccel_iop_xe_queue_timeouts, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXePanelTimeouts, "of those, waits that ran out (1 s)");
-SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_xe_queue_us_max, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXePanelWaitMaxUs, 0, "longest of those waits, us (write 0 to reset)");
+SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_queue_waits, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXePanelWaits, "times WindowServer waited for a surface still queued for the Intel panel");
+SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_queue_timeouts, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXePanelTimeouts, "of those, waits that ran out (1 s)");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_xe_queue_us_max, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXePanelWaitMaxUs, 0, "longest of those waits, us (write 0 to reset)");
 static IOLock *nvXePanelLock(void)
 {
     if (!gXePanelLock) { IOLock *l = IOLockAlloc(); if (l && !OSCompareAndSwapPtr(nullptr, l, (void *volatile *)&gXePanelLock)) IOLockFree(l); }
@@ -1547,33 +1547,33 @@ static void nvAccelIopHome(IOService *fb, unsigned head);
 static int gIopVblSync = 1;
 static int gIopCopyUs, gIopCopyUsMax, gIopVblWaitUs, gIopVblPipe = -1;
 static int gIopVblSpinUs; static SInt64 gCntIopVblLate;
-SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_vbl_spin_us, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gIopVblSpinUs, 0, "part of the last vblank wait spent spinning, us");
-SYSCTL_QUAD(_debug, OID_AUTO, nvaccel_iop_vbl_late, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gCntIopVblLate, "frames copied after the sleep ran past the vblank");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_vbl_spin_us, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gIopVblSpinUs, 0, "part of the last vblank wait spent spinning, us");
+SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_vbl_late, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gCntIopVblLate, "frames copied after the sleep ran past the vblank");
 static SInt64 gCntIopVblHit, gCntIopVblMiss;
-SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_vblsync, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gIopVblSync, 0,
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_vblsync, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gIopVblSync, 0,
            "1 = copy an Intel panel frame at the start of its vblank, in one bulk copy; 0 = the old word copy at any time");
-SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_copy_us, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gIopCopyUs, 0, "last Intel panel frame copy, us");
-SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_copy_us_max, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gIopCopyUsMax, 0, "longest Intel panel frame copy, us (write 0 to reset)");
-SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_vbl_wait_us, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gIopVblWaitUs, 0, "last wait for the Intel pipe's vblank, us");
-SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_vbl_pipe, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gIopVblPipe, 0, "Intel pipe whose scanline the copy follows (-1 none found)");
-SYSCTL_QUAD(_debug, OID_AUTO, nvaccel_iop_vbl_hit, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gCntIopVblHit, "Intel panel frames copied from the start of a vblank");
-SYSCTL_QUAD(_debug, OID_AUTO, nvaccel_iop_vbl_miss, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gCntIopVblMiss, "Intel panel frames copied without a vblank (no pipe, or none within 25 ms)");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_copy_us, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gIopCopyUs, 0, "last Intel panel frame copy, us");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_copy_us_max, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gIopCopyUsMax, 0, "longest Intel panel frame copy, us (write 0 to reset)");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_vbl_wait_us, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gIopVblWaitUs, 0, "last wait for the Intel pipe's vblank, us");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_vbl_pipe, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gIopVblPipe, 0, "Intel pipe whose scanline the copy follows (-1 none found)");
+SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_vbl_hit, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gCntIopVblHit, "Intel panel frames copied from the start of a vblank");
+SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_vbl_miss, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gCntIopVblMiss, "Intel panel frames copied without a vblank (no pipe, or none within 25 ms)");
 // I-119: clflush drops the source's cache lines before the copy, in case the GPU wrote around the CPU cache; cap reads
 // a 384x384 crop of the panel framebuffer back after the next copy, so the panel can be checked without looking at it.
 static int gIopClflush, gIopCapX, gIopCapY, gIopCapArm, gIopCapSeq;
 static unsigned *gIopCapBuf;
 static const unsigned kIopCap = 384;
-SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_clflush, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gIopClflush, 0, "1 = flush the source surface from the CPU cache before each Intel panel copy");
-SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_cap_x, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gIopCapX, 0, "left edge of the panel crop, pixels");
-SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_cap_y, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gIopCapY, 0, "top edge of the panel crop, pixels");
-SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_cap_arm, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gIopCapArm, 0, "1 = crop after the next panel copy, 2 = just before it (what was on screen until then), 3 = after its vblank wait, before the copy, 4 = panel after the copy plus the source cap_delay_us later (capbuf2)");
-SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_cap_seq, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gIopCapSeq, 0, "crops taken");
-static int nvaccel_iop_capbuf_sysctl SYSCTL_HANDLER_ARGS
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_clflush, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gIopClflush, 0, "1 = flush the source surface from the CPU cache before each Intel panel copy");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_cap_x, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gIopCapX, 0, "left edge of the panel crop, pixels");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_cap_y, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gIopCapY, 0, "top edge of the panel crop, pixels");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_cap_arm, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gIopCapArm, 0, "1 = crop after the next panel copy, 2 = just before it (what was on screen until then), 3 = after its vblank wait, before the copy, 4 = panel after the copy plus the source cap_delay_us later (capbuf2)");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_cap_seq, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gIopCapSeq, 0, "crops taken");
+static int xeaccel_iop_capbuf_sysctl SYSCTL_HANDLER_ARGS
 {
     if (!gIopCapBuf) return ENOENT;
     return SYSCTL_OUT(req, gIopCapBuf, (size_t)kIopCap * kIopCap * 4);
 }
-SYSCTL_PROC(_debug, OID_AUTO, nvaccel_iop_capbuf, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0, nvaccel_iop_capbuf_sysctl, "S",
+SYSCTL_PROC(_debug, OID_AUTO, xeaccel_iop_capbuf, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0, xeaccel_iop_capbuf_sysctl, "S",
             "the last panel crop, BGRA, 384x384");
 static void nvXeIopClflush(const volatile void *p, size_t n)
 {
@@ -1593,13 +1593,13 @@ static void nvXeIopCapture(const volatile unsigned *d, unsigned dpr, unsigned w,
 // to show whether the surface still changes after WindowServer swapped it.
 static int gIopCapDelayUs = 8000;
 static unsigned *gIopCapBuf2;
-SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_cap_delay_us, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gIopCapDelayUs, 0, "arm 4: wait before the source crop, us (max 50000)");
-static int nvaccel_iop_capbuf2_sysctl SYSCTL_HANDLER_ARGS
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_cap_delay_us, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gIopCapDelayUs, 0, "arm 4: wait before the source crop, us (max 50000)");
+static int xeaccel_iop_capbuf2_sysctl SYSCTL_HANDLER_ARGS
 {
     if (!gIopCapBuf2) return ENOENT;
     return SYSCTL_OUT(req, gIopCapBuf2, (size_t)kIopCap * kIopCap * 4);
 }
-SYSCTL_PROC(_debug, OID_AUTO, nvaccel_iop_capbuf2, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0, nvaccel_iop_capbuf2_sysctl, "S",
+SYSCTL_PROC(_debug, OID_AUTO, xeaccel_iop_capbuf2, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0, xeaccel_iop_capbuf2_sysctl, "S",
             "arm 4: the source surface crop taken cap_delay_us after the panel crop, BGRA, 384x384");
 static void nvXeIopCapLater(const volatile unsigned *d, unsigned dpr, const volatile unsigned *s, unsigned spr, unsigned w, unsigned h)
 {
@@ -1623,15 +1623,15 @@ static const unsigned kXeClk = 512;
 static NVXeClk *gXeClk;
 static int gXeClkOn, gXeClkX = 1557, gXeClkY = 54;
 static unsigned gXeClkSeq;
-SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_clk, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeClkOn, 0, "1 = read the test clock from every frame copied to the Intel panel");
-SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_clk_x, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeClkX, 0, "middle of the clock's first cell, pixels");
-SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_clk_y, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeClkY, 0, "middle of the clock's first row, pixels");
-static int nvaccel_iop_clkbuf_sysctl SYSCTL_HANDLER_ARGS
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_clk, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeClkOn, 0, "1 = read the test clock from every frame copied to the Intel panel");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_clk_x, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeClkX, 0, "middle of the clock's first cell, pixels");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_clk_y, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeClkY, 0, "middle of the clock's first row, pixels");
+static int xeaccel_iop_clkbuf_sysctl SYSCTL_HANDLER_ARGS
 {
     if (!gXeClk) return ENOENT;
     return SYSCTL_OUT(req, gXeClk, sizeof(NVXeClk) * kXeClk);
 }
-SYSCTL_PROC(_debug, OID_AUTO, nvaccel_iop_clkbuf, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0, nvaccel_iop_clkbuf_sysctl, "S", "the last 512 clock readings");
+SYSCTL_PROC(_debug, OID_AUTO, xeaccel_iop_clkbuf, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0, xeaccel_iop_clkbuf_sysctl, "S", "the last 512 clock readings");
 // ~0 = not a clock: a cell that is neither black nor white, or a position outside the frame
 static uint32_t nvXeClkRead(const volatile unsigned *p, unsigned ppr, unsigned w, unsigned h, unsigned row)
 {
@@ -1664,8 +1664,8 @@ static IOMemoryMap *gXeMmio;
 // I-119: read-only window on the display registers (PSR, FBC, cursor and plane state the firmware left), 64 dwords
 // from mmio_addr; nothing here writes MMIO.
 static int gMmioAddr = 0x60800;
-SYSCTL_INT(_debug, OID_AUTO, nvaccel_mmio_addr, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gMmioAddr, 0, "first register of the mmio window");
-static int nvaccel_mmio_win_sysctl SYSCTL_HANDLER_ARGS
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_mmio_addr, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gMmioAddr, 0, "first register of the mmio window");
+static int xeaccel_mmio_win_sysctl SYSCTL_HANDLER_ARGS
 {
     uint32_t v[64];
     if (!gXeMmio || gMmioAddr < 0 || (gMmioAddr & 3) || (uint64_t)gMmioAddr + sizeof v > gXeMmio->getLength()) return ENOENT;
@@ -1673,11 +1673,11 @@ static int nvaccel_mmio_win_sysctl SYSCTL_HANDLER_ARGS
     for (unsigned i = 0; i < 64; i++) v[i] = r[gMmioAddr / 4 + i];
     return SYSCTL_OUT(req, v, sizeof v);
 }
-SYSCTL_PROC(_debug, OID_AUTO, nvaccel_mmio_win, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0, nvaccel_mmio_win_sysctl, "S", "64 registers from mmio_addr");
+SYSCTL_PROC(_debug, OID_AUTO, xeaccel_mmio_win, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0, xeaccel_mmio_win_sysctl, "S", "64 registers from mmio_addr");
 // I-119: the GOP maps the scanout buffer in the GGTT with PAT 0 (write-back); the display engine reads memory around
 // that cache, so lines our copy keeps rewriting (around a moving cursor) reach the panel late. Writing 0-3 here moves
 // the scanout's PTEs to that PAT index (1 = write-through, as i915 maps scanout); reading gives the first PTE's index.
-static int nvaccel_fb_pat_sysctl SYSCTL_HANDLER_ARGS
+static int xeaccel_fb_pat_sysctl SYSCTL_HANDLER_ARGS
 {
     if (!gXeMmio || gXeMmio->getLength() < 0x1000000) return ENOENT;
     volatile uint32_t *r = (volatile uint32_t *)gXeMmio->getVirtualAddress();
@@ -1701,14 +1701,14 @@ static int nvaccel_fb_pat_sysctl SYSCTL_HANDLER_ARGS
     ALOG("iop: scanout GGTT 0x%x, %u PTEs now PAT %d", surf, n, pat);
     return 0;
 }
-SYSCTL_PROC(_debug, OID_AUTO, nvaccel_fb_pat, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, 0, 0, nvaccel_fb_pat_sysctl, "I", "PAT index of the scanout buffer's GGTT entries (write 0-3)");
+SYSCTL_PROC(_debug, OID_AUTO, xeaccel_fb_pat, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, 0, 0, xeaccel_fb_pat_sysctl, "I", "PAT index of the scanout buffer's GGTT entries (write 0-3)");
 
 // I-119: read-only view of the eDP sink's DPCD (native AUX reads on AUX A, as i915 sends them on display 14), to
 // compare the link/panel setup the GOP leaves with NVIDIA's. 256 bytes from dpcd_addr, then one status byte per 16:
 // 0 ok, 1 timeout, 2 receive error, 3 not acked, 4 short reply.
 static int gDpcdAddr;
 static volatile SInt32 gDpcdBusy;
-SYSCTL_INT(_debug, OID_AUTO, nvaccel_dpcd_addr, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gDpcdAddr, 0, "first DPCD address of the dpcd window");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_dpcd_addr, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gDpcdAddr, 0, "first DPCD address of the dpcd window");
 static int nvXeAuxRead16(volatile uint32_t *r, uint32_t addr, uint8_t *out)
 {
     volatile uint32_t *ctl = &r[0x64010 / 4], *data = &r[0x64014 / 4];
@@ -1731,7 +1731,7 @@ static int nvXeAuxRead16(volatile uint32_t *r, uint32_t addr, uint8_t *out)
     }
     return 1;
 }
-static int nvaccel_dpcd_sysctl SYSCTL_HANDLER_ARGS
+static int xeaccel_dpcd_sysctl SYSCTL_HANDLER_ARGS
 {
     uint8_t buf[256 + 16];
     if (!gXeMmio || gXeMmio->getLength() < 0x80000 || gDpcdAddr < 0 || gDpcdAddr > 0xfff00) return ENOENT;
@@ -1744,37 +1744,37 @@ static int nvaccel_dpcd_sysctl SYSCTL_HANDLER_ARGS
     gDpcdBusy = 0;
     return SYSCTL_OUT(req, buf, sizeof buf);
 }
-SYSCTL_PROC(_debug, OID_AUTO, nvaccel_dpcd, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0, nvaccel_dpcd_sysctl, "S", "256 DPCD bytes from dpcd_addr, then 16 status bytes");
+SYSCTL_PROC(_debug, OID_AUTO, xeaccel_dpcd, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0, xeaccel_dpcd_sysctl, "S", "256 DPCD bytes from dpcd_addr, then 16 status bytes");
 
 static int gXeSwapAsync = 1;
 static int gXeSwapUs, gXeSwapUsMax;
 static SInt64 gCntXeSwap, gCntXeSwapStuck, gCntXeSwapLost, gCntXeSwapSlow;
 static const unsigned kXeSwapGpuWaitMs = 1000;
-SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_xe_async, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeSwapAsync, 0, "1 = Intel panel swaps wait and copy on a worker, 0 = on WindowServer's thread");
-SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_xe_async_us, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeSwapUs, 0, "last worker swap, hand-over to panel, us");
-SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_xe_async_us_max, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeSwapUsMax, 0, "longest worker swap, us (write 0 to reset)");
-SYSCTL_QUAD(_debug, OID_AUTO, nvaccel_iop_xe_async_ok, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXeSwap, "frames the worker copied to the Intel panel");
-SYSCTL_QUAD(_debug, OID_AUTO, nvaccel_iop_xe_async_stuck, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXeSwapStuck, "swaps refused because the worker had not finished the last one");
-SYSCTL_QUAD(_debug, OID_AUTO, nvaccel_iop_xe_async_slow, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXeSwapSlow, "worker frames whose composite took over 100 ms on the GPU");
-SYSCTL_QUAD(_debug, OID_AUTO, nvaccel_iop_xe_async_lost, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXeSwapLost, "worker frames that did not reach the panel");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_xe_async, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeSwapAsync, 0, "1 = Intel panel swaps wait and copy on a worker, 0 = on WindowServer's thread");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_xe_async_us, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeSwapUs, 0, "last worker swap, hand-over to panel, us");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_xe_async_us_max, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeSwapUsMax, 0, "longest worker swap, us (write 0 to reset)");
+SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_async_ok, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXeSwap, "frames the worker copied to the Intel panel");
+SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_async_stuck, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXeSwapStuck, "swaps refused because the worker had not finished the last one");
+SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_async_slow, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXeSwapSlow, "worker frames whose composite took over 100 ms on the GPU");
+SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_async_lost, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXeSwapLost, "worker frames that did not reach the panel");
 static void nvXeVblSysctls(void)
 {
-    sysctl_register_oid(&sysctl__debug_nvaccel_iop_vblsync);   sysctl_register_oid(&sysctl__debug_nvaccel_iop_copy_us);
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop_vblsync);   sysctl_register_oid(&sysctl__debug_xeaccel_iop_copy_us);
     if (!gIopCapBuf) gIopCapBuf = (unsigned *)IOMalloc((size_t)kIopCap * kIopCap * 4);
     if (!gIopCapBuf2) gIopCapBuf2 = (unsigned *)IOMalloc((size_t)kIopCap * kIopCap * 4);
     if (!gXeClk && (gXeClk = (NVXeClk *)IOMalloc(sizeof(NVXeClk) * kXeClk))) bzero(gXeClk, sizeof(NVXeClk) * kXeClk);
-    sysctl_register_oid(&sysctl__debug_nvaccel_iop_clk); sysctl_register_oid(&sysctl__debug_nvaccel_iop_clkbuf);
-    sysctl_register_oid(&sysctl__debug_nvaccel_iop_clk_x); sysctl_register_oid(&sysctl__debug_nvaccel_iop_clk_y);
-    sysctl_register_oid(&sysctl__debug_nvaccel_iop_clflush);   sysctl_register_oid(&sysctl__debug_nvaccel_iop_capbuf); sysctl_register_oid(&sysctl__debug_nvaccel_iop_capbuf2); sysctl_register_oid(&sysctl__debug_nvaccel_iop_cap_delay_us);
-    sysctl_register_oid(&sysctl__debug_nvaccel_iop_cap_x);     sysctl_register_oid(&sysctl__debug_nvaccel_iop_cap_y);
-    sysctl_register_oid(&sysctl__debug_nvaccel_iop_cap_arm);   sysctl_register_oid(&sysctl__debug_nvaccel_iop_cap_seq);
-    sysctl_register_oid(&sysctl__debug_nvaccel_iop_copy_us_max); sysctl_register_oid(&sysctl__debug_nvaccel_iop_vbl_wait_us);
-    sysctl_register_oid(&sysctl__debug_nvaccel_iop_vbl_pipe);  sysctl_register_oid(&sysctl__debug_nvaccel_iop_vbl_hit);
-    sysctl_register_oid(&sysctl__debug_nvaccel_iop_vbl_miss);
-    sysctl_register_oid(&sysctl__debug_nvaccel_iop_xe_async); sysctl_register_oid(&sysctl__debug_nvaccel_iop_xe_async_us); sysctl_register_oid(&sysctl__debug_nvaccel_iop_xe_async_us_max); sysctl_register_oid(&sysctl__debug_nvaccel_iop_xe_async_ok); sysctl_register_oid(&sysctl__debug_nvaccel_iop_xe_async_slow);
-    sysctl_register_oid(&sysctl__debug_nvaccel_iop_xe_queue_waits); sysctl_register_oid(&sysctl__debug_nvaccel_iop_xe_queue_timeouts); sysctl_register_oid(&sysctl__debug_nvaccel_iop_xe_queue_us_max); sysctl_register_oid(&sysctl__debug_nvaccel_iop_xe_async_stuck); sysctl_register_oid(&sysctl__debug_nvaccel_iop_xe_async_lost);
-    sysctl_register_oid(&sysctl__debug_nvaccel_iop_vbl_spin_us); sysctl_register_oid(&sysctl__debug_nvaccel_iop_vbl_late);
-    sysctl_register_oid(&sysctl__debug_nvaccel_mmio_addr);     sysctl_register_oid(&sysctl__debug_nvaccel_mmio_win); sysctl_register_oid(&sysctl__debug_nvaccel_fb_pat); sysctl_register_oid(&sysctl__debug_nvaccel_dpcd_addr); sysctl_register_oid(&sysctl__debug_nvaccel_dpcd);
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop_clk); sysctl_register_oid(&sysctl__debug_xeaccel_iop_clkbuf);
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop_clk_x); sysctl_register_oid(&sysctl__debug_xeaccel_iop_clk_y);
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop_clflush);   sysctl_register_oid(&sysctl__debug_xeaccel_iop_capbuf); sysctl_register_oid(&sysctl__debug_xeaccel_iop_capbuf2); sysctl_register_oid(&sysctl__debug_xeaccel_iop_cap_delay_us);
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop_cap_x);     sysctl_register_oid(&sysctl__debug_xeaccel_iop_cap_y);
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop_cap_arm);   sysctl_register_oid(&sysctl__debug_xeaccel_iop_cap_seq);
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop_copy_us_max); sysctl_register_oid(&sysctl__debug_xeaccel_iop_vbl_wait_us);
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop_vbl_pipe);  sysctl_register_oid(&sysctl__debug_xeaccel_iop_vbl_hit);
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop_vbl_miss);
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_async); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_async_us); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_async_us_max); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_async_ok); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_async_slow);
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_queue_waits); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_queue_timeouts); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_queue_us_max); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_async_stuck); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_async_lost);
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop_vbl_spin_us); sysctl_register_oid(&sysctl__debug_xeaccel_iop_vbl_late);
+    sysctl_register_oid(&sysctl__debug_xeaccel_mmio_addr);     sysctl_register_oid(&sysctl__debug_xeaccel_mmio_win); sysctl_register_oid(&sysctl__debug_xeaccel_fb_pat); sysctl_register_oid(&sysctl__debug_xeaccel_dpcd_addr); sysctl_register_oid(&sysctl__debug_xeaccel_dpcd);
 }
 static uint64_t nvXeUs(uint64_t t0) { uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns); return ns / 1000; }
 // Waits (at most 25 ms) until the transcoder showing an h-line mode is in vblank. Read-only: TRANSCONF, TRANS_VTOTAL
@@ -1837,7 +1837,7 @@ static bool nvXeWaitVblank(IOPCIDevice *pci, unsigned h)
 // animations ran near 40 frames/s at 120 Hz. The worker does those steps in the same order and then signals the pipe.
 // IOAcceleratorFamily2 marks the transaction live before it calls performTransaction, handles the signal on the same
 // work loop, and performs the next queued transaction only when this one is complete (event_interrupt_gated), so the
-// surface is not handed back early and one frame at a time is in flight. debug.nvaccel_iop_xe_async=0 goes back to the
+// surface is not handed back early and one frame at a time is in flight. debug.xeaccel_iop_xe_async=0 goes back to the
 // copy on the caller's thread, live.
 extern "C" {
 void _ZN18IOAccelDisplayPipe26signalTransactionInterruptEPv(void *pipe, void *arg);
@@ -2011,7 +2011,7 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
     } else if (s) {
         // A copied frame must come from the surface's newest pixels. Copying while they were still only in VRAM put a
         // stale, one-colour buffer on the panel every other frame: full-screen flicker, 5 of 40 flicker recordings
-        // (1.13-1.14.1), nvaccel_iop_blank about half of every copied frame, never on machines whose frames all flip.
+        // (1.13-1.14.1), xeaccel_iop_blank about half of every copied frame, never on machines whose frames all flip.
         // Such a frame now keeps the previous picture on the panel instead.
         if (!worker) {
             // a copied frame is read here, so its GPU work must be done first
@@ -2120,15 +2120,15 @@ static int nvacceliop_sysctl SYSCTL_HANDLER_ARGS
         a->setProperty("IOAccelDisplayPipeCapabilities", caps);
         caps->release();
         gNvIop = 1;
-        ALOG("iop: debug.nvaccel_iop=1 -- capabilities published, transaction hooks OPEN");
+        ALOG("iop: debug.xeaccel_iop=1 -- capabilities published, transaction hooks OPEN");
     } else {
         gNvIop = 0;
         a->removeProperty("IOAccelDisplayPipeCapabilities");
-        ALOG("iop: debug.nvaccel_iop=0 -- capabilities removed, transaction hooks answer as the base class");
+        ALOG("iop: debug.xeaccel_iop=0 -- capabilities removed, transaction hooks answer as the base class");
     }
     return 0;
 }
-SYSCTL_PROC(_debug, OID_AUTO, nvaccel_iop, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN,
+SYSCTL_PROC(_debug, OID_AUTO, xeaccel_iop, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN,
             NULL, 0, nvacceliop_sysctl, "I",
             "K3: 1 = publish IOAccelDisplayPipeCapabilities and perform display-pipe transactions, 0 = behave as the base class (default)");
 
@@ -2144,58 +2144,58 @@ SYSCTL_PROC(_debug, OID_AUTO, nvaccelfb, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCK
             NULL, 0, nvaccelfb_sysctl, "I",
             "register the NVIDIA framebuffer with the accelerator display machine (1 = found_framebuffer, 2 = family sweep)");
 #define NVACCEL_CNT(nm, var, desc) SYSCTL_QUAD(_debug, OID_AUTO, nm, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&var, desc)
-NVACCEL_CNT(nvaccel_vm_alloc,         gCntVmAlloc,        "NVVidMemory::allocPhysical successes");
-NVACCEL_CNT(nvaccel_vm_alloc_bytes,   gCntVmAllocBytes,   "bytes of VRAM granted to NVVidMemory");
-NVACCEL_CNT(nvaccel_vm_dealloc,       gCntVmDealloc,      "NVVidMemory::deallocPhysical calls with a handle");
-NVACCEL_CNT(nvaccel_vm_dealloc_bytes, gCntVmDeallocBytes, "bytes of VRAM given back by NVVidMemory");
-NVACCEL_CNT(nvaccel_vm_refused,       gCntVmRefused,      "allocPhysical refused by the framebuffer");
-SYSCTL_INT(_debug, OID_AUTO, nvaccel_vm_sticky, CTLFLAG_RW | CTLFLAG_LOCKED, &gVmSticky, 0, "1 = a surface keeps its VRAM across the family's dealloc/alloc (the memory the plugin draws into)");
-NVACCEL_CNT(nvaccel_vm_parked,        gCntVmParked,       "VRAM kept when the family freed a surface's VRAM");
-NVACCEL_CNT(nvaccel_vm_unparked,      gCntVmUnparked,     "allocations answered with the surface's kept VRAM");
-NVACCEL_CNT(nvaccel_vm_park_released, gCntVmParkReleased, "kept VRAM released (resource freed or grown)");
-NVACCEL_CNT(nvaccel_res_new,          gCntResNew,         "NVResource objects created");
-NVACCEL_CNT(nvaccel_res_free,         gCntResFree,        "NVResource objects freed");
-NVACCEL_CNT(nvaccel_map_commit,       gCntMapCommit,      "GPU page-table commits (MAP_MEMORY_DMA ok)");
-NVACCEL_CNT(nvaccel_map_release,      gCntMapRelease,     "GPU page-table releases (UNMAP_ONLY)");
-NVACCEL_CNT(nvaccel_map_free,         gCntMapFree,        "GPU VA ranges freed (nvAccelGpuVaFree)");
-NVACCEL_CNT(nvaccel_iop_ok,           gCntIopOk,          "K3: display-pipe transactions copied to the panel");
-NVACCEL_CNT(nvaccel_iop_ok_h0,        gCntIopOkHead[0],   "frames copied to head 0's panel");
-NVACCEL_CNT(nvaccel_iop_ok_h1,        gCntIopOkHead[1],   "frames copied to head 1's panel");
-NVACCEL_CNT(nvaccel_iop_ok_h2,        gCntIopOkHead[2],   "frames copied to head 2's panel");
-NVACCEL_CNT(nvaccel_iop_ok_h3,        gCntIopOkHead[3],   "frames copied to head 3's panel");
-NVACCEL_CNT(nvaccel_iop_ok_h4,        gCntIopOkHead[4],   "frames copied to head 4 (an Intel built-in panel, NMIntelFB)");
-SYSCTL_UINT(_debug, OID_AUTO, nvaccel_heads_published, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gNvHeadsPublished, 0,
+NVACCEL_CNT(xeaccel_vm_alloc,         gCntVmAlloc,        "NVVidMemory::allocPhysical successes");
+NVACCEL_CNT(xeaccel_vm_alloc_bytes,   gCntVmAllocBytes,   "bytes of VRAM granted to NVVidMemory");
+NVACCEL_CNT(xeaccel_vm_dealloc,       gCntVmDealloc,      "NVVidMemory::deallocPhysical calls with a handle");
+NVACCEL_CNT(xeaccel_vm_dealloc_bytes, gCntVmDeallocBytes, "bytes of VRAM given back by NVVidMemory");
+NVACCEL_CNT(xeaccel_vm_refused,       gCntVmRefused,      "allocPhysical refused by the framebuffer");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_vm_sticky, CTLFLAG_RW | CTLFLAG_LOCKED, &gVmSticky, 0, "1 = a surface keeps its VRAM across the family's dealloc/alloc (the memory the plugin draws into)");
+NVACCEL_CNT(xeaccel_vm_parked,        gCntVmParked,       "VRAM kept when the family freed a surface's VRAM");
+NVACCEL_CNT(xeaccel_vm_unparked,      gCntVmUnparked,     "allocations answered with the surface's kept VRAM");
+NVACCEL_CNT(xeaccel_vm_park_released, gCntVmParkReleased, "kept VRAM released (resource freed or grown)");
+NVACCEL_CNT(xeaccel_res_new,          gCntResNew,         "NVResource objects created");
+NVACCEL_CNT(xeaccel_res_free,         gCntResFree,        "NVResource objects freed");
+NVACCEL_CNT(xeaccel_map_commit,       gCntMapCommit,      "GPU page-table commits (MAP_MEMORY_DMA ok)");
+NVACCEL_CNT(xeaccel_map_release,      gCntMapRelease,     "GPU page-table releases (UNMAP_ONLY)");
+NVACCEL_CNT(xeaccel_map_free,         gCntMapFree,        "GPU VA ranges freed (nvAccelGpuVaFree)");
+NVACCEL_CNT(xeaccel_iop_ok,           gCntIopOk,          "K3: display-pipe transactions copied to the panel");
+NVACCEL_CNT(xeaccel_iop_ok_h0,        gCntIopOkHead[0],   "frames copied to head 0's panel");
+NVACCEL_CNT(xeaccel_iop_ok_h1,        gCntIopOkHead[1],   "frames copied to head 1's panel");
+NVACCEL_CNT(xeaccel_iop_ok_h2,        gCntIopOkHead[2],   "frames copied to head 2's panel");
+NVACCEL_CNT(xeaccel_iop_ok_h3,        gCntIopOkHead[3],   "frames copied to head 3's panel");
+NVACCEL_CNT(xeaccel_iop_ok_h4,        gCntIopOkHead[4],   "frames copied to head 4 (an Intel built-in panel, NMIntelFB)");
+SYSCTL_UINT(_debug, OID_AUTO, xeaccel_heads_published, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gNvHeadsPublished, 0,
             "bit i = head i's framebuffer has published to the accelerator");
-SYSCTL_UINT(_debug, OID_AUTO, nvaccel_heads_registered, CTLFLAG_RD | CTLFLAG_LOCKED, &gNvHeadsRegistered, 0,
+SYSCTL_UINT(_debug, OID_AUTO, xeaccel_heads_registered, CTLFLAG_RD | CTLFLAG_LOCKED, &gNvHeadsRegistered, 0,
             "bit i = head i's framebuffer was handed to the display machine (found_framebuffer)");
-SYSCTL_UINT(_debug, OID_AUTO, nvaccel_heads_piped, CTLFLAG_RD | CTLFLAG_LOCKED, &gNvHeadsPiped, 0,
+SYSCTL_UINT(_debug, OID_AUTO, xeaccel_heads_piped, CTLFLAG_RD | CTLFLAG_LOCKED, &gNvHeadsPiped, 0,
             "bit i = head i has a display pipe that drives ITS OWN framebuffer (pipe+0x98 read back)");
-static_assert(kNvMaxFB == 5, "kNvMaxFB changed: add debug.nvaccel_iop_ok_h<i> for every new head");
-NVACCEL_CNT(nvaccel_iop_fail,         gCntIopFail,        "K3: transactions refused (see the capped iop: log lines)");
-NVACCEL_CNT(nvaccel_iop_empty,        gCntIopEmpty,       "K3: transactions with no plane (gamma/options only)");
-NVACCEL_CNT(nvaccel_iop_src_res,      gCntIopSrcRes,      "K3: frames sourced from our VRAM resource");
-NVACCEL_CNT(nvaccel_iop_src_surf,     gCntIopSrcSurf,     "K3: frames sourced from the IOSurface memory");
-NVACCEL_CNT(nvaccel_iop_blank,        gCntIopBlank,       "K6: frames copied whose 64 samples were all ONE colour (a blank frame)");
-NVACCEL_CNT(nvaccel_iop_multiplane,   gCntIopMultiPlane,  "I-120: transactions that carried a plane other than 0 (never copied)");
+static_assert(kNvMaxFB == 5, "kNvMaxFB changed: add debug.xeaccel_iop_ok_h<i> for every new head");
+NVACCEL_CNT(xeaccel_iop_fail,         gCntIopFail,        "K3: transactions refused (see the capped iop: log lines)");
+NVACCEL_CNT(xeaccel_iop_empty,        gCntIopEmpty,       "K3: transactions with no plane (gamma/options only)");
+NVACCEL_CNT(xeaccel_iop_src_res,      gCntIopSrcRes,      "K3: frames sourced from our VRAM resource");
+NVACCEL_CNT(xeaccel_iop_src_surf,     gCntIopSrcSurf,     "K3: frames sourced from the IOSurface memory");
+NVACCEL_CNT(xeaccel_iop_blank,        gCntIopBlank,       "K6: frames copied whose 64 samples were all ONE colour (a blank frame)");
+NVACCEL_CNT(xeaccel_iop_multiplane,   gCntIopMultiPlane,  "I-120: transactions that carried a plane other than 0 (never copied)");
 #ifdef NMX_XEGFX
-NVACCEL_CNT(nvaccel_xe_alias,         gCntXeAlias,        "I-120: writable surface mappings given to WindowServer");
-NVACCEL_CNT(nvaccel_xe_alias_refused, gCntXeAliasRefused, "I-120: surface mappings refused (no surface, or it would not map)");
-NVACCEL_CNT(nvaccel_xe_alias_live,    gCntXeAliasLive,    "I-120: surface mappings WindowServer still holds");
+NVACCEL_CNT(xeaccel_xe_alias,         gCntXeAlias,        "I-120: writable surface mappings given to WindowServer");
+NVACCEL_CNT(xeaccel_xe_alias_refused, gCntXeAliasRefused, "I-120: surface mappings refused (no surface, or it would not map)");
+NVACCEL_CNT(xeaccel_xe_alias_live,    gCntXeAliasLive,    "I-120: surface mappings WindowServer still holds");
 #endif
 static SInt64 gCntIopCopySkip;
-NVACCEL_CNT(nvaccel_iop_copy_skip,    gCntIopCopySkip,    "frames kept on the panel because the surface's newest pixels were not yet in system memory");
+NVACCEL_CNT(xeaccel_iop_copy_skip,    gCntIopCopySkip,    "frames kept on the panel because the surface's newest pixels were not yet in system memory");
 static int    gIopFlip = 0;
 static SInt64 gCntIopFlip, gCntIopFlipHome, gCntIopFlipNo[8];
-SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_flip, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gIopFlip, 0, "1 = scan the composited IOSurface out of its own VRAM (no copy)");
-NVACCEL_CNT(nvaccel_iop_flips,        gCntIopFlip,        "frames scanned out of the surface's own VRAM (zero copy)");
-NVACCEL_CNT(nvaccel_iop_flip_home,    gCntIopFlipHome,    "flips back to the boot scanout before a copied frame");
-NVACCEL_CNT(nvaccel_iop_flip_lock,    gCntIopFlipNo[3],   "copied because the accelerator lock was busy");
-NVACCEL_CNT(nvaccel_iop_flip_novram,  gCntIopFlipNo[4],   "copied because the surface has no RM VRAM");
-NVACCEL_CNT(nvaccel_iop_flip_stale,   gCntIopFlipNo[5],   "copied because system memory holds the newest copy");
-NVACCEL_CNT(nvaccel_iop_flip_refused, gCntIopFlipNo[7],   "copied because the framebuffer refused the flip");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_flip, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gIopFlip, 0, "1 = scan the composited IOSurface out of its own VRAM (no copy)");
+NVACCEL_CNT(xeaccel_iop_flips,        gCntIopFlip,        "frames scanned out of the surface's own VRAM (zero copy)");
+NVACCEL_CNT(xeaccel_iop_flip_home,    gCntIopFlipHome,    "flips back to the boot scanout before a copied frame");
+NVACCEL_CNT(xeaccel_iop_flip_lock,    gCntIopFlipNo[3],   "copied because the accelerator lock was busy");
+NVACCEL_CNT(xeaccel_iop_flip_novram,  gCntIopFlipNo[4],   "copied because the surface has no RM VRAM");
+NVACCEL_CNT(xeaccel_iop_flip_stale,   gCntIopFlipNo[5],   "copied because system memory holds the newest copy");
+NVACCEL_CNT(xeaccel_iop_flip_refused, gCntIopFlipNo[7],   "copied because the framebuffer refused the flip");
 static SInt64 gCntIopUnwritten, gCntIopCopyUnwritten;
-NVACCEL_CNT(nvaccel_iop_flip_unwritten, gCntIopUnwritten,     "copied because the family marked VRAM newest on a copy the plugin never wrote");
-NVACCEL_CNT(nvaccel_iop_copy_unwritten, gCntIopCopyUnwritten, "copied frames that skipped the page-off because the plugin never wrote the VRAM copy");
+NVACCEL_CNT(xeaccel_iop_flip_unwritten, gCntIopUnwritten,     "copied because the family marked VRAM newest on a copy the plugin never wrote");
+NVACCEL_CNT(xeaccel_iop_copy_unwritten, gCntIopCopyUnwritten, "copied frames that skipped the page-off because the plugin never wrote the VRAM copy");
 // The two decisions the display pipe makes from the family's validity bits, kept as pure functions so they can be
 // exercised outside the kernel (tools/test_iop_flip_gate.py). vramNewest is the family's bit (valid[6] & plane);
 // sysmemCurrent is valid[0] & plane; pluginWrote is nvAccelPluginWrote(): the resource's recorded write cookie equals the
@@ -2210,8 +2210,8 @@ static inline bool nvAccelIopCopyNeedsPageoff(bool sysmemCurrent, bool pluginWro
 static inline bool nvAccelPluginWrote(unsigned long long wroteCookie, unsigned long long allocCookie) { return wroteCookie != 0 && wroteCookie == allocCookie; }
 static bool nvAccelResPluginWrote(NVResource *res) { NVVidMemory *vm = res ? nvres_vidmem(res) : nullptr; return vm && nvAccelPluginWrote(res->fPluginWroteCookie, vm->fAllocationCookie); }
 static SInt64 gCntIopFlipHit, gCntIopFlipMiss;
-NVACCEL_CNT(nvaccel_iop_flip_hit,     gCntIopFlipHit,     "swaps resolved from the cache (no accelerator lock)");
-NVACCEL_CNT(nvaccel_iop_flip_miss,    gCntIopFlipMiss,    "swaps that resolved under the accelerator lock");
+NVACCEL_CNT(xeaccel_iop_flip_hit,     gCntIopFlipHit,     "swaps resolved from the cache (no accelerator lock)");
+NVACCEL_CNT(xeaccel_iop_flip_miss,    gCntIopFlipMiss,    "swaps that resolved under the accelerator lock");
 static int    gIopAsync = 1;
 
 /*
@@ -2292,24 +2292,24 @@ static bool nvSurfWaitReady(unsigned int id, unsigned waitMs)
     }
     return ready;
 }
-SYSCTL_INT(_debug, OID_AUTO, nvaccel_surface_gpu, CTLFLAG_RD | CTLFLAG_LOCKED, &gSurfGpuOn, 0, "1 = WindowServer swaps wait for GPU completion here (same value as nvaccel_surface_gpu_on)");
-SYSCTL_INT(_debug, OID_AUTO, nvaccel_surface_gpu_on, CTLFLAG_RW | CTLFLAG_LOCKED, &gSurfGpuOn, 0, "0 = WindowServer waits for its own composites again (the plugin re-asks every second)");
-NVACCEL_CNT(nvaccel_surface_gpu_marks,    gCntSurfMarks,    "pending/ready marks from WindowServer");
-NVACCEL_CNT(nvaccel_surface_gpu_waits,    gCntSurfWaits,    "swaps that waited here for their composite to finish");
-NVACCEL_CNT(nvaccel_surface_gpu_timeouts, gCntSurfTimeouts, "swaps whose composite did not finish within the wait (100 ms; Intel panel worker 1 s)");
-SYSCTL_INT(_debug, OID_AUTO, nvaccel_surface_gpu_wait_max_us, CTLFLAG_RD | CTLFLAG_LOCKED, &gSurfWaitMaxUs, 0, "longest swap wait for a composite, us");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_surface_gpu, CTLFLAG_RD | CTLFLAG_LOCKED, &gSurfGpuOn, 0, "1 = WindowServer swaps wait for GPU completion here (same value as xeaccel_surface_gpu_on)");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_surface_gpu_on, CTLFLAG_RW | CTLFLAG_LOCKED, &gSurfGpuOn, 0, "0 = WindowServer waits for its own composites again (the plugin re-asks every second)");
+NVACCEL_CNT(xeaccel_surface_gpu_marks,    gCntSurfMarks,    "pending/ready marks from WindowServer");
+NVACCEL_CNT(xeaccel_surface_gpu_waits,    gCntSurfWaits,    "swaps that waited here for their composite to finish");
+NVACCEL_CNT(xeaccel_surface_gpu_timeouts, gCntSurfTimeouts, "swaps whose composite did not finish within the wait (100 ms; Intel panel worker 1 s)");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_surface_gpu_wait_max_us, CTLFLAG_RD | CTLFLAG_LOCKED, &gSurfWaitMaxUs, 0, "longest swap wait for a composite, us");
 static SInt64 gCntIopAsync, gCntIopAsyncRefused, gCntIopAsyncDrop;
-SYSCTL_INT(_debug, OID_AUTO, nvaccel_iop_async, CTLFLAG_RW | CTLFLAG_LOCKED, &gIopAsync, 0, "1 = the swap runs on a thread call and completes through signalTransactionInterrupt (Apple's shape); 0 = the earlier synchronous flip");
-NVACCEL_CNT(nvaccel_iop_async_flips,   gCntIopAsync,        "swaps completed asynchronously");
-NVACCEL_CNT(nvaccel_iop_async_refused, gCntIopAsyncRefused, "async swaps NVKMS refused (that frame stayed off the panel)");
-NVACCEL_CNT(nvaccel_iop_async_drop,    gCntIopAsyncDrop,    "frames dropped because a flip was still in flight past a refresh period");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_async, CTLFLAG_RW | CTLFLAG_LOCKED, &gIopAsync, 0, "1 = the swap runs on a thread call and completes through signalTransactionInterrupt (Apple's shape); 0 = the earlier synchronous flip");
+NVACCEL_CNT(xeaccel_iop_async_flips,   gCntIopAsync,        "swaps completed asynchronously");
+NVACCEL_CNT(xeaccel_iop_async_refused, gCntIopAsyncRefused, "async swaps NVKMS refused (that frame stayed off the panel)");
+NVACCEL_CNT(xeaccel_iop_async_drop,    gCntIopAsyncDrop,    "frames dropped because a flip was still in flight past a refresh period");
 static SInt64 gCntIopLate;
-NVACCEL_CNT(nvaccel_iop_late,          gCntIopLate,         "frames kept on the panel because the previous flip had not reached it yet (framebuffer answered busy)");
+NVACCEL_CNT(xeaccel_iop_late,          gCntIopLate,         "frames kept on the panel because the previous flip had not reached it yet (framebuffer answered busy)");
 static int gCrcHead = 0;
-SYSCTL_INT(_debug, OID_AUTO, nvaccel_crc_head, CTLFLAG_RW | CTLFLAG_LOCKED, &gCrcHead, 0, "b85k-crc: which head debug.nvaccel_crc reads");
-static int nvaccel_crc_sysctl SYSCTL_HANDLER_ARGS;
-SYSCTL_PROC(_debug, OID_AUTO, nvaccel_crc, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0, nvaccel_crc_sysctl, "I",
-            "b85k-crc: display CRC32 of what head nvaccel_crc_head is showing (0 = unavailable)");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_crc_head, CTLFLAG_RW | CTLFLAG_LOCKED, &gCrcHead, 0, "b85k-crc: which head debug.xeaccel_crc reads");
+static int xeaccel_crc_sysctl SYSCTL_HANDLER_ARGS;
+SYSCTL_PROC(_debug, OID_AUTO, xeaccel_crc, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0, xeaccel_crc_sysctl, "I",
+            "b85k-crc: display CRC32 of what head xeaccel_crc_head is showing (0 = unavailable)");
 static bool gSysctlInstalled = false;
 static void nvaccelInstallSysctl(void)
 {
@@ -2325,60 +2325,60 @@ static void nvaccelInstallSysctl(void)
 #endif
     sysctl_register_oid(&sysctl__debug_nvaccelfb);
 #ifndef NMX_ACCEL
-    sysctl_register_oid(&sysctl__debug_nvaccel_headless);
+    sysctl_register_oid(&sysctl__debug_xeaccel_headless);
 #endif
-    sysctl_register_oid(&sysctl__debug_nvaccel_vm_alloc);       sysctl_register_oid(&sysctl__debug_nvaccel_vm_alloc_bytes);
-    sysctl_register_oid(&sysctl__debug_nvaccel_vm_dealloc);     sysctl_register_oid(&sysctl__debug_nvaccel_vm_dealloc_bytes);
-    sysctl_register_oid(&sysctl__debug_nvaccel_vm_refused);
-    sysctl_register_oid(&sysctl__debug_nvaccel_vm_sticky);
-    sysctl_register_oid(&sysctl__debug_nvaccel_vm_parked);      sysctl_register_oid(&sysctl__debug_nvaccel_vm_unparked);
-    sysctl_register_oid(&sysctl__debug_nvaccel_vm_park_released);
-    sysctl_register_oid(&sysctl__debug_nvaccel_res_new);        sysctl_register_oid(&sysctl__debug_nvaccel_res_free);
-    sysctl_register_oid(&sysctl__debug_nvaccel_map_commit);     sysctl_register_oid(&sysctl__debug_nvaccel_map_release);
-    sysctl_register_oid(&sysctl__debug_nvaccel_map_free);
-    sysctl_register_oid(&sysctl__debug_nvaccel_iop);
-    sysctl_register_oid(&sysctl__debug_nvaccel_iop_ok);         sysctl_register_oid(&sysctl__debug_nvaccel_iop_fail);
-    sysctl_register_oid(&sysctl__debug_nvaccel_iop_empty);
-    sysctl_register_oid(&sysctl__debug_nvaccel_iop_src_res);    sysctl_register_oid(&sysctl__debug_nvaccel_iop_src_surf);
-    sysctl_register_oid(&sysctl__debug_nvaccel_iop_blank); sysctl_register_oid(&sysctl__debug_nvaccel_iop_multiplane);
+    sysctl_register_oid(&sysctl__debug_xeaccel_vm_alloc);       sysctl_register_oid(&sysctl__debug_xeaccel_vm_alloc_bytes);
+    sysctl_register_oid(&sysctl__debug_xeaccel_vm_dealloc);     sysctl_register_oid(&sysctl__debug_xeaccel_vm_dealloc_bytes);
+    sysctl_register_oid(&sysctl__debug_xeaccel_vm_refused);
+    sysctl_register_oid(&sysctl__debug_xeaccel_vm_sticky);
+    sysctl_register_oid(&sysctl__debug_xeaccel_vm_parked);      sysctl_register_oid(&sysctl__debug_xeaccel_vm_unparked);
+    sysctl_register_oid(&sysctl__debug_xeaccel_vm_park_released);
+    sysctl_register_oid(&sysctl__debug_xeaccel_res_new);        sysctl_register_oid(&sysctl__debug_xeaccel_res_free);
+    sysctl_register_oid(&sysctl__debug_xeaccel_map_commit);     sysctl_register_oid(&sysctl__debug_xeaccel_map_release);
+    sysctl_register_oid(&sysctl__debug_xeaccel_map_free);
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop);
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop_ok);         sysctl_register_oid(&sysctl__debug_xeaccel_iop_fail);
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop_empty);
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop_src_res);    sysctl_register_oid(&sysctl__debug_xeaccel_iop_src_surf);
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop_blank); sysctl_register_oid(&sysctl__debug_xeaccel_iop_multiplane);
 #ifdef NMX_XEGFX
-    sysctl_register_oid(&sysctl__debug_nvaccel_xe_alias); sysctl_register_oid(&sysctl__debug_nvaccel_xe_alias_refused); sysctl_register_oid(&sysctl__debug_nvaccel_xe_alias_live);
+    sysctl_register_oid(&sysctl__debug_xeaccel_xe_alias); sysctl_register_oid(&sysctl__debug_xeaccel_xe_alias_refused); sysctl_register_oid(&sysctl__debug_xeaccel_xe_alias_live);
 #endif
-      sysctl_register_oid(&sysctl__debug_nvaccel_iop_copy_skip);
+      sysctl_register_oid(&sysctl__debug_xeaccel_iop_copy_skip);
 #ifdef NMX_XEGFX
     nvXeVblSysctls();
 #endif
-    sysctl_register_oid(&sysctl__debug_nvaccel_iop_flip);       sysctl_register_oid(&sysctl__debug_nvaccel_iop_flips);
-    sysctl_register_oid(&sysctl__debug_nvaccel_iop_flip_home);  sysctl_register_oid(&sysctl__debug_nvaccel_iop_flip_lock);
-    sysctl_register_oid(&sysctl__debug_nvaccel_iop_flip_novram); sysctl_register_oid(&sysctl__debug_nvaccel_iop_flip_stale);
-    sysctl_register_oid(&sysctl__debug_nvaccel_iop_flip_unwritten); sysctl_register_oid(&sysctl__debug_nvaccel_iop_copy_unwritten);
-    sysctl_register_oid(&sysctl__debug_nvaccel_iop_flip_refused);
-    sysctl_register_oid(&sysctl__debug_nvaccel_crc_head);       sysctl_register_oid(&sysctl__debug_nvaccel_crc);
-    sysctl_register_oid(&sysctl__debug_nvaccel_iop_flip_hit);   sysctl_register_oid(&sysctl__debug_nvaccel_iop_flip_miss);
-    sysctl_register_oid(&sysctl__debug_nvaccel_iop_async);      sysctl_register_oid(&sysctl__debug_nvaccel_iop_async_flips);
-    { extern struct sysctl_oid sysctl__debug_nvaccel_svdiag; sysctl_register_oid(&sysctl__debug_nvaccel_svdiag); }
-    sysctl_register_oid(&sysctl__debug_nvaccel_surface_gpu);    sysctl_register_oid(&sysctl__debug_nvaccel_surface_gpu_on);
-    sysctl_register_oid(&sysctl__debug_nvaccel_surface_gpu_marks); sysctl_register_oid(&sysctl__debug_nvaccel_surface_gpu_waits);
-    sysctl_register_oid(&sysctl__debug_nvaccel_surface_gpu_timeouts); sysctl_register_oid(&sysctl__debug_nvaccel_surface_gpu_wait_max_us);
-    sysctl_register_oid(&sysctl__debug_nvaccel_iop_async_refused); sysctl_register_oid(&sysctl__debug_nvaccel_iop_async_drop);
-    sysctl_register_oid(&sysctl__debug_nvaccel_iop_late);
-    sysctl_register_oid(&sysctl__debug_nvaccel_iop_ok_h0);      sysctl_register_oid(&sysctl__debug_nvaccel_iop_ok_h1);
-    sysctl_register_oid(&sysctl__debug_nvaccel_iop_ok_h2);      sysctl_register_oid(&sysctl__debug_nvaccel_iop_ok_h3);
-    sysctl_register_oid(&sysctl__debug_nvaccel_iop_ok_h4);      sysctl_register_oid(&sysctl__debug_nvaccel_igpu);
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop_flip);       sysctl_register_oid(&sysctl__debug_xeaccel_iop_flips);
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop_flip_home);  sysctl_register_oid(&sysctl__debug_xeaccel_iop_flip_lock);
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop_flip_novram); sysctl_register_oid(&sysctl__debug_xeaccel_iop_flip_stale);
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop_flip_unwritten); sysctl_register_oid(&sysctl__debug_xeaccel_iop_copy_unwritten);
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop_flip_refused);
+    sysctl_register_oid(&sysctl__debug_xeaccel_crc_head);       sysctl_register_oid(&sysctl__debug_xeaccel_crc);
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop_flip_hit);   sysctl_register_oid(&sysctl__debug_xeaccel_iop_flip_miss);
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop_async);      sysctl_register_oid(&sysctl__debug_xeaccel_iop_async_flips);
+    { extern struct sysctl_oid sysctl__debug_xeaccel_svdiag; sysctl_register_oid(&sysctl__debug_xeaccel_svdiag); }
+    sysctl_register_oid(&sysctl__debug_xeaccel_surface_gpu);    sysctl_register_oid(&sysctl__debug_xeaccel_surface_gpu_on);
+    sysctl_register_oid(&sysctl__debug_xeaccel_surface_gpu_marks); sysctl_register_oid(&sysctl__debug_xeaccel_surface_gpu_waits);
+    sysctl_register_oid(&sysctl__debug_xeaccel_surface_gpu_timeouts); sysctl_register_oid(&sysctl__debug_xeaccel_surface_gpu_wait_max_us);
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop_async_refused); sysctl_register_oid(&sysctl__debug_xeaccel_iop_async_drop);
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop_late);
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop_ok_h0);      sysctl_register_oid(&sysctl__debug_xeaccel_iop_ok_h1);
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop_ok_h2);      sysctl_register_oid(&sysctl__debug_xeaccel_iop_ok_h3);
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop_ok_h4);      sysctl_register_oid(&sysctl__debug_xeaccel_igpu);
 #ifdef NMX_XEGFX
-    { extern struct sysctl_oid sysctl__debug_nvaccel_scanout_copies; sysctl_register_oid(&sysctl__debug_nvaccel_scanout_copies); }
-    { extern struct sysctl_oid sysctl__debug_nvaccel_scanout_last_us, sysctl__debug_nvaccel_scanout_max_us,
-          sysctl__debug_nvaccel_scanout_sum_us, sysctl__debug_nvaccel_scanout_self;
-      sysctl_register_oid(&sysctl__debug_nvaccel_scanout_last_us); sysctl_register_oid(&sysctl__debug_nvaccel_scanout_max_us);
-      sysctl_register_oid(&sysctl__debug_nvaccel_scanout_sum_us);  sysctl_register_oid(&sysctl__debug_nvaccel_scanout_self); }
-    { extern struct sysctl_oid sysctl__debug_nvaccel_pipe_init, sysctl__debug_nvaccel_pipe_validate,
-          sysctl__debug_nvaccel_pipe_complete, sysctl__debug_nvaccel_pipe_perform;
-      sysctl_register_oid(&sysctl__debug_nvaccel_pipe_init);     sysctl_register_oid(&sysctl__debug_nvaccel_pipe_validate);
-      sysctl_register_oid(&sysctl__debug_nvaccel_pipe_complete); sysctl_register_oid(&sysctl__debug_nvaccel_pipe_perform); }
+    { extern struct sysctl_oid sysctl__debug_xeaccel_scanout_copies; sysctl_register_oid(&sysctl__debug_xeaccel_scanout_copies); }
+    { extern struct sysctl_oid sysctl__debug_xeaccel_scanout_last_us, sysctl__debug_xeaccel_scanout_max_us,
+          sysctl__debug_xeaccel_scanout_sum_us, sysctl__debug_xeaccel_scanout_self;
+      sysctl_register_oid(&sysctl__debug_xeaccel_scanout_last_us); sysctl_register_oid(&sysctl__debug_xeaccel_scanout_max_us);
+      sysctl_register_oid(&sysctl__debug_xeaccel_scanout_sum_us);  sysctl_register_oid(&sysctl__debug_xeaccel_scanout_self); }
+    { extern struct sysctl_oid sysctl__debug_xeaccel_pipe_init, sysctl__debug_xeaccel_pipe_validate,
+          sysctl__debug_xeaccel_pipe_complete, sysctl__debug_xeaccel_pipe_perform;
+      sysctl_register_oid(&sysctl__debug_xeaccel_pipe_init);     sysctl_register_oid(&sysctl__debug_xeaccel_pipe_validate);
+      sysctl_register_oid(&sysctl__debug_xeaccel_pipe_complete); sysctl_register_oid(&sysctl__debug_xeaccel_pipe_perform); }
     nvXeTraceStart();
 #endif
-    sysctl_register_oid(&sysctl__debug_nvaccel_heads_published); sysctl_register_oid(&sysctl__debug_nvaccel_heads_registered);
-    sysctl_register_oid(&sysctl__debug_nvaccel_heads_piped);
+    sysctl_register_oid(&sysctl__debug_xeaccel_heads_published); sysctl_register_oid(&sysctl__debug_xeaccel_heads_registered);
+    sysctl_register_oid(&sysctl__debug_xeaccel_heads_piped);
     gSysctlInstalled = true;
     ALOG("sysctl debug.nvaccelfb installed -- `sudo sysctl -w debug.nvaccelfb=1` registers the framebuffer");
 #endif
@@ -2527,9 +2527,9 @@ static unsigned gNVSVOk, gNVSVRefused;
 static inline void nvSVZero(void *p, unsigned long n) { volatile unsigned char *b = (volatile unsigned char *)p; while (n--) *b++ = 0; }
 
 static unsigned gNVSVDirty, gNVSVDirtyRefused, gNVSVPageoff, gNVSVPageoffFail;
-// sysctl debug.nvaccel_svdiag=N logs the next N surface dirty marks and page-offs (surface, result, path); 0 = off
+// sysctl debug.xeaccel_svdiag=N logs the next N surface dirty marks and page-offs (surface, result, path); 0 = off
 static int gSVDiag;
-SYSCTL_INT(_debug, OID_AUTO, nvaccel_svdiag, CTLFLAG_RW | CTLFLAG_LOCKED, &gSVDiag, 0, "log the next N surface dirty marks and page-offs");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_svdiag, CTLFLAG_RW | CTLFLAG_LOCKED, &gSVDiag, 0, "log the next N surface dirty marks and page-offs");
 static bool nvSVDiag() { return gSVDiag > 0 && OSDecrementAtomic(&gSVDiag) > 0; }
 static unsigned nvAccelSurfDirty(void *cache, NVResource *res, unsigned plane)
 {
@@ -2893,7 +2893,7 @@ static void nvAccelIopAsyncRun(void *p0, void *)
                                                      (unsigned)rr, e->f.flipResult, head); }
         if (++gIopAsyncRefuseRun >= 3 && gIopAsync) {
             gIopAsync = 0;
-            ALOG("iop: b89k 3 async refusals in a row -- debug.nvaccel_iop_async=0 (synchronous flip, which copies on refusal)");
+            ALOG("iop: b89k 3 async refusals in a row -- debug.xeaccel_iop_async=0 (synchronous flip, which copies on refusal)");
         }
         ((OSObject *)s)->release();
     }
@@ -3016,7 +3016,7 @@ static bool nvAccelIopFlip(IOService *fb, unsigned head, IOSurface *s, void *pip
              (long long)n + 1, head, s->getSurfaceID(), W, H, P, f.flipResult);
     return true;
 }
-static int nvaccel_crc_sysctl SYSCTL_HANDLER_ARGS
+static int xeaccel_crc_sysctl SYSCTL_HANDLER_ARGS
 {
     unsigned v = 0;
     NVAccel *a = NVAccel::gAccel;
@@ -3331,21 +3331,21 @@ static unsigned nvScanoutCopies = 0;
 #ifdef NMX_XEGFX
 // over XeGfx this copy is how WindowServer's frames reach the panel (N-254), not a bring-up probe: no cap, counted
 static SInt64 gCntScanoutCopies;
-SYSCTL_QUAD(_debug, OID_AUTO, nvaccel_scanout_copies, CTLFLAG_RD | CTLFLAG_LOCKED, &gCntScanoutCopies,
+SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_scanout_copies, CTLFLAG_RD | CTLFLAG_LOCKED, &gCntScanoutCopies,
             "composited frames copied onto the boot framebuffer by the swap path");
 // the copy runs on ws_main_thread, so its cost is WindowServer's frame time: last, max, total in us, and self-copies skipped
 static SInt64 gScanoutLastUs, gScanoutMaxUs, gScanoutSumUs, gCntScanoutSelf;
-SYSCTL_QUAD(_debug, OID_AUTO, nvaccel_scanout_last_us, CTLFLAG_RD | CTLFLAG_LOCKED, &gScanoutLastUs, "last scanout copy, us");
-SYSCTL_QUAD(_debug, OID_AUTO, nvaccel_scanout_max_us, CTLFLAG_RD | CTLFLAG_LOCKED, &gScanoutMaxUs, "slowest scanout copy, us");
-SYSCTL_QUAD(_debug, OID_AUTO, nvaccel_scanout_sum_us, CTLFLAG_RD | CTLFLAG_LOCKED, &gScanoutSumUs, "all scanout copies, us");
-SYSCTL_QUAD(_debug, OID_AUTO, nvaccel_scanout_self, CTLFLAG_RD | CTLFLAG_LOCKED, &gCntScanoutSelf,
+SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_scanout_last_us, CTLFLAG_RD | CTLFLAG_LOCKED, &gScanoutLastUs, "last scanout copy, us");
+SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_scanout_max_us, CTLFLAG_RD | CTLFLAG_LOCKED, &gScanoutMaxUs, "slowest scanout copy, us");
+SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_scanout_sum_us, CTLFLAG_RD | CTLFLAG_LOCKED, &gScanoutSumUs, "all scanout copies, us");
+SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_scanout_self, CTLFLAG_RD | CTLFLAG_LOCKED, &gCntScanoutSelf,
             "swaps whose source was the scanout itself (copy skipped)");
 // how far CoreDisplay gets with the display pipe (thanhnndev: it submits transactions only after AGDC 0x2001 is accepted)
 SInt64 gCntPipeInit, gCntPipeValidate, gCntPipeComplete, gCntPipePerform;
-SYSCTL_QUAD(_debug, OID_AUTO, nvaccel_pipe_init, CTLFLAG_RD | CTLFLAG_LOCKED, &gCntPipeInit, "NVDisplayPipe::initFramebufferResource calls");
-SYSCTL_QUAD(_debug, OID_AUTO, nvaccel_pipe_validate, CTLFLAG_RD | CTLFLAG_LOCKED, &gCntPipeValidate, "validateTransaction calls");
-SYSCTL_QUAD(_debug, OID_AUTO, nvaccel_pipe_complete, CTLFLAG_RD | CTLFLAG_LOCKED, &gCntPipeComplete, "isTransactionComplete calls");
-SYSCTL_QUAD(_debug, OID_AUTO, nvaccel_pipe_perform, CTLFLAG_RD | CTLFLAG_LOCKED, &gCntPipePerform, "performTransaction calls");
+SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_pipe_init, CTLFLAG_RD | CTLFLAG_LOCKED, &gCntPipeInit, "NVDisplayPipe::initFramebufferResource calls");
+SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_pipe_validate, CTLFLAG_RD | CTLFLAG_LOCKED, &gCntPipeValidate, "validateTransaction calls");
+SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_pipe_complete, CTLFLAG_RD | CTLFLAG_LOCKED, &gCntPipeComplete, "isTransactionComplete calls");
+SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_pipe_perform, CTLFLAG_RD | CTLFLAG_LOCKED, &gCntPipePerform, "performTransaction calls");
 #endif
 #ifdef NMX_XEGFX
 // Every 5 s the counters go to XeGfx's NVRAM trace (xegfx-accel) when they changed: N-258 and N-260 froze with the

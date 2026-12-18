@@ -97,7 +97,7 @@ static void nvmtl_surface_register_writes(NVMTLCommandBuffer *cb) {
 // marked pending when it commits and ready when the GPU has finished it, and the swap waits for that in the kernel, off
 // WindowServer's thread (NVIDIA completes flips on the display's flip event, never in the compositor). The marks go
 // through NVK's surface escape because WindowServer's sandbox denies sysctl writes. A mark the kernel does not take (an
-// older NVAccel, debug.nvaccel_surface_gpu_on=0) keeps WindowServer's own wait; that answer is re-read every second.
+// older NVAccel, debug.xeaccel_surface_gpu_on=0) keeps WindowServer's own wait; that answer is re-read every second.
 static _Atomic int nvmtl_ws_marks_on = -1;
 static _Atomic uint64_t nvmtl_ws_marks_checked;
 BOOL nvmtl_ws_kernel_waits(void) {

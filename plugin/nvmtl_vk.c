@@ -2891,7 +2891,7 @@ static int nvmtl_vk_image_create_typed_lifetime_body(uint32_t w, uint32_t h, uin
 }
 #include <sys/sysctl.h>
 /* A GPU with no display of its own (laptops whose screen is on the Intel or AMD GPU; the kernel sets
-   debug.nvaccel_headless) hands frames to that GPU's WindowServer, which reads an IOSurface from system memory and
+   debug.xeaccel_headless) hands frames to that GPU's WindowServer, which reads an IOSurface from system memory and
    cannot page our VRAM copy off. Apple's two-GPU Macs copy the discrete GPU's frames the same way. So on such a GPU,
    IOSurface textures are private per process and copied out after every GPU write. */
 static int nvmtl_gpu_headless(void)
@@ -2899,7 +2899,7 @@ static int nvmtl_gpu_headless(void)
     static int h = -1;
     /* AMD/Intel (NMXAccel): WindowServer draws into NMXGPU's framebuffer, so this device is always an app-only GPU */
     if (h < 0 && nvmtl_vk_vendor() != 0x10de) { h = 1; nvlog("AMD/Intel GPU: IOSurfaces are copied out to system memory"); }
-    if (h < 0) { int v = 0; size_t n = sizeof v; h = sysctlbyname("debug.nvaccel_headless", &v, &n, NULL, 0) == 0 && v;
+    if (h < 0) { int v = 0; size_t n = sizeof v; h = sysctlbyname("debug.xeaccel_headless", &v, &n, NULL, 0) == 0 && v;
                  if (h) nvlog("headless GPU: the display belongs to another GPU - IOSurfaces are copied out to system memory"); }
     return h;
 }

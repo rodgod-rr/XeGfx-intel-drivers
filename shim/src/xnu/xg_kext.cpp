@@ -713,7 +713,7 @@ xg_boot_wait_fb_open(void)
 static bool
 xg_boot_publish_display_services(void)
 {
-	if (!xg_boot_set("debug.xegfx_agdc_k5", 1) || !xg_boot_set("debug.nvaccel_iop", 1) ||
+	if (!xg_boot_set("debug.xegfx_agdc_k5", 1) || !xg_boot_set("debug.xeaccel_iop", 1) ||
 	    !xg_boot_set("debug.xegfx_agdc", 1))
 		return false;
 	for (int i = 0; i < 1500; i++) {

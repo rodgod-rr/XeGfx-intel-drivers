@@ -15,10 +15,10 @@ kmutil showloaded 2>/dev/null | grep -vE 'com\.apple\.(iokit|driver|kpi|kec|file
 s() { sysctl -n "$1" 2>/dev/null; }
 bons=0; ws0=; case "$BA" in *" xegfxboot=1 "*) NAT=1;; *) NAT=;; esac
 for i in $(seq 1 720); do
-  ws=$(pgrep -x WindowServer | head -1); q=$(s debug.nvaccel_iop_ok)
+  ws=$(pgrep -x WindowServer | head -1); q=$(s debug.xeaccel_iop_ok)
   sysctl -b debug.xegfx_log > "$D/xegfx.log.n" 2>/dev/null && mv -f "$D/xegfx.log.n" "$D/xegfx.log"
   ruim=$(grep -aciE 'GPU HANG|wedged|resetting' "$D/xegfx.log" 2>/dev/null)
-  diz "estagio=$(s debug.xegfx_stage) quadros=$q falhas=$(s debug.nvaccel_iop_fail) windowserver=$ws hang=${ruim:-0}"
+  diz "estagio=$(s debug.xegfx_stage) quadros=$q falhas=$(s debug.xeaccel_iop_fail) windowserver=$ws hang=${ruim:-0}"
   dmesg > "$D/dmesg.n" 2>/dev/null && mv -f "$D/dmesg.n" "$D/dmesg.txt"
   if [ -n "$NAT" ]; then
     if [ -n "$ws" ] && [ "$ws" = "$ws0" ] && [ "${q:-0}" -ge 60 ] && [ "${ruim:-0}" = 0 ]; then bons=$((bons+1)); else bons=0; fi

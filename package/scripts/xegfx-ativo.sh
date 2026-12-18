@@ -69,8 +69,8 @@ if [ -n "$NATIVO" ]; then
   ate 90 "ioreg -r -c XeGfxBoot -d1 | grep XeGfxBootTimes" || voltar "o boot nativo não terminou"
   diz "boot nativo: $(ioreg -r -c XeGfxBoot -d1 | sed -n 's/.*"XeGfxBootTimes" = "\(.*\)"/\1/p'); WindowServer $(pgrep -x WindowServer)"
   ioreg -r -c XeGfxBoot -d1 | grep 'stages 7 .*armed 1' >/dev/null || voltar "o boot nativo falhou"
-  if ! ate 25 '[ $(sysctl -n debug.nvaccel_iop_ok) -ge 60 ]'; then
-    diz "NATIVO SEM QUADROS ($(sysctl -n debug.nvaccel_iop_ok)): reiniciando o WindowServer"
+  if ! ate 25 '[ $(sysctl -n debug.xeaccel_iop_ok) -ge 60 ]'; then
+    diz "NATIVO SEM QUADROS ($(sysctl -n debug.xeaccel_iop_ok)): reiniciando o WindowServer"
     reinicia_windowserver
   fi
 else
@@ -99,7 +99,7 @@ ate 15 'sysctl debug.xegfx_agdc=1 && [ $(sysctl -n debug.xegfx_agdc) = 1 ]' || v
 # nvaccelfb=3: registra a tela COM o recurso de scanout; no nível 1 o pipe fica inativo e a tela congela
 ate 30 'ioreg -c NMXAccel -r -d1 | grep NMXAccel && sysctl -n debug.nvaccelfb' || voltar "o acelerador não apareceu"
 sleep 2
-sysctl debug.nvaccel_iop=1 >> "$R/ativo.log" 2>&1
+sysctl debug.xeaccel_iop=1 >> "$R/ativo.log" 2>&1
 sysctl debug.nvaccelfb=3 >> "$R/ativo.log" 2>&1
 ate 30 '[ $(sysctl -n debug.nvaccelfb) = 1 ]' || voltar "o acelerador não assumiu a tela"
 sleep 1
@@ -110,8 +110,8 @@ fi
 quadros=0
 for i in $(seq 1 12); do
   sleep 5
-  quadros=$(sysctl -n debug.nvaccel_iop_ok 2>/dev/null || echo 0)
-  diz "t=$((i*5))s quadros=$quadros falhas=$(sysctl -n debug.nvaccel_iop_fail) windowserver=$(pgrep -x WindowServer)"
+  quadros=$(sysctl -n debug.xeaccel_iop_ok 2>/dev/null || echo 0)
+  diz "t=$((i*5))s quadros=$quadros falhas=$(sysctl -n debug.xeaccel_iop_fail) windowserver=$(pgrep -x WindowServer)"
   dmesg > "$R/dmesg.txt"
   [ "$quadros" -gt 0 ] && break
 done
@@ -120,7 +120,7 @@ done
 # confirma depois de 3 min com quadros andando e sem hang no driver
 for i in $(seq 1 12); do
   sleep 15
-  q=$(sysctl -n debug.nvaccel_iop_ok)
+  q=$(sysctl -n debug.xeaccel_iop_ok)
   ruim=$(sysctl -b debug.xegfx_log 2>/dev/null | grep -aciE 'GPU HANG|wedged|resetting')
   diz "confirmando $((i*15))s quadros=$q hang_no_driver=$ruim windowserver=$(pgrep -x WindowServer)"
   sysctl -b debug.xegfx_log > "$R/log-driver.txt" 2>/dev/null
