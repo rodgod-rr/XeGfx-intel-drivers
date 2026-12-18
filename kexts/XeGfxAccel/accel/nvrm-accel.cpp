@@ -246,9 +246,77 @@ static IOService *gXeSurfRoot;
 static IOLock *gXeMapLock;
 static SInt64 gCntXeAlias, gCntXeAliasRefused, gCntXeAliasLive;
 static bool nvXeIsWindowServer(void) { char nm[32] = { 0 }; proc_selfname(nm, sizeof nm); return !strcmp(nm, "WindowServer"); }
+// App Sandbox apps (QuickTime, Safari, Preview) may not open /dev/dri at all, but system.sb lets them open any user
+// client of an IOAccelerator, as NullMoth's NVK reaches NVIDIA's RM with no node either. Selector 5 opens a render
+// node by name for them and selector 6 closes it; whatever the process leaves open closes with the client.
+#define XG_DRM_MAX_OPEN 64
+static IOService *nvXeResident(void) {
+    static IOService *res;
+    if (!res) { OSDictionary *m = IOService::serviceMatching("XeGfxResident"); if (m) { res = IOService::waitForMatchingService(m, 1000ULL * 1000 * 1000); m->release(); } }
+    return res;
+}
+static int nvXeDrmCall(const char *fn, void *p1, void *p2) {
+    IOService *res = nvXeResident();
+    if (!res) return ENXIO;
+    int err = EIO;
+    const OSSymbol *s = OSSymbol::withCStringNoCopy(fn);
+    IOReturn r = s ? res->callPlatformFunction(s, false, p1, p2, nullptr, &err) : kIOReturnNoMemory;
+    if (s) s->release();
+    return r == kIOReturnSuccess ? err : EIO;
+}
+static SInt64 gCntXeNodeless;
 class IOAccelXeGfxDRMClient : public IOUserClient {
     OSDeclareDefaultStructors(IOAccelXeGfxDRMClient)
     OSArray *fMaps = nullptr;
+    IOLock *fOpenLock = nullptr;
+    int fOpen[XG_DRM_MAX_OPEN];
+    unsigned fNOpen = 0;
+    IOReturn nodeOpen(IOExternalMethodArguments *a) {
+        char node[64] = { 0 };
+        if (a->scalarOutputCount != 2 || !a->structureInput || a->structureInputSize == 0 || a->structureInputSize > sizeof node)
+            return kIOReturnBadArgument;
+        memcpy(node, a->structureInput, a->structureInputSize);
+        node[sizeof node - 1] = 0;
+        if (!fOpenLock) { IOLock *l = IOLockAlloc(); if (!l || !OSCompareAndSwapPtr(nullptr, l, &fOpenLock)) { if (l) IOLockFree(l); } }
+        if (!fOpenLock) return kIOReturnNoMemory;
+        IOLockLock(fOpenLock);
+        const bool room = fNOpen < XG_DRM_MAX_OPEN;
+        IOLockUnlock(fOpenLock);
+        int minor = -1, err = room ? nvXeDrmCall("xgDrmOpen", node, &minor) : EMFILE;
+        if (err == 0) {
+            IOLockLock(fOpenLock);
+            if (fNOpen < XG_DRM_MAX_OPEN) fOpen[fNOpen++] = minor; else err = EMFILE;
+            IOLockUnlock(fOpenLock);
+            if (err) nvXeDrmCall("xgDrmClose", (void *)(uintptr_t)minor, nullptr);
+        }
+        const SInt64 n = err ? 0 : OSAddAtomic64(1, &gCntXeNodeless);
+        if (err || n < 8 || (n & 0xff) == 0) { char nm[32] = { 0 }; proc_selfname(nm, sizeof nm);
+            ALOG("nodeless DRM open of %s for %s (pid %d) -> %s errno %d (#%lld)", node, nm, proc_selfpid(), err ? "refused" : "minor", err ? err : minor, (long long)n + 1); }
+        a->scalarOutput[0] = err ? 0 : (uint64_t)minor;
+        a->scalarOutput[1] = (uint64_t)err;
+        return kIOReturnSuccess;
+    }
+    int nodeClose(int minor) {
+        bool mine = false;
+        if (fOpenLock) {
+            IOLockLock(fOpenLock);
+            for (unsigned i = 0; i < fNOpen; i++)
+                if (fOpen[i] == minor) { fOpen[i] = fOpen[--fNOpen]; mine = true; break; }
+            IOLockUnlock(fOpenLock);
+        }
+        return mine ? nvXeDrmCall("xgDrmClose", (void *)(uintptr_t)minor, nullptr) : EBADF;
+    }
+    void nodeCloseAll() {
+        for (;;) {
+            int minor;
+            if (!fOpenLock) return;
+            IOLockLock(fOpenLock);
+            if (!fNOpen) { IOLockUnlock(fOpenLock); return; }
+            minor = fOpen[--fNOpen];
+            IOLockUnlock(fOpenLock);
+            nvXeDrmCall("xgDrmClose", (void *)(uintptr_t)minor, nullptr);
+        }
+    }
     IOReturn surfAlias(uint32_t id, uint64_t *addr, uint64_t *len) {
         if (!nvXeIsWindowServer() || !id) return kIOReturnNotPermitted;
         if (!gXeMapLock) { IOLock *l = IOLockAlloc(); if (!l || !OSCompareAndSwapPtr(nullptr, l, &gXeMapLock)) { if (l) IOLockFree(l); } }
@@ -288,10 +356,12 @@ class IOAccelXeGfxDRMClient : public IOUserClient {
     }
 public:
     void free() APPLE_KEXT_OVERRIDE {
+        nodeCloseAll();
+        if (fOpenLock) { IOLockFree(fOpenLock); fOpenLock = nullptr; }
         if (fMaps) { OSAddAtomic64(-(SInt64)fMaps->getCount(), &gCntXeAliasLive); fMaps->release(); fMaps = nullptr; }
         IOUserClient::free();
     }
-    IOReturn clientClose() APPLE_KEXT_OVERRIDE { terminate(); return kIOReturnSuccess; }
+    IOReturn clientClose() APPLE_KEXT_OVERRIDE { nodeCloseAll(); terminate(); return kIOReturnSuccess; }
     IOReturn externalMethod(uint32_t sel, IOExternalMethodArguments *a, IOExternalMethodDispatch *,
                             OSObject *, void *) APPLE_KEXT_OVERRIDE {
         static IOService *res;
@@ -320,6 +390,13 @@ public:
         if (sel == 3) {
             if (a->scalarInputCount != 1) return kIOReturnBadArgument;
             return surfUnalias(a->scalarInput[0]);
+        }
+        // selector 5: open a node by name (structure: "dri/renderD128") -> minor, errno; 6 closes it (minor -> errno)
+        if (sel == 5) return nodeOpen(a);
+        if (sel == 6) {
+            if (a->scalarInputCount != 1 || a->scalarOutputCount != 1) return kIOReturnBadArgument;
+            a->scalarOutput[0] = (uint64_t)nodeClose((int)a->scalarInput[0]);
+            return kIOReturnSuccess;
         }
         if (sel != 0 || a->scalarInputCount != 3 || a->scalarOutputCount != 1) return kIOReturnBadArgument;
         if (!res) { OSDictionary *m = serviceMatching("XeGfxResident"); if (m) res = waitForMatchingService(m, 1000ULL * 1000 * 1000); }

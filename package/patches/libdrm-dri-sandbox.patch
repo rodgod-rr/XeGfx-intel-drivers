@@ -141,3 +141,175 @@
  
      if (devices != NULL)
          return MIN2(device_count, max_devices);
+--- a/xf86drm_xegfx.c
++++ b/xf86drm_xegfx.c
+@@ -17,6 +17,7 @@
+ #include <pthread.h>
+ #include <stdint.h>
+ #include <stdlib.h>
++#include <string.h>
+ #include <sys/ioctl.h>
+ #include <sys/stat.h>
+ #include <unistd.h>
+@@ -80,11 +81,60 @@
+     }
+ }
+ 
++/*
++ * App Sandbox apps (QuickTime, Safari, Preview) may not open /dev/dri at all, read-only included. As NullMoth's NVK
++ * does for NVIDIA, the node is then opened through the same user client (selector 5, by name) and the read end of an
++ * empty pipe stands for it, as for the descriptors below; its ioctls go by the instance minor like WindowServer's.
++ * drmXeGfxClose gives it back, and whatever is left closes with the process. Own lock: raw ioctls run under xg_lock.
++ */
++#define XG_VFD_MAX 64
++static struct xg_vfd { int fd, minor; dev_t dev; ino_t ino; } xg_vfd[XG_VFD_MAX];
++static int xg_nvfd;
++static pthread_mutex_t xg_vlock = PTHREAD_MUTEX_INITIALIZER;
++
++static int vfd_find(int fd, struct xg_vfd *out)
++{
++    int found = 0;
++
++    pthread_mutex_lock(&xg_vlock);
++    for (int i = 0; i < xg_nvfd; i++)
++        if (xg_vfd[i].fd == fd) {
++            *out = xg_vfd[i];
++            found = 1;
++            break;
++        }
++    pthread_mutex_unlock(&xg_vlock);
++    return found;
++}
++
++static int vfd_minor(int fd)
++{
++    struct xg_vfd v;
++    struct stat st;
++
++    if (!vfd_find(fd, &v) || fstat(fd, &st) != 0 || st.st_dev != v.dev || st.st_ino != v.ino)
++        return -1;
++    return v.minor;
++}
++
++static void remote_close(int minor)
++{
++    uint64_t in = (uint64_t)minor, out = 0;
++    uint32_t n = 1;
++
++    if (xg_conn)
++        IOConnectCallScalarMethod(xg_conn, 6, &in, 1, &out, &n);
++}
++
+ static int remote_minor(int fd)
+ {
+     struct stat st;
+-    int fl = fcntl(fd, F_GETFL);
++    int fl, vm = vfd_minor(fd);
+ 
++    if (vm >= 0)
++        return vm;
++    fl = fcntl(fd, F_GETFL);
++
+     if (fl == -1 || (fl & O_ACCMODE) != O_RDONLY || fstat(fd, &st) != 0 || !S_ISCHR(st.st_mode))
+         return -1;
+     if ((st.st_rdev & XG_FD_INST_FLAG) == 0)
+@@ -127,16 +177,89 @@
+     return ret;
+ }
+ 
+-/* open(2), falling back to read-only where a sandbox refuses write access (WindowServer) */
++/* the node opened through the user client, a pipe's read end standing for it (see vfd_minor) */
++static int nodeless_open(const char *path, int flags, int err)
++{
++    uint64_t out[2] = { 0, 0 };
++    uint32_t n = 2;
++    int p[2], minor, stale[XG_VFD_MAX], nstale = 0, ok = 0;
++    struct stat st;
++
++    pthread_once(&xg_conn_once, conn_open);
++    if (!xg_conn || strlen(path) >= 64 ||
++        IOConnectCallMethod(xg_conn, 5, NULL, 0, path, strlen(path) + 1, out, &n, NULL, NULL) != KERN_SUCCESS) {
++        errno = err;   /* an older XeGfx, or no XeGfx GPU: the sandbox's answer stands */
++        return -1;
++    }
++    if (out[1] != 0) {
++        errno = (int)out[1];
++        return -1;
++    }
++    minor = (int)out[0];
++    if (pipe(p) != 0 || (close(p[1]), fstat(p[0], &st) != 0)) {
++        err = errno;
++        remote_close(minor);
++        errno = err;
++        return -1;
++    }
++    if (flags & O_CLOEXEC)
++        fcntl(p[0], F_SETFD, FD_CLOEXEC);
++    pthread_mutex_lock(&xg_vlock);
++    /* stand-ins closed with close(2) instead of drmXeGfxClose: their numbers now name something else, or nothing */
++    for (int i = xg_nvfd - 1; i >= 0; i--) {
++        struct stat s2;
++
++        if (fstat(xg_vfd[i].fd, &s2) != 0 || s2.st_dev != xg_vfd[i].dev || s2.st_ino != xg_vfd[i].ino) {
++            stale[nstale++] = xg_vfd[i].minor;
++            xg_vfd[i] = xg_vfd[--xg_nvfd];
++        }
++    }
++    if (xg_nvfd < XG_VFD_MAX) {
++        xg_vfd[xg_nvfd++] = (struct xg_vfd){ .fd = p[0], .minor = minor, .dev = st.st_dev, .ino = st.st_ino };
++        ok = 1;
++    }
++    pthread_mutex_unlock(&xg_vlock);
++    for (int i = 0; i < nstale; i++)
++        remote_close(stale[i]);
++    if (!ok) {
++        close(p[0]);
++        remote_close(minor);
++        errno = EMFILE;
++        return -1;
++    }
++    return p[0];
++}
++
++/* open(2), falling back to read-only where a sandbox refuses write access (WindowServer), then to no node at all */
+ drm_public int drmXeGfxOpen(const char *path, int flags)
+ {
+     int fd = open(path, flags);
+ 
+     if (fd < 0 && (errno == EPERM || errno == EACCES) && (flags & O_ACCMODE) == O_RDWR)
+         fd = open(path, (flags & ~O_ACCMODE) | O_RDONLY);
++    if (fd < 0 && (errno == EPERM || errno == EACCES))
++        fd = nodeless_open(path, flags, errno);
+     return fd;
+ }
+ 
++/* close(2) for a descriptor from drmXeGfxOpen */
++drm_public int drmXeGfxClose(int fd)
++{
++    int minor = -1;
++
++    pthread_mutex_lock(&xg_vlock);
++    for (int i = 0; i < xg_nvfd; i++)
++        if (xg_vfd[i].fd == fd) {
++            minor = xg_vfd[i].minor;
++            xg_vfd[i] = xg_vfd[--xg_nvfd];
++            break;
++        }
++    pthread_mutex_unlock(&xg_vlock);
++    if (minor >= 0)
++        remote_close(minor);
++    return close(fd);
++}
++
+ #define raw_ioctl drmXeGfxRawIoctl
+ 
+ static void syncobj_destroy(int drm_fd, uint32_t h)
+--- a/xf86drm_xegfx.h
++++ b/xf86drm_xegfx.h
+@@ -11,5 +11,6 @@
+ /* ioctl(2), or the XeGfxAccel user client for a read-only node; open(2) with that read-only fallback */
+ int drmXeGfxRawIoctl(int fd, unsigned long request, void *arg);
+ int drmXeGfxOpen(const char *path, int flags);
++int drmXeGfxClose(int fd);
+ #endif
+ #endif

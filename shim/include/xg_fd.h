@@ -44,6 +44,15 @@ int	xg_fd_inst_owner(int inst);
  * nodes (WindowServer); the XeGfxAccel user client calls it. Returns an XNU errno.
  */
 int	xg_fd_remote_ioctl(int minor, unsigned long cmd, unsigned long long uarg);
+/*
+ * XNU side: open and close of a node by name for callers whose sandbox forbids opening device nodes at all (App
+ * Sandbox apps: QuickTime, Safari); the instance then answers xg_fd_remote_ioctl like an opened one. Render nodes
+ * only, unless the caller is root, as the nodes' own modes say. XNU errnos; open gives the instance minor.
+ */
+int	xg_fd_remote_open(const char *name, int *minorp);
+int	xg_fd_remote_close(int minor);
+/* FreeBSD side: the XNU slot of a named node, -1 when there is none */
+int	xg_fd_slot_by_name(const char *name);
 
 /* XNU side, called from xg_fd.c */
 int	xg_fd_xnu_node_create(int slot, unsigned int uid, unsigned int gid, int mode, const char *name,

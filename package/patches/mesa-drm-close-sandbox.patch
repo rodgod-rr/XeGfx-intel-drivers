@@ -1,0 +1,54 @@
+--- a/src/intel/common/intel_gem.h
++++ b/src/intel/common/intel_gem.h
+@@ -80,6 +80,11 @@
+ extern int drmIoctl(int fd, unsigned long request, void *arg);
+ /* open(2) with a read-only fallback for sandboxes without device writes (WindowServer); ioctls then go via IOKit */
+ extern int drmXeGfxOpen(const char *path, int flags);
++/* close(2) for drmXeGfxOpen's descriptors: in an App Sandbox one stands for a node opened through IOKit */
++extern int drmXeGfxClose(int fd);
++#define intel_drm_close(fd) drmXeGfxClose(fd)
++#else
++#define intel_drm_close(fd) close(fd)
+ #endif
+ 
+ /**
+--- a/src/intel/vulkan/anv_physical_device.c
++++ b/src/intel/vulkan/anv_physical_device.c
+@@ -3357,7 +3357,7 @@
+    vk_free(&instance->vk.alloc, device);
+ fail_fd:
+    intel_virtio_unref_fd(fd);
+-   close(fd);
++   intel_drm_close(fd);
+    if (master_fd != -1)
+       close(master_fd);
+    return result;
+@@ -3378,7 +3378,7 @@
+    intel_perf_free(device->perf);
+    anv_physical_device_finish_drirc(device);
+    intel_virtio_unref_fd(device->local_fd);
+-   close(device->local_fd);
++   intel_drm_close(device->local_fd);
+    if (device->master_fd >= 0)
+       close(device->master_fd);
+    vk_physical_device_finish(&device->vk);
+--- a/src/intel/vulkan/anv_device.c
++++ b/src/intel/vulkan/anv_device.c
+@@ -1473,7 +1473,7 @@
+    anv_device_destroy_context_or_vm(device);
+  fail_fd:
+    intel_virtio_unref_fd(device->fd);
+-   close(device->fd);
++   intel_drm_close(device->fd);
+  fail_device:
+    vk_device_finish(&device->vk);
+  fail_alloc:
+@@ -1624,7 +1624,7 @@
+       }
+    }
+ 
+-   close(device->fd);
++   intel_drm_close(device->fd);
+ 
+    vk_device_finish(&device->vk);
+    vk_free(&device->vk.alloc, device);

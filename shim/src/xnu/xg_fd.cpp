@@ -303,6 +303,38 @@ xg_fd_remote_ioctl(int minor, unsigned long cmd, unsigned long long uarg)
 	return (error);
 }
 
+/* a node opened by name for a sandboxed caller, read and write as its own open(2) would ask (see xg_fd.h) */
+extern "C" int
+xg_fd_remote_open(const char *name, int *minorp)
+{
+	int slot, inst, error;
+
+	if (strncmp(name, "/dev/", 5) == 0)
+		name += 5;
+	/* card nodes are 0660 root:44 (modeset rights); render nodes 0666 */
+	if (strncmp(name, "dri/renderD", 11) != 0 && !kauth_cred_issuser(kauth_cred_get()))
+		return (EPERM);
+	slot = xg_fd_slot_by_name(name);
+	if (slot < 0)
+		return (ENOENT);
+	inst = xg_fd_inst_alloc(slot);
+	if (inst < 0)
+		return (ENXIO);
+	error = xg_fd_dev_open(inst, FREAD | FWRITE);
+	/* a failed open frees the instance itself (a leftover reservation goes to the recycler, as a stat's does) */
+	if (error != 0)
+		return (xg_fd_errno(error));
+	*minorp = XG_FD_INST_MINOR(inst, slot);
+	return (0);
+}
+
+/* the opener's user client closes it, on request or when the process goes (any thread) */
+extern "C" int
+xg_fd_remote_close(int minor)
+{
+	return (xg_fd_d_close(xg_fd_makedev(0, minor), 0, 0, NULL));
+}
+
 static int
 xg_fd_d_select(dev_t dev, int which, void *wql, struct proc *p)
 {

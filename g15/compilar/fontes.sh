@@ -26,6 +26,7 @@ git -C "$S/xe-userland/mesa" apply --include='src/drm-shim/drm_shim_darwin.c' "$
 # fila de video do ANV ligada por padrao (o decodificador do VideoToolbox, video/)
 git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-video-decode-default.patch"
 git -C "$S/xe-userland/drm" apply "$R/package/patches/libdrm-on-b97cbde.patch"
-# libdrm acha os nos de /dev/dri mesmo quando o sandbox nega listar a pasta (QuickTime)
+# sandbox de app (QuickTime, Safari): libdrm acha os nos sem listar /dev/dri e, se abrir o no for negado, abre pelo XGDR (seletor 5); a Mesa fecha pelo libdrm
 git -C "$S/xe-userland/drm" apply "$R/package/patches/libdrm-dri-sandbox.patch"
+git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-drm-close-sandbox.patch"
 echo FIM

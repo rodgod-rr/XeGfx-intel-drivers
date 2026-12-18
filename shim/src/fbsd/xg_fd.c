@@ -1145,6 +1145,23 @@ xg_fd_inst_fget(int inst, struct file **fpp)
 	return (0);
 }
 
+/* the XNU slot of a named node (an alias gives its parent's), -1 when there is none */
+int
+xg_fd_slot_by_name(const char *name)
+{
+	struct xg_fd_cdev *xc;
+	int slot = -1;
+
+	xg_fd_lock();
+	LIST_FOREACH(xc, &xg_fd_names, xc_all)
+		if (!xc->xc_gone && strcmp(xc->xc_cdev.si_name, name) == 0) {
+			slot = xc->xc_slot;
+			break;
+		}
+	xg_fd_unlock();
+	return (slot);
+}
+
 int
 xg_fd_inst_owner(int inst)
 {
