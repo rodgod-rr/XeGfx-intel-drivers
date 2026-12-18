@@ -231,7 +231,7 @@
          return MIN2(device_count, max_devices);
 --- a/xf86drm_xegfx.c
 +++ b/xf86drm_xegfx.c
-@@ -16,7 +16,9 @@
+@@ -16,11 +16,14 @@
  #include <fcntl.h>
  #include <pthread.h>
  #include <stdint.h>
@@ -241,7 +241,30 @@
  #include <sys/ioctl.h>
  #include <sys/stat.h>
  #include <unistd.h>
-@@ -80,11 +82,60 @@
+ #include <IOKit/IOKitLib.h>
++#include <os/log.h>
+ 
+ #include "libdrm_macros.h"
+ #include "xf86drm.h"
+@@ -67,6 +70,17 @@
+  */
+ #define XG_FD_INST_FLAG 0x800000
+ static io_connect_t xg_conn;
++/* the nodeless path in the unified log (subsystem org.xegfx.drm): a sandboxed app has no stderr anyone reads */
++static os_log_t xg_log(void)
++{
++    static os_log_t l;
++
++    if (!l)
++        l = os_log_create("org.xegfx.drm", "nodeless");   /* a race makes two handles, both valid */
++    return l;
++}
++static int xg_log_budget = 48;
++#define XLOG(...) do { if (__atomic_fetch_sub(&xg_log_budget, 1, __ATOMIC_RELAXED) > 0) os_log(xg_log(), __VA_ARGS__); } while (0)
+ static pthread_once_t xg_conn_once = PTHREAD_ONCE_INIT;
+ 
+ static void conn_open(void)
+@@ -80,11 +94,60 @@
      }
  }
  
@@ -303,7 +326,16 @@
      if (fl == -1 || (fl & O_ACCMODE) != O_RDONLY || fstat(fd, &st) != 0 || !S_ISCHR(st.st_mode))
          return -1;
      if ((st.st_rdev & XG_FD_INST_FLAG) == 0)
-@@ -127,14 +178,99 @@
+@@ -109,6 +172,8 @@
+         }
+     } while (out == EINTR || out == EAGAIN);
+     if (out != 0) {
++        if (out != ENOENT || (request & 0xff) != 0x42)   /* is_xegfx's probe */
++            XLOG("remote ioctl 0x%lx (nr 0x%lx) minor 0x%x -> errno %d", request, request & 0xff, minor, (int)out);
+         errno = (int)out;
+         return -1;
+     }
+@@ -127,16 +192,106 @@
      return ret;
  }
  
@@ -319,10 +351,13 @@
 +    pthread_once(&xg_conn_once, conn_open);
 +    if (!xg_conn || strlen(path) >= 64 ||
 +        IOConnectCallMethod(xg_conn, 5, NULL, 0, path, strlen(path) + 1, out, &n, NULL, NULL) != KERN_SUCCESS) {
++        XLOG("nodeless open %{public}s: no user client (conn %u)", path, xg_conn);
 +        errno = err;   /* an older XeGfx, or no XeGfx GPU: the sandbox's answer stands */
 +        return -1;
 +    }
 +    if (out[1] != 0) {
++        if (strncmp(path, "/dev/dri/card", 13) != 0)
++            XLOG("nodeless open %{public}s -> errno %d", path, (int)out[1]);
 +        errno = (int)out[1];
 +        return -1;
 +    }
@@ -356,9 +391,11 @@
 +    if (!ok) {
 +        close(p[0]);
 +        remote_close(minor);
++        XLOG("nodeless open %{public}s: table full", path);
 +        errno = EMFILE;
 +        return -1;
 +    }
++    XLOG("nodeless open %{public}s -> fd %d minor 0x%x (%d stale closed)", path, p[0], minor, nstale);
 +    return p[0];
 +}
 +
@@ -372,8 +409,8 @@
 +    if (fd < 0 && (errno == EPERM || errno == EACCES))
 +        fd = nodeless_open(path, flags, errno);
      return fd;
-+}
-+
+ }
+ 
 +/* fstat(2) for libdrm: a descriptor standing for a node opened with no node answers with the node's own stat (its
 + * metadata is readable in the sandbox), so drmGetDevice2 and the name lookups find the device */
 +drm_public int drmXeGfxFstat(int fd, struct stat *st)
@@ -401,9 +438,11 @@
 +    if (minor >= 0)
 +        remote_close(minor);
 +    return close(fd);
- }
- 
++}
++
  #define raw_ioctl drmXeGfxRawIoctl
+ 
+ static void syncobj_destroy(int drm_fd, uint32_t h)
 --- a/xf86drm_xegfx.h
 +++ b/xf86drm_xegfx.h
 @@ -11,5 +11,8 @@
