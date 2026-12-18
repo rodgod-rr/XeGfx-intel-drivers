@@ -650,7 +650,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     // tables, so there is no vswing programming here; if the sink wants other levels the training fails and says so.
     struct XifbPanel { uint32_t pp, ddi, tp, func, conf, clk, pll, cfg0, cfg1, dpclka, p1, blctl, blduty; unsigned dpll; };
     XifbPanel fPnl = {}; uint8_t fPnlDpcd[11] = {};
-    bool fPanelOff = false; int fPanelErr = -1; uint32_t fPanelAuxMs = 0, fPanelDownMs = 0, fPanelUpMs = 0, fPanelCr = 0, fPanelEq = 0, fPanelCount = 0;
+    bool fPanelOff = false; int fPanelErr = -1; uint64_t fPanelOffAt = 0; uint32_t fPanelAuxMs = 0, fPanelDownMs = 0, fPanelUpMs = 0, fPanelCr = 0, fPanelEq = 0, fPanelCount = 0;
     uint8_t fPanelSt[3] = {}, fPanelAdj[2] = {}, fPnlRev = 0; thread_call_t fPanelCall = nullptr; uint32_t fPanelTestS = 0;
     static uint32_t msSince(uint64_t t0) { uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns); return (uint32_t)(ns / 1000000); }
     bool waitReg(uint32_t off, uint32_t mask, uint32_t want, uint32_t ms) {
@@ -700,7 +700,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         wr(0x164280, rd(0x164280) | (1u << 10));
         wr(pllEn(s.dpll), rd(pllEn(s.dpll)) & ~(1u << 31)); waitReg(pllEn(s.dpll), 1u << 30, 0, 5);
         wr(pllEn(s.dpll), rd(pllEn(s.dpll)) & ~(1u << 27)); waitReg(pllEn(s.dpll), 1u << 26, 0, 5);
-        fPanelOff = true; fPanelErr = 0; fPanelCount++; fPanelDownMs = msSince(t0);
+        fPanelOff = true; fPanelErr = 0; fPanelCount++; fPanelDownMs = msSince(t0); fPanelOffAt = mach_absolute_time();
         XIFBLOG("panel: off in %u ms (pp %08x ddi %08x func %08x pll%u %08x, dpcd bw %02x lanes %02x rate %02x set %02x %02x %02x %02x)",
                 fPanelDownMs, s.pp, s.ddi, s.func, s.dpll, s.pll, fPnlDpcd[0], fPnlDpcd[1], fPnlDpcd[4], fPnlDpcd[5], fPnlDpcd[6],
                 fPnlDpcd[7], fPnlDpcd[8]);
@@ -750,6 +750,11 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         if (!fPanelOff) return true;
         const uint64_t t0 = mach_absolute_time();
         const XifbPanel &s = fPnl;
+        // eDP T12: at least 500 ms with the panel off before it goes on again (the firmware's PPS delays are near zero)
+        { const uint32_t off = msSince(fPanelOffAt); if (off < 500) IOSleep(500 - off); }
+        // AUX A and DDI A IO power wells requested by the driver (the WEX lesson: without AUX A power the sink is mute)
+        wr(0x45444, rd(0x45444) | 2u); wr(0x45454, rd(0x45454) | 2u);
+        waitReg(0x45444, 1u, 1u, 10); waitReg(0x45454, 1u, 1u, 10);
         // PLL: power, settings, enable, lock (icl_pll_enable)
         wr(pllEn(s.dpll), rd(pllEn(s.dpll)) | (1u << 27));
         if (!waitReg(pllEn(s.dpll), 1u << 26, 1u << 26, 5)) fPanelErr = 2;
