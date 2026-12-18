@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <os/log.h>
 
 typedef struct CMBaseProtocolVTable CMBaseProtocolVTable;
 typedef struct CMBaseProtocolTable CMBaseProtocolTable;
@@ -44,8 +45,13 @@ typedef struct {
 typedef struct { CMBaseVTable base; const DecoderClass *decoderClass; } DecoderVTable;
 
 #define DECODER_ID "org.xegfx.videodecoder.avc"
+// LOG: every session's start, end and errors go to the unified log (subsystem org.xegfx.video), the first frames too
+// with XEVT_LOG=1, which also copies everything to stderr
 static bool gLog;
-#define LOG(...) do { if (gLog) { fprintf(stderr, "xevt: " __VA_ARGS__); fputc('\n', stderr); } } while (0)
+static os_log_t xlog(void) { static os_log_t l; static dispatch_once_t o; dispatch_once(&o, ^{ l = os_log_create("org.xegfx.video", "xevt"); }); return l; }
+#define LOG(...) do { char b_[512]; snprintf(b_, sizeof b_, __VA_ARGS__); os_log(xlog(), "xevt: %{public}s", b_); \
+                      if (gLog) fprintf(stderr, "xevt: %s\n", b_); } while (0)
+static void xevt_err(const char *m) { LOG("decoder: %s", m); }
 static double nowms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
 
 typedef struct {
@@ -197,7 +203,7 @@ static OSStatus d_decodeFrame(VTVideoDecoderRef o, VTVideoDecoderFrame frame, CM
     } else VTDecoderSessionEmitDecodedFrame(s->session, frame, res, !res ? kVTDecodeInfo_FrameDropped : 0, NULL);
     if (pb) CVPixelBufferRelease(pb);
     if (res) s->errors++;
-    if (gLog && (s->frames <= 3 || res)) LOG("decodeFrame %p: %zu bytes -> %d, picture %d, engine %.2f ms", frame, len, (int)res, got - 1, s->dec.engine_ms);
+    if ((gLog && s->frames <= 3) || res) LOG("decodeFrame %p: %zu bytes -> %d, picture %d, engine %.2f ms", frame, len, (int)res, got - 1, s->dec.engine_ms);
     s->tIn += nowms() - tA;
     pthread_mutex_unlock(&s->lock);
     return res;
@@ -253,6 +259,7 @@ static OSStatus create_instance(FourCharCode codec, CFAllocatorRef al, VTVideoDe
 __attribute__((visibility("default"))) int32_t NMXVT_Register(int rating)
 {
     gLog = getenv("XEVT_LOG") != NULL;
+    xeh264dec_log = xevt_err;
     if (getenv("XEVT_NO_H264")) return kVTCouldNotFindVideoDecoderErr;
     typedef OSStatus (*RegFn)(FourCharCode, CFDictionaryRef, void *);
     RegFn reg = (RegFn)dlsym(RTLD_DEFAULT, "VTRegisterVideoDecoderWithInfo");

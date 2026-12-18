@@ -33,6 +33,7 @@ typedef struct {
 } XeH264Dec;
 
 // 0 on success. maxW / maxH: the largest coded size the session will see (multiples of 16 are used).
+extern void (*xeh264dec_log)(const char *msg);   // where the decoder's errors go (NULL: stderr)
 int  xeh264dec_open(XeH264Dec *d, unsigned maxW, unsigned maxH);
 void xeh264dec_close(XeH264Dec *d);
 // One NAL unit without its start code. Returns the number of pictures completed (popped with xeh264dec_pop), or -1.

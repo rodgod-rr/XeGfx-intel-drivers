@@ -43,7 +43,9 @@ struct XeVk {
 };
 
 static double now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
-#define VKCHK(x) do { VkResult r_ = (x); if (r_ != VK_SUCCESS) { fprintf(stderr, "xeh264dec: %s = %d (line %d)\n", #x, r_, __LINE__); return -1; } } while (0)
+void (*xeh264dec_log)(const char *msg);   // where the decoder's errors go (NULL: stderr)
+#define XERR(...) do { char e_[256]; snprintf(e_, sizeof e_, __VA_ARGS__); if (xeh264dec_log) xeh264dec_log(e_); else fprintf(stderr, "xeh264dec: %s\n", e_); } while (0)
+#define VKCHK(x) do { VkResult r_ = (x); if (r_ != VK_SUCCESS) { XERR("%s = %d (line %d)", #x, r_, __LINE__); return -1; } } while (0)
 
 static int mem_type(XeVk *v, uint32_t bits, VkMemoryPropertyFlags want)
 {
@@ -56,7 +58,7 @@ static int alloc_bind_buffer(XeVk *v, VkBuffer b, VkDeviceMemory *m, uint8_t **c
 {
     VkMemoryRequirements r; v->vkGetBufferMemoryRequirements(v->dev, b, &r);
     int t = mem_type(v, r.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (t < 0) { fprintf(stderr, "xeh264dec: no host-visible memory\n"); return -1; }
+    if (t < 0) { XERR("no host-visible memory"); return -1; }
     VkMemoryAllocateInfo ai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, r.size, (uint32_t)t };
     VKCHK(v->vkAllocateMemory(v->dev, &ai, NULL, m));
     VKCHK(v->vkBindBufferMemory(v->dev, b, *m, 0));
@@ -76,18 +78,18 @@ static int vk_open(XeVk *v, unsigned maxW, unsigned maxH)
     // the XeGfx ANV (the Metal plugin sets the same in the processes it starts Vulkan in; VTDecoderXPCService has none)
     if (!getenv("VK_ICD_FILENAMES") && !getenv("VK_DRIVER_FILES")) setenv("VK_ICD_FILENAMES", "/Library/GPUBundles/nvmtl-xe/intel_icd.json", 1);
     const char *lp = getenv("XEVIDEO_VULKAN") ? getenv("XEVIDEO_VULKAN") : "/Library/GPUBundles/nvmtl-xe/libvulkan.dylib";
-    if (!(v->lib = dlopen(lp, RTLD_NOW | RTLD_LOCAL))) { fprintf(stderr, "xeh264dec: %s\n", dlerror()); return -1; }
+    if (!(v->lib = dlopen(lp, RTLD_NOW | RTLD_LOCAL))) { XERR("%s", dlerror()); return -1; }
     v->gipa = (PFN_vkGetInstanceProcAddr)dlsym(v->lib, "vkGetInstanceProcAddr");
     PFN_vkCreateInstance ci = (PFN_vkCreateInstance)v->gipa(NULL, "vkCreateInstance");
     VkApplicationInfo ai = { VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "xeh264dec", 1, NULL, 0, VK_API_VERSION_1_3 };
     VkInstanceCreateInfo ic = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, NULL, 0, &ai, 0, NULL, 0, NULL };
     VKCHK(ci(&ic, NULL, &v->inst));
-#define X(f) if (!(v->f = (PFN_##f)v->gipa(v->inst, #f))) { fprintf(stderr, "xeh264dec: no %s\n", #f); return -1; }
+#define X(f) if (!(v->f = (PFN_##f)v->gipa(v->inst, #f))) { XERR("no %s", #f); return -1; }
     XE_VK_FUNCS(X)
 #undef X
     uint32_t n = 4; VkPhysicalDevice pds[4];
     VKCHK(v->vkEnumeratePhysicalDevices(v->inst, &n, pds) < 0 ? VK_ERROR_INITIALIZATION_FAILED : VK_SUCCESS);
-    if (!n) { fprintf(stderr, "xeh264dec: no Vulkan device\n"); return -1; }
+    if (!n) { XERR("no Vulkan device"); return -1; }
     v->pd = pds[0];
     uint32_t qn = 16; VkQueueFamilyProperties qf[16]; v->vkGetPhysicalDeviceQueueFamilyProperties(v->pd, &qn, qf);
     v->qfDec = v->qfXfer = UINT32_MAX;
@@ -95,7 +97,7 @@ static int vk_open(XeVk *v, unsigned maxW, unsigned maxH)
         if ((qf[i].queueFlags & VK_QUEUE_VIDEO_DECODE_BIT_KHR) && v->qfDec == UINT32_MAX) v->qfDec = i;
         if ((qf[i].queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_TRANSFER_BIT)) && v->qfXfer == UINT32_MAX) v->qfXfer = i;
     }
-    if (v->qfDec == UINT32_MAX) { fprintf(stderr, "xeh264dec: the device has no video decode queue\n"); return -1; }
+    if (v->qfDec == UINT32_MAX) { XERR("the device has no video decode queue"); return -1; }
 
     // profile: H.264 High, progressive, 4:2:0 8-bit (High decoders take Main and Constrained Baseline streams)
     v->h264prof = (VkVideoDecodeH264ProfileInfoKHR){ VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PROFILE_INFO_KHR, NULL,
@@ -109,14 +111,14 @@ static int vk_open(XeVk *v, unsigned maxW, unsigned maxH)
     VkVideoCapabilitiesKHR caps = { VK_STRUCTURE_TYPE_VIDEO_CAPABILITIES_KHR, &deccaps };
     VKCHK(v->vkGetPhysicalDeviceVideoCapabilitiesKHR(v->pd, &v->prof, &caps));
     if (!(deccaps.flags & VK_VIDEO_DECODE_CAPABILITY_DPB_AND_OUTPUT_COINCIDE_BIT_KHR)) {
-        fprintf(stderr, "xeh264dec: the device needs separate output pictures (not written yet)\n"); return -1;
+        XERR("the device needs separate output pictures (not written yet)"); return -1;
     }
     v->bsAlign = caps.minBitstreamBufferOffsetAlignment; v->bsSizeAlign = caps.minBitstreamBufferSizeAlignment;
     const unsigned gw = caps.pictureAccessGranularity.width ? caps.pictureAccessGranularity.width : 16;
     const unsigned gh = caps.pictureAccessGranularity.height ? caps.pictureAccessGranularity.height : 16;
     v->maxExt = (VkExtent2D){ (maxW + gw - 1) / gw * gw, (maxH + gh - 1) / gh * gh };
     if (v->maxExt.width > caps.maxCodedExtent.width || v->maxExt.height > caps.maxCodedExtent.height) {
-        fprintf(stderr, "xeh264dec: %ux%u is larger than the device's %ux%u\n", v->maxExt.width, v->maxExt.height,
+        XERR("%ux%u is larger than the device's %ux%u", v->maxExt.width, v->maxExt.height,
                 caps.maxCodedExtent.width, caps.maxCodedExtent.height); return -1;
     }
     VkPhysicalDeviceVideoFormatInfoKHR fi = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_FORMAT_INFO_KHR, &v->profList,
@@ -126,7 +128,7 @@ static int vk_open(XeVk *v, unsigned maxW, unsigned maxH)
     VKCHK(v->vkGetPhysicalDeviceVideoFormatPropertiesKHR(v->pd, &fi, &fn, fp));
     v->fmt = VK_FORMAT_UNDEFINED;
     for (uint32_t i = 0; i < fn; i++) if (fp[i].format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM) v->fmt = fp[i].format;
-    if (v->fmt == VK_FORMAT_UNDEFINED) { fprintf(stderr, "xeh264dec: no NV12 decode picture format\n"); return -1; }
+    if (v->fmt == VK_FORMAT_UNDEFINED) { XERR("no NV12 decode picture format"); return -1; }
 
     // device with the decode queue and, if it is another family, a transfer queue for reading pictures back
     const float pr = 1.0f;
@@ -140,7 +142,7 @@ static int vk_open(XeVk *v, unsigned maxW, unsigned maxH)
     f11.samplerYcbcrConversion = VK_TRUE;
     VkDeviceCreateInfo dci = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f11, 0, v->qfXfer == v->qfDec ? 1u : 2u, qci, 0, NULL, 3, ext, NULL };
     VKCHK(v->vkCreateDevice(v->pd, &dci, NULL, &v->dev));
-#define X(f) if (!(v->f = (PFN_##f)v->vkGetDeviceProcAddr(v->dev, #f))) { fprintf(stderr, "xeh264dec: no %s\n", #f); return -1; }
+#define X(f) if (!(v->f = (PFN_##f)v->vkGetDeviceProcAddr(v->dev, #f))) { XERR("no %s", #f); return -1; }
     XE_VK_DFUNCS(X)
 #undef X
     v->vkGetDeviceQueue(v->dev, v->qfDec, 0, &v->qDec);
@@ -429,9 +431,9 @@ static int decode_pending(XeH264Dec *d)
     const H264Slice *sl = &d->auFirst;
     const H264Pps *pps = &d->params.pps[sl->pps_id]; const H264Sps *sps = &d->params.sps[pps->sps_id];
     const unsigned wmb = (unsigned)sps->pic_width_in_mbs_minus1 + 1, hmb = (unsigned)(sps->pic_height_in_map_units_minus1 + 1) * (2u - (unsigned)sps->frame_mbs_only_flag);
-    if (wmb * 16 > v->maxExt.width || hmb * 16 > v->maxExt.height) { fprintf(stderr, "xeh264dec: %ux%u is larger than the session\n", wmb * 16, hmb * 16); return -1; }
+    if (wmb * 16 > v->maxExt.width || hmb * 16 > v->maxExt.height) { XERR("%ux%u is larger than the session", wmb * 16, hmb * 16); return -1; }
     const bool field = sl->field_pic_flag; const int par = sl->bottom_field_flag;
-    if (field || !sps->frame_mbs_only_flag) { fprintf(stderr, "xeh264dec: interlaced pictures are not supported yet\n"); return -1; }
+    if (field || !sps->frame_mbs_only_flag) { XERR("interlaced pictures are not supported yet"); return -1; }
     const bool second = field && d->fld.valid && d->fld.par != par && d->fld.frame_num == sl->frame_num && !(sl->idr && !d->fld.ref);
     int done = second ? 0 : complete_field(d);
     if (!sl->idr && !second && d->prev_ref_frame_num >= 0 && d->last_ref_surf >= 0) {
@@ -451,12 +453,12 @@ static int decode_pending(XeH264Dec *d)
         for (int k = 0; k < d->ndpb; k++) if (d->dpb[k].ref && d->dpb[k].surf == i) used = true;
         if (!used) surf = i;
     }
-    if (surf < 0) { fprintf(stderr, "xeh264dec: no free surface (the caller holds too many)\n"); return -1; }
+    if (surf < 0) { XERR("no free surface (the caller holds too many)"); return -1; }
     if (d->params_dirty && update_params(d)) return -1;
 
     // bitstream: the access unit with a start code before each slice, padded to the device's alignment
     VkDeviceSize range = (d->auN + v->bsSizeAlign - 1) / v->bsSizeAlign * v->bsSizeAlign;
-    if (range > v->bsSize) { fprintf(stderr, "xeh264dec: access unit too large\n"); return -1; }
+    if (range > v->bsSize) { XERR("access unit too large"); return -1; }
     memcpy(v->bsCpu, d->au, d->auN); memset(v->bsCpu + d->auN, 0, (size_t)(range - d->auN));
 
     // the current picture and its references, each in the DPB slot of its surface
@@ -541,15 +543,15 @@ int xeh264dec_nal(XeH264Dec *d, const uint8_t *nal, size_t len)
     if (t == H264_NAL_SLICE || t == H264_NAL_IDR) {
         H264Slice s;
         const int pr = h264_parse_slice_header(&d->params, nal, len, &s);
-        if (pr) { fprintf(stderr, "xeh264dec: slice header parse failed (%d)\n", pr); return -1; }
-        if (s.slice_type == 3 || s.slice_type == 4) { fprintf(stderr, "xeh264dec: SP / SI slices are not supported\n"); return -1; }
+        if (pr) { XERR("slice header parse failed (%d)", pr); return -1; }
+        if (s.slice_type == 3 || s.slice_type == 4) { XERR("SP / SI slices are not supported"); return -1; }
         int r = 0;
         if (s.redundant_pic_cnt > 0) return 0;
         if (d->auSlices && h264_new_picture(&d->params, &d->auLast, &s)) r = decode_pending(d);
         if (r < 0) return r;
         if (!d->auSlices) d->auFirst = s;
         d->auLast = s;
-        if (d->auSlices >= 1024 || d->auN + len + 3 > d->auCap) { fprintf(stderr, "xeh264dec: access unit too large\n"); return -1; }
+        if (d->auSlices >= 1024 || d->auN + len + 3 > d->auCap) { XERR("access unit too large"); return -1; }
         d->auOff[d->auSlices++] = (uint32_t)d->auN;
         d->au[d->auN++] = 0; d->au[d->auN++] = 0; d->au[d->auN++] = 1; memcpy(d->au + d->auN, nal, len); d->auN += len;
         return r;
