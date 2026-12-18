@@ -735,7 +735,7 @@ xg_boot_publish_display_services(void)
 /*
  * The accelerator registers the panel only after the framebuffer has published to it, which can come after the
  * framebuffer is open. A write before that is accepted and does nothing, and WindowServer then gets no Metal device
- * and aborts in CoreDisplay (2026-12-10), so write until debug.nvaccelfb reads 1.
+ * and aborts in CoreDisplay (2026-12-10), so write until debug.xeaccelfb reads 1.
  */
 static bool
 xg_boot_arm_display(void)
@@ -744,8 +744,8 @@ xg_boot_arm_display(void)
 		int v = 3, armed = 0;
 		size_t len = sizeof(armed);
 
-		sysctlbyname("debug.nvaccelfb", nullptr, nullptr, &v, sizeof(v));
-		if (sysctlbyname("debug.nvaccelfb", &armed, &len, nullptr, 0) == 0 && armed == 1)
+		sysctlbyname("debug.xeaccelfb", nullptr, nullptr, &v, sizeof(v));
+		if (sysctlbyname("debug.xeaccelfb", &armed, &len, nullptr, 0) == 0 && armed == 1)
 			return true;
 		IOSleep(50);
 	}

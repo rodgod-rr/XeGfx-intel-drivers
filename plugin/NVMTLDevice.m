@@ -276,7 +276,7 @@ static nvk_queue *nvmtl_device_queue(void) {
 static bool nvmtl_accel_armed(void)
 {
     int v = 0; size_t n = sizeof v;
-    if (sysctlbyname("debug.nvaccelfb", &v, &n, NULL, 0) != 0) return false;
+    if (sysctlbyname("debug.xeaccelfb", &v, &n, NULL, 0) != 0) return false;
     return v != 0;
 }
 #include <dlfcn.h>
@@ -824,7 +824,7 @@ static bool nvmtl_process_is_allowed(void)
         if (strcmp(p, "*") && strcmp(p, me)) continue;
         if (armedOnly && !nvmtl_accel_armed()) nvmtl_wait_native_arm(me);
         if (armedOnly && !nvmtl_accel_armed()) {
-            nvlog("  '%s' is armed-only and debug.nvaccelfb reads 0 -- no device (arm it with sysctl -w debug.nvaccelfb=1)", me);
+            nvlog("  '%s' is armed-only and debug.xeaccelfb reads 0 -- no device (arm it with sysctl -w debug.xeaccelfb=1)", me);
             break;
         }
         ok = true; break;

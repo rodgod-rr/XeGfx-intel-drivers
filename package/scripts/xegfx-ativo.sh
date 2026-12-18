@@ -89,19 +89,19 @@ diz "estágios 1-7 ok"
 ate 15 "tem_fb '\"NVRMTiming\"'" || voltar "painel não detectado pelo EDID"
 diz "painel detectado: $(dmesg | grep -E 'XeGfxIntelFB: (EDID|timing|refresh)' | sed 's/.*XeGfxIntelFB: //' | tr '\n' ';')"
 
-# '!*' = qualquer processo recebe o Metal, depois de debug.nvaccelfb=1
+# '!*' = qualquer processo recebe o Metal, depois de debug.xeaccelfb=1
 echo '!*' > $G/nvmtl-xe-allow.txt; chmod 644 $G/nvmtl-xe-allow.txt
 kmutil load -b org.watchthelight.XeGfxAGDC >> "$R/ativo.log" 2>&1
 # K5: sem a resposta de link (0x921) o CoreDisplay fica sem as capacidades do painel e não manda quadros
 ate 15 'sysctl debug.xegfx_agdc_k5=1' || voltar "AGDC não registrou o K5"
 ate 15 'sysctl debug.xegfx_agdc=1 && [ $(sysctl -n debug.xegfx_agdc) = 1 ]' || voltar "AGDC não subiu"
 # iop=1: o WindowServer entrega os quadros ao acelerador, que copia para o painel
-# nvaccelfb=3: registra a tela COM o recurso de scanout; no nível 1 o pipe fica inativo e a tela congela
-ate 30 'ioreg -c NMXAccel -r -d1 | grep NMXAccel && sysctl -n debug.nvaccelfb' || voltar "o acelerador não apareceu"
+# xeaccelfb=3: registra a tela COM o recurso de scanout; no nível 1 o pipe fica inativo e a tela congela
+ate 30 'ioreg -c NMXAccel -r -d1 | grep NMXAccel && sysctl -n debug.xeaccelfb' || voltar "o acelerador não apareceu"
 sleep 2
 sysctl debug.xeaccel_iop=1 >> "$R/ativo.log" 2>&1
-sysctl debug.nvaccelfb=3 >> "$R/ativo.log" 2>&1
-ate 30 '[ $(sysctl -n debug.nvaccelfb) = 1 ]' || voltar "o acelerador não assumiu a tela"
+sysctl debug.xeaccelfb=3 >> "$R/ativo.log" 2>&1
+ate 30 '[ $(sysctl -n debug.xeaccelfb) = 1 ]' || voltar "o acelerador não assumiu a tela"
 sleep 1
 diz "reiniciando o WindowServer ($(( $(date +%s) - BOOT )) s após o boot)"
 reinicia_windowserver

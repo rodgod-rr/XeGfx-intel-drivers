@@ -107,7 +107,7 @@ static const unsigned kNvMaxFB = 5;
 static unsigned gNvHeadsPublished = 0, gNvHeadsRegistered = 0;
 static unsigned gNvHeadsPiped = 0;
 // The Intel built-in panel (head 4) joins only when this is 1. Off by default while the path is proven: a write at run
-// time (then debug.nvaccelfb=3 and a WindowServer restart) can be undone by a reboot, so a hang never needs hands
+// time (then debug.xeaccelfb=3 and a WindowServer restart) can be undone by a reboot, so a hang never needs hands
 // (the first virtual-panel test froze the machine at boot and needed a power cycle).
 #ifdef NMX_XEGFX
 static int gNvIgpu = 1;   // over XeGfx the Intel panel (NMIntelFB, head 4) is the only display this GPU has
@@ -463,10 +463,10 @@ public:
         unsigned before = me->fDM ? me->fDM->getFramebufferCount() : 0xFFFFFFFFu;
         ALOG("%s published -- display machine framebuffer count = %u (index %u %s)", newService->getName(), before, idx, what);
         if (gNvAccelArmed)
-            ALOG("  index %u published AFTER the arm: it gets a pipe only when debug.nvaccelfb=3 is written again, "
+            ALOG("  index %u published AFTER the arm: it gets a pipe only when debug.xeaccelfb=3 is written again, "
                  "and WindowServer composites it only after a WindowServer restart", idx);
         else
-            ALOG("  to register it:  sudo sysctl -w debug.nvaccelfb=1   (2 = re-run the family's own sweep)");
+            ALOG("  to register it:  sudo sysctl -w debug.xeaccelfb=1   (2 = re-run the family's own sweep)");
         return true;
     }
     // Headless GPU (laptops whose panel and outputs are all on the Intel or AMD GPU: issues #76, #106). NVKMS finds no
@@ -689,7 +689,7 @@ public:
             setProperty("IOGLBundleName", "AppleMetalOpenGLRenderer");
             ALOG("  IOGLBundleName=AppleMetalOpenGLRenderer -- NEW GL processes get a hardware renderer over Metal");
         }
-        ALOG("  debug.nvaccelfb now reads 1 -- armed-only Metal clients may have a device THIS BOOT ONLY "
+        ALOG("  debug.xeaccelfb now reads 1 -- armed-only Metal clients may have a device THIS BOOT ONLY "
              "(heads published 0x%x, registered 0x%x, piped 0x%x)", gNvHeadsPublished, gNvHeadsRegistered, gNvHeadsPiped);
     }
     void registerFramebuffer(int how) {
@@ -879,17 +879,17 @@ public:
         return kIOReturnSuccess;
     }
     static void triggerFromSysctl(int how) {
-        if (!gAccel) { ALOG("sysctl debug.nvaccelfb=%d but no NVAccel is running", how); return; }
+        if (!gAccel) { ALOG("sysctl debug.xeaccelfb=%d but no NVAccel is running", how); return; }
         if (how >= 4) gNvAperture = 1;
         if (how >= 3) {
             gNvScanout = 1;
             ALOG("  level %d: registering any published head that has no pipe yet", how);
             if (gAccel->fRegLock) IOLockLock(gAccel->fRegLock);
             if (gAccel->registerFramebufferLocked(1))
-                ALOG("sysctl debug.nvaccelfb=%d: scanout-backed display pipe ENABLED; the registration just delivered the mode "
+                ALOG("sysctl debug.xeaccelfb=%d: scanout-backed display pipe ENABLED; the registration just delivered the mode "
                      "change -- not delivering it twice", how);
             else {
-                ALOG("sysctl debug.nvaccelfb=%d: scanout-backed display pipe ENABLED, re-delivering the mode change", how);
+                ALOG("sysctl debug.xeaccelfb=%d: scanout-backed display pipe ENABLED, re-delivering the mode change", how);
                 gAccel->deliverModeChange();
             }
             if (gAccel->fRegLock) IOLockUnlock(gAccel->fRegLock);
@@ -991,10 +991,10 @@ public:
                  fRegLock ? "" : " -- NULL: two sysctl writers could interleave a registration");
 #if defined(NMX_XEGFX)
             // over XeGfx the Intel GPU owns the built-in panel: NMIntelFB publishes it as head 4 and WindowServer
-            // composites here once debug.nvaccelfb=1 registered it; frames reach the panel through the CPU copy path
+            // composites here once debug.xeaccelfb=1 registered it; frames reach the panel through the CPU copy path
             nvaccelInstallSysctl();
             gNvHeadless = 0;
-            ALOG("Intel accelerator over XeGfx: watching for NMIntelFB (head 4); register with sysctl debug.nvaccelfb=1");
+            ALOG("Intel accelerator over XeGfx: watching for NMIntelFB (head 4); register with sysctl debug.xeaccelfb=1");
             if (OSDictionary *im = serviceMatching("NMIntelFB")) {
                 fIntelNote = addMatchingNotification(gIOFirstPublishNotification, im, &NVAccel::fbPublished, this, nullptr, 0);
                 im->release();
@@ -1032,7 +1032,7 @@ public:
                     fMetalPlugin = mp;
                     removeProperty("MetalPluginName");
                     ALOG("MetalPluginName withheld -- nothing will load the Metal plugin until "
-                         "`sysctl -w debug.nvaccelfb=1` puts it back, and a reboot takes it away again");
+                         "`sysctl -w debug.xeaccelfb=1` puts it back, and a reboot takes it away again");
                     armHeadlessCheck();
                 }
             } else ALOG("serviceMatching(NVRMFramebuffer) returned NULL -- cannot watch for the framebuffer");
@@ -1128,7 +1128,7 @@ IOAccelMemory *NVDisplayPipe::initFramebufferResource(unsigned int index, IOAcce
 #endif
     if (!gNvScanout) {
         ALOG("NVDisplayPipe::initFramebufferResource(index %u): scanout gate CLOSED -- returning NULL, "
-             "which is the family's own default (sysctl debug.nvaccelfb=3 opens it)", index);
+             "which is the family's own default (sysctl debug.xeaccelfb=3 opens it)", index);
         return nullptr;
     }
     NVAccel *a = NVAccel::gAccel;
@@ -1206,7 +1206,7 @@ void *NVResource::getApertureMemoryDescriptor(unsigned long long *a0)
     if (!gNvAperture) {
         if (fApLogged < 4) { fApLogged++;
             ALOG("NVResource::getApertureMemoryDescriptor: aperture gate CLOSED -- returning nullptr "
-                 "(sysctl debug.nvaccelfb=4 opens it)"); }
+                 "(sysctl debug.xeaccelfb=4 opens it)"); }
         return nullptr;
     }
     if (fApDesc) return fApDesc;
@@ -2132,7 +2132,7 @@ SYSCTL_PROC(_debug, OID_AUTO, xeaccel_iop, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LO
             NULL, 0, nvacceliop_sysctl, "I",
             "K3: 1 = publish IOAccelDisplayPipeCapabilities and perform display-pipe transactions, 0 = behave as the base class (default)");
 
-static int nvaccelfb_sysctl SYSCTL_HANDLER_ARGS
+static int xeaccelfb_sysctl SYSCTL_HANDLER_ARGS
 {
     int v = gNvAccelArmed;
     int err = sysctl_handle_int(oidp, &v, 0, req);
@@ -2140,8 +2140,8 @@ static int nvaccelfb_sysctl SYSCTL_HANDLER_ARGS
     NVAccel::triggerFromSysctl(v);
     return 0;
 }
-SYSCTL_PROC(_debug, OID_AUTO, nvaccelfb, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN,
-            NULL, 0, nvaccelfb_sysctl, "I",
+SYSCTL_PROC(_debug, OID_AUTO, xeaccelfb, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN,
+            NULL, 0, xeaccelfb_sysctl, "I",
             "register the NVIDIA framebuffer with the accelerator display machine (1 = found_framebuffer, 2 = family sweep)");
 #define NVACCEL_CNT(nm, var, desc) SYSCTL_QUAD(_debug, OID_AUTO, nm, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&var, desc)
 NVACCEL_CNT(xeaccel_vm_alloc,         gCntVmAlloc,        "NVVidMemory::allocPhysical successes");
@@ -2323,7 +2323,7 @@ static void nvaccelInstallSysctl(void)
     // over XeGfx (BIOS Hybrid): the NVIDIA GPU is off the bus, so NVAccel never starts and the names are free
     sysctl_register_oid(&sysctl__debug_nmxaccel_headless);
 #endif
-    sysctl_register_oid(&sysctl__debug_nvaccelfb);
+    sysctl_register_oid(&sysctl__debug_xeaccelfb);
 #ifndef NMX_ACCEL
     sysctl_register_oid(&sysctl__debug_xeaccel_headless);
 #endif
@@ -2380,7 +2380,7 @@ static void nvaccelInstallSysctl(void)
     sysctl_register_oid(&sysctl__debug_xeaccel_heads_published); sysctl_register_oid(&sysctl__debug_xeaccel_heads_registered);
     sysctl_register_oid(&sysctl__debug_xeaccel_heads_piped);
     gSysctlInstalled = true;
-    ALOG("sysctl debug.nvaccelfb installed -- `sudo sysctl -w debug.nvaccelfb=1` registers the framebuffer");
+    ALOG("sysctl debug.xeaccelfb installed -- `sudo sysctl -w debug.xeaccelfb=1` registers the framebuffer");
 #endif
 }
 
