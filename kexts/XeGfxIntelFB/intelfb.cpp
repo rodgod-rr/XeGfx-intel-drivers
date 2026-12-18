@@ -312,8 +312,18 @@ static uint32_t xifbPhase(uint32_t src, uint32_t dst)
 #define XIFB_PW_DBUF     32u
 #define XIFB_PW_QGV      64u
 #define XIFB_PW_BLANK    128u
+// bits 8-11: highest watermark level (see wmWrite)
+#define XIFB_PW_PSR      0x1000u                     // panel self refresh (PSR1) on the eDP transcoder
+#define XIFB_PW_DC5      0x2000u                     // display C-states up to DC5 (needs DMC, wells released, PSR)
+#define XIFB_PW_DC6      0x4000u                     // up to DC6 (same needs)
+#define XIFB_PW_DC       (XIFB_PW_DC5 | XIFB_PW_DC6)
+// PSR, transcoder A (display 12+ keep the SRD registers per transcoder: i915 _SRD_*_A at 0x60800)
+#define XIFB_PSR_STATUS  0x60840                     // bits 31:29 state (0 idle, 2 in self refresh)
+#define XIFB_PSR_PERF    0x60844                     // counts while in self refresh
+#define XIFB_PSR_DBG     0x60860                     // exit masks
+#define XIFB_DC_STATE    0x45504                     // DC_STATE_EN: bits 1:0 = 1 up to DC5, 2 up to DC6
 #define XIFB_BLANK_S     120
-#define XIFB_PW_KNOWN    (XIFB_PW_WM | XIFB_PW_MEMUP | XIFB_PW_DCPR | XIFB_PW_DMC | XIFB_PW_WELLS | XIFB_PW_DBUF | XIFB_PW_QGV | XIFB_PW_BLANK | 0xf00u)
+#define XIFB_PW_KNOWN    (XIFB_PW_WM | XIFB_PW_MEMUP | XIFB_PW_DCPR | XIFB_PW_DMC | XIFB_PW_WELLS | XIFB_PW_DBUF | XIFB_PW_QGV | XIFB_PW_BLANK | 0xf00u | XIFB_PW_PSR | XIFB_PW_DC)
 #define XIFB_DBUF_S0     0x45008                     // DBUF_CTL_S(0): bit 31 power request, bit 30 power state
 #define XIFB_DBUF_S1     0x44fe8                     // DBUF_CTL_S(1)
 #define XIFB_PWR_DRIVER  0x45404                     // HSW_PWR_WELL_CTL2: well i requested at bit 2i+1, on at bit 2i
@@ -537,7 +547,15 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         if ((v & XIFB_PW_DBUF) && !(fPower & XIFB_PW_DBUF) && !dbufMovable()) return kIOReturnUnsupported;
         if ((v & XIFB_PW_QGV) && (!isDisplay12() || isMtl())) return kIOReturnUnsupported;
         if ((v & XIFB_PW_BLANK) && !(fPower & XIFB_PW_BLANK) && (!fCurReady || !fBlankCall)) return kIOReturnUnsupported;
+        if ((v & XIFB_PW_PSR) && !psrCapable()) return kIOReturnUnsupported;
+        // the DMC enters DC5/DC6 only with the other pipes' wells off and the eDP pipe idle in self refresh (i915:
+        // assert_can_enable_dc5/dc6); without its firmware nothing restores the display on the way out
+        if ((v & XIFB_PW_DC) && (!(v & XIFB_PW_PSR) || !(v & XIFB_PW_DMC) || !(v & XIFB_PW_WELLS))) return kIOReturnBadArgument;
         IOLockLock(fPowerLock);
+        IOReturn res = kIOReturnSuccess;
+        // DC states off before anything else changes (i915 holds the DC_off well around display programming)
+        if (fPower & XIFB_PW_DC) { dcSet(0); fPower &= ~XIFB_PW_DC; }
+        if ((fPower & XIFB_PW_PSR) && !(v & XIFB_PW_PSR)) { psrDisable(); fPower &= ~XIFB_PW_PSR; }
         if ((v ^ fPower) & XIFB_PW_BLANK) blank(v & XIFB_PW_BLANK);
         if ((v ^ fPower) & XIFB_PW_QGV) {
             if (!qgvSet(v & XIFB_PW_QGV)) { IOLockUnlock(fPowerLock); return kIOReturnIOError; }
@@ -557,10 +575,65 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         if ((v ^ fPower) & XIFB_PW_MEMUP) wr(XIFB_CLKREQ, (rd(XIFB_CLKREQ) & ~2u) | (v & XIFB_PW_MEMUP ? 0 : fFwClkreq & 2u));
         if ((v ^ fPower) & XIFB_PW_DCPR) wr(XIFB_DCPR2, (rd(XIFB_DCPR2) & ~0x0f000000u) | (v & XIFB_PW_DCPR ? 0x0f000000u : fFwDcpr2 & 0x0f000000u));
         if (fWmTop) wmWrite(v);
+        if ((v & XIFB_PW_PSR) && !(fPower & XIFB_PW_PSR) && !psrEnable()) { v &= ~(XIFB_PW_PSR | XIFB_PW_DC); res = kIOReturnIOError; }
+        if (v & XIFB_PW_DC) { if (!dcSet(v & XIFB_PW_DC6 ? 2 : 1)) { dcSet(0); v &= ~XIFB_PW_DC; res = kIOReturnIOError; } }
         fPower = v;
         IOLockUnlock(fPowerLock);
         powerNote();
-        return kIOReturnSuccess;
+        return res;
+    }
+    // ---- PSR1 (i915 intel_psr.c: intel_psr_enable_sink, intel_psr_enable_source, hsw_activate_psr1, intel_psr_exit) ----
+    // display 12 and 13 (Tiger Lake to Raptor Lake), where the SRD registers sit in transcoder A and AUX A is at 0x64010
+    bool psrCapable() const {
+        return !isMtl() && (isDisplay12() || (fDevice & 0xff00) == 0x4600 || (fDevice & 0xff00) == 0xa700);
+    }
+    uint8_t fPsrVer = 0, fPsrCaps = 0, fPsrSync = 0; bool fPsrTps3 = false; int fPsrErr = -1; uint32_t fPsrDbgFw = 0, fPsrCtlSet = 0;
+    // transcoder A must be running DisplayPort SST (TRANS_DDI_FUNC_CTL mode 2) to a sink that reports PSR
+    bool psrProbe() {
+        const uint32_t f = rd(0x60400);
+        if (!(f & (1u << 31)) || ((f >> 24) & 7) != 2) { fPsrErr = 1; return false; }
+        uint8_t v = 0, c = 0, d = 0, l = 0;
+        if (!xifbDpcd(0x070, &v, false) || !xifbDpcd(0x071, &c, false) || !xifbDpcd(0x002, &d, false)) { fPsrErr = 2; return false; }
+        if (!xifbDpcd(0x2009, &l, false)) l = 0;                   // DP_SYNCHRONIZATION_LATENCY_IN_SINK
+        fPsrVer = v; fPsrCaps = c; fPsrTps3 = d & 0x40; fPsrSync = l & 0xf;
+        if (!v) { fPsrErr = 3; return false; }
+        return true;
+    }
+    bool psrEnable() {
+        if (!psrProbe()) return false;
+        if (rd(XIFB_PSR_CTL) & (1u << 31)) psrDisable();             // the firmware's own, if it left one
+        uint8_t b = 1; xifbDpcd(0x600, &b, true);                    // DP_SET_POWER: D0
+        // DP_PSR_EN_CFG: CRC verification, main link off in self refresh (no link standby), then the enable bit
+        b = 0x04; if (!xifbDpcd(0x170, &b, true)) { fPsrErr = 4; return false; }
+        b |= 0x01; if (!xifbDpcd(0x170, &b, true)) { fPsrErr = 4; return false; }
+        // exits on memory-up, hotplug, LPSP and the sleep timer masked, as i915 does below display 20
+        fPsrDbgFw = rd(XIFB_PSR_DBG); wr(XIFB_PSR_DBG, (1u << 28) | (1u << 27) | (1u << 26) | (1u << 25));
+        uint32_t idle = 6; if (fPsrSync + 1u > idle) idle = fPsrSync + 1u; if (idle > 15) idle = 15;
+        // enable, max sleep 0x1f, CRC, TP1 and TP2/TP3 2500 us (i915's safest times), TP3 when the sink has it
+        fPsrCtlSet = (1u << 31) | (0x1fu << 20) | (1u << 10) | (2u << 8) | (2u << 4) | idle | (fPsrTps3 ? 1u << 11 : 0);
+        wr(XIFB_PSR_CTL, (rd(XIFB_PSR_CTL) & (1u << 29)) | fPsrCtlSet);
+        fPsrErr = 0;
+        XIFBLOG("power: PSR%u on (sink caps %02x, sync latency %u, idle frames %u, TP%c)", fPsrVer > 1 ? 1 : fPsrVer, fPsrCaps, fPsrSync,
+                idle, fPsrTps3 ? '3' : '2');
+        return true;
+    }
+    void psrDisable() {
+        wr(XIFB_PSR_CTL, rd(XIFB_PSR_CTL) & ~(1u << 31));
+        for (int i = 0; i < 2000 && (rd(XIFB_PSR_STATUS) >> 29); i++) IOSleep(1);   // back to idle (i915 waits 2 s)
+        uint8_t z = 0; xifbDpcd(0x170, &z, true);
+        if (fPsrDbgFw || fPsrCtlSet) wr(XIFB_PSR_DBG, fPsrDbgFw);
+    }
+    // ---- DC5/DC6 (i915 gen9_set_dc_state / gen9_write_dc_state: the DMC may hold the old value, so rewrite until it sticks) ----
+    bool dcSet(uint32_t st) {
+        const uint32_t v = (rd(XIFB_DC_STATE) & ~3u) | st;
+        wr(XIFB_DC_STATE, v);
+        int rewrites = 0, rereads = 0;
+        do {
+            if (rd(XIFB_DC_STATE) != v) { wr(XIFB_DC_STATE, v); rewrites++; rereads = 0; }
+            else if (rereads++ > 5) break;
+        } while (rewrites < 100);
+        if (rewrites >= 100) XIFBLOG("power: DC_STATE_EN %08x did not stick (%08x)", v, rd(XIFB_DC_STATE));
+        return rewrites < 100;
     }
     void wmWrite(uint32_t v) {
         unsigned top = v & XIFB_PW_WM ? fWmTop : 0;
@@ -718,6 +791,8 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         if (isDisplay12() && !isMtl()) o += snprintf(b + o, n - o, " dc5 %u dc6 %u", rd(0x101084), rd(0x101088));
         o += snprintf(b + o, n - o, " | qgv global %08x dclk %u %u %u %u psf %08x request %03x reply %08x tries %d", fQgvGlobal, fQgvDclk[0],
                       fQgvDclk[1], fQgvDclk[2], fQgvDclk[3], fQgvPsf, fQgvReq, fQgvReply, fQgvTries);
+        o += snprintf(b + o, n - o, " | psr ctl %08x status %08x perf %u dbg %08x sink v%u caps %02x tps3 %d sync %u err %d", rd(XIFB_PSR_CTL),
+                      rd(XIFB_PSR_STATUS), rd(XIFB_PSR_PERF), rd(XIFB_PSR_DBG), fPsrVer, fPsrCaps, fPsrTps3, fPsrSync, fPsrErr);
         o += snprintf(b + o, n - o, " | wells driver %08x (firmware %08x) bios %08x fuse %08x dbuf %08x %08x", rd(XIFB_PWR_DRIVER),
                       fFwWells, rd(0x45400), rd(XIFB_FUSE_STATUS), rd(0x45008), rd(0x44fe8));
         return o;
@@ -749,7 +824,7 @@ private:
     // mach_absolute_time grows only while the machine sleeps, so the two deltas say whether it really slept
     bool fSleepOn = false; unsigned long fPwrState = 2; uint32_t fSleepDowns = 0, fSleepUps = 0;
     uint32_t fSnapDown[XIFB_SLEEP_N] = {}, fSnapUp[XIFB_SLEEP_N] = {}; unsigned long fSnapDownTo = 0, fSnapUpFrom = 0;
-    uint64_t fSlept0 = 0, fSlept1 = 0; uint32_t fBlSaved[3] = {}; bool fBlDark = false;
+    uint64_t fSlept0 = 0, fSlept1 = 0, fSleptMs = 0; uint32_t fBlSaved[3] = {}; bool fBlDark = false;
     static uint64_t sleptNs() {
         uint64_t d = mach_continuous_time() - mach_absolute_time(), ns; absolutetime_to_nanoseconds(d, &ns); return ns;
     }
@@ -773,7 +848,8 @@ private:
     }
     void sleepUp(unsigned long from) {
         fSleepUps++; fSnapUpFrom = from; fSlept1 = sleptNs(); snap(fSnapUp, "up", from);
-        XIFBLOG("sleep: up from state %lu, slept %llu ms since the way down", from, (unsigned long long)((fSlept1 - fSlept0) / 1000000));
+        fSleptMs = fSlept1 > fSlept0 ? (fSlept1 - fSlept0) / 1000000 : 0;
+        XIFBLOG("sleep: up from state %lu, slept %llu ms since the way down", from, (unsigned long long)fSleptMs);
         if (fBlDark) {
             fBlDark = false;
             const uint32_t c = rd(fBlCtl);
@@ -788,7 +864,7 @@ public:
     int sleepInfo(char *b, size_t n) {
         int o = snprintf(b, n, "sleep %s | state %lu downs %u ups %u | last down to %lu, up from %lu, slept %llu ms\n",
                          fSleepOn ? "allowed (-xefbsleep)" : "forbidden (boot driver default)", fPwrState, fSleepDowns, fSleepUps,
-                         fSnapDownTo, fSnapUpFrom, (unsigned long long)(fSlept1 > fSlept0 ? (fSlept1 - fSlept0) / 1000000 : 0));
+                         fSnapDownTo, fSnapUpFrom, (unsigned long long)fSleptMs);
         for (unsigned i = 0; i < XIFB_SLEEP_N && o < (int)n - 64; i++)
             o += snprintf(b + o, n - o, "%06x %-20s %08x %08x%s\n", kXifbSleepRegs[i].off, kXifbSleepRegs[i].name, fSnapDown[i],
                           fSnapUp[i], fSnapDown[i] != fSnapUp[i] ? "  *" : "");
@@ -942,12 +1018,22 @@ private:
     IOReturn modeSet(uint32_t m) {
         const uint32_t old = fMode;
         if (m == old) return kIOReturnSuccess;
+        // i915 takes PSR and the DC states down around any timing change
+        if (fPowerLock) IOLockLock(fPowerLock);
+        const uint32_t pw = fPower;
+        if (pw & XIFB_PW_DC) dcSet(0);
+        if (pw & XIFB_PW_PSR) psrDisable();
         if (fMsaIgnore && (m & 15)) {                             // the sink follows the frames, not the announced timing
             uint8_t v = 0;
             if (xifbDpcd(0x107, &v, false) && !(v & 0x80)) { v |= 0x80; xifbDpcd(0x107, &v, true); }
         }
         modeProgram(m);
-        if (!framesRun()) { modeProgram(old); note("XeFBMode", "mode %x stopped the pipe, back to %x", m, old); return kIOReturnIOError; }
+        const bool ok = framesRun();
+        if (!ok) modeProgram(old);
+        if ((pw & XIFB_PW_PSR) && !psrEnable()) fPower &= ~(XIFB_PW_PSR | XIFB_PW_DC);
+        if (fPower & XIFB_PW_DC) dcSet(fPower & XIFB_PW_DC6 ? 2 : 1);
+        if (fPowerLock) IOLockUnlock(fPowerLock);
+        if (!ok) { note("XeFBMode", "mode %x stopped the pipe, back to %x", m, old); return kIOReturnIOError; }
         fMode = m;
         uint32_t t[NVK5_TIMING_WORDS]; bcopy(fT, t, sizeof t);
         t[NVK5_T_VTOT] = fRate[m & 15].vtot; t[NVK5_T_REFRESH_MHZ] = (uint32_t)(((uint64_t)fRate[m & 15].hz16 * 1000) >> 16);
@@ -1299,12 +1385,12 @@ int XeGfxIntelFramebuffer::powerCtl(struct sysctl_oid *oidp, void *arg1, int arg
 }
 int XeGfxIntelFramebuffer::powerInfoCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
 {
-    const size_t n = 1024; char *b = (char *)IOMalloc(n); if (!b) return ENOMEM;
+    const size_t n = 2048; char *b = (char *)IOMalloc(n); if (!b) return ENOMEM;
     b[0] = 0; if (gFb) gFb->powerInfo(b, n);
     const int e = SYSCTL_OUT(req, b, strlen(b) + 1); IOFree(b, n); return e;
 }
 SYSCTL_PROC(_debug, OID_AUTO, xefb_power, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, XeGfxIntelFramebuffer::powerCtl, "I",
-            "screen power saving: bit 0 watermark levels above 0 (bits 8-11 the highest one, 0: all that fit), bit 1 memory-up override off, bit 2 sleep request answers, bit 3 load the DMC firmware (DC states stay off), bit 4 release display power wells 2-5 (pipes B-D off), bit 5 plane and cursor on DBUF slice 1 only, slice 2 off (live only), bit 6 all memory points allowed (QGV/PSF), bit 7 test: black screen (plane and cursor off) for 120 s");
+            "screen power saving: bit 0 watermark levels above 0 (bits 8-11 the highest one, 0: all that fit), bit 1 memory-up override off, bit 2 sleep request answers, bit 3 load the DMC firmware (DC states stay off), bit 4 release display power wells 2-5 (pipes B-D off), bit 5 plane and cursor on DBUF slice 1 only, slice 2 off (live only), bit 6 all memory points allowed (QGV/PSF), bit 7 test: black screen (plane and cursor off) for 120 s, bit 12 panel self refresh (PSR1), bit 13 DC5, bit 14 DC6 (both need bits 3, 4 and 12)");
 SYSCTL_PROC(_debug, OID_AUTO, xefb_power_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, XeGfxIntelFramebuffer::powerInfoCtl, "A",
             "what was computed and what the hardware holds");
 // Diagnostics, read only: writing an offset picks the register (below 2 MB, 4-byte aligned), reading returns its value
