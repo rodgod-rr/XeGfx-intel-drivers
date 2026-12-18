@@ -650,8 +650,8 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     // tables, so there is no vswing programming here; if the sink wants other levels the training fails and says so.
     struct XifbPanel { uint32_t pp, ddi, tp, func, conf, clk, pll, cfg0, cfg1, dpclka, p1, blctl, blduty; unsigned dpll; };
     XifbPanel fPnl = {}; uint8_t fPnlDpcd[11] = {};
-    bool fPanelOff = false; int fPanelErr = -1; uint32_t fPanelDownMs = 0, fPanelUpMs = 0, fPanelCr = 0, fPanelEq = 0, fPanelCount = 0;
-    uint8_t fPanelSt[3] = {}; thread_call_t fPanelCall = nullptr; uint32_t fPanelTestS = 0;
+    bool fPanelOff = false; int fPanelErr = -1; uint32_t fPanelAuxMs = 0, fPanelDownMs = 0, fPanelUpMs = 0, fPanelCr = 0, fPanelEq = 0, fPanelCount = 0;
+    uint8_t fPanelSt[3] = {}, fPanelAdj[2] = {}, fPnlRev = 0; thread_call_t fPanelCall = nullptr; uint32_t fPanelTestS = 0;
     static uint32_t msSince(uint64_t t0) { uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns); return (uint32_t)(ns / 1000000); }
     bool waitReg(uint32_t off, uint32_t mask, uint32_t want, uint32_t ms) {
         for (uint32_t i = 0; i <= ms * 10; i++) { if ((rd(off) & mask) == want) return true; IODelay(100); }
@@ -674,6 +674,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         if (fPower & XIFB_PW_PSR) psrDisable();
         static const uint16_t dp[11] = { 0x100, 0x101, 0x107, 0x108, 0x115, 0x103, 0x104, 0x105, 0x106, 0x002, 0x00e };
         for (unsigned i = 0; i < 11; i++) { fPnlDpcd[i] = 0; xifbDpcd(dp[i], &fPnlDpcd[i], false); }
+        fPnlRev = 0; xifbDpcd(0x000, &fPnlRev, false);
         XifbPanel &s = fPnl;
         s.dpclka = rd(0x164280); s.dpll = s.dpclka & 3;
         s.pp = rd(0xc7204); s.ddi = rd(0x64000); s.tp = rd(0x60540); s.func = rd(0x60400); s.conf = rd(XIFB_TRANSCONF);
@@ -723,9 +724,14 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         uint8_t pat = 0x21; xifbDpcd(0x102, &pat, true);
         for (unsigned l = 0; l < lanes; l++) xifbDpcd(0x103 + l, &set[l], true);
         fPanelCr = 0;
-        while (!lanesOk(lanes, 1)) {
+        const uint32_t crUs = (fPnlDpcd[10] & 0x7f) && fPnlRev < 0x14 ? (fPnlDpcd[10] & 0x7f) * 4000u : 100u;
+        for (;;) {
+            if (crUs >= 1000) IOSleep(crUs / 1000); else IODelay(crUs);
+            if (lanesOk(lanes, 1)) break;
             if (++fPanelCr >= 10) { fPanelErr = 11; return false; }
-            IODelay(100);
+            // what the sink asks for (DPCD 0x206/0x207), recorded; the PHY keeps the firmware's levels
+            uint8_t adj[2] = {}; xifbDpcd(0x206, &adj[0], false); xifbDpcd(0x207, &adj[1], false);
+            fPanelAdj[0] = adj[0]; fPanelAdj[1] = adj[1];
         }
         const bool tps3 = fPnlDpcd[9] & 0x40;
         wr(0x60540, tp | ((tps3 ? 4u : 1u) << 8));
@@ -753,6 +759,12 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         // panel power on (intel_pps_on): the hardware keeps the power-cycle delay; wait for "on, idle, no cycle delay"
         wr(0xc7204, (rd(0xc7204) & ~4u) | 1u | 2u);
         if (!waitReg(0xc7200, (1u << 31) | (3u << 28) | (1u << 27), 1u << 31, 5000)) fPanelErr = 4;
+        // the panel's own power-up time before AUX works (eDP T3, up to 200 ms): the sequencer's delays come from the
+        // firmware and can be near zero (PP_ON_DELAYS 00010001 on the G15), so wait here, then until the sink answers
+        IOSleep(200);
+        uint8_t rev = 0; uint32_t auxWait = 0;
+        while (!xifbDpcd(0x000, &rev, false) && auxWait < 300) { IOSleep(10); auxWait += 10; }
+        fPanelAuxMs = 200 + auxWait;
         // port clock on (same PLL), transcoder clock, transcoder function set up but not enabled
         wr(0x164280, rd(0x164280) & ~(1u << 10)); wr(0x46140, s.clk); wr(0x60400, s.func & ~(1u << 31));
         // sink: D0, then the link settings the firmware chose
@@ -956,9 +968,9 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
                       fQgvDclk[1], fQgvDclk[2], fQgvDclk[3], fQgvPsf, fQgvReq, fQgvReply, fQgvTries);
         o += snprintf(b + o, n - o, " | psr ctl %08x status %08x perf %u dbg %08x sink v%u caps %02x tps3 %d sync %u err %d", rd(XIFB_PSR_CTL),
                       rd(XIFB_PSR_STATUS), rd(XIFB_PSR_PERF), rd(XIFB_PSR_DBG), fPsrVer, fPsrCaps, fPsrTps3, fPsrSync, fPsrErr);
-        o += snprintf(b + o, n - o, " | panel %s capable %d count %u err %d down %u ms up %u ms cr %u eq %u lanes %02x %02x align %02x",
+        o += snprintf(b + o, n - o, " | panel %s capable %d count %u err %d down %u ms up %u ms aux %u ms cr %u eq %u lanes %02x %02x align %02x adjust %02x %02x rev %02x",
                       fPanelOff ? "OFF" : "on", fPanelOff ? 1 : (int)panelCapable(), fPanelCount, fPanelErr, fPanelDownMs, fPanelUpMs,
-                      fPanelCr, fPanelEq, fPanelSt[0], fPanelSt[1], fPanelSt[2]);
+                      fPanelAuxMs, fPanelCr, fPanelEq, fPanelSt[0], fPanelSt[1], fPanelSt[2], fPanelAdj[0], fPanelAdj[1], fPnlRev);
         o += snprintf(b + o, n - o, " | wells driver %08x (firmware %08x) bios %08x fuse %08x dbuf %08x %08x", rd(XIFB_PWR_DRIVER),
                       fFwWells, rd(0x45400), rd(XIFB_FUSE_STATUS), rd(0x45008), rd(0x44fe8));
         return o;
