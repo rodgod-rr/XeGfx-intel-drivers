@@ -14,7 +14,7 @@ mkdir -p "$O"
 RDEF=""; [ -n "${RELEASE:-}" ] && RDEF="-DNVMTL_RELEASE=1"
 cd "$R/plugin"
 xcrun clang -arch x86_64 -bundle -fobjc-arc -O1 $RDEF -Wno-protocol -Wno-incomplete-implementation \
-  -include xe_names.h   -mmacosx-version-min=15.0 -I"$DEPS/Vulkan-Headers/include" -o "$O/NVMTLDriver" NVMTLDevice.m nvmtl_dlss.c dlss/elfhost.c dlss/lnxlibc.c \
+  -DXEGFX_OWN_DEVICE_CLASS -include xe_names.h   -mmacosx-version-min=15.0 -I"$DEPS/Vulkan-Headers/include" -o "$O/NVMTLDriver" NVMTLDevice.m nvmtl_dlss.c dlss/elfhost.c dlss/lnxlibc.c \
   -framework Foundation -framework Metal -framework IOSurface -framework IOKit -framework CoreFoundation -framework MetalFX -liconv 2>"$O/NVMTLDriver.err" \
   || { echo "compile failed"; grep -A2 ': error:' "$O/NVMTLDriver.err" | head -30; exit 5; }
 codesign -f -s - "$O/NVMTLDriver" 2>/dev/null

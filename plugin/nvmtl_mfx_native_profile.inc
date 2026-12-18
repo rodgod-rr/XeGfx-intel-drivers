@@ -23,7 +23,7 @@ static nvmtl_mfx_factory_fn nvmtl_mfx_rr_new_original;
 static BOOL nvmtl_mfx_native_on;
 static BOOL nvmtl_mfx_dlss_on;
 static BOOL nvmtl_mfx_our_device(id device) {
-    return device && [NSStringFromClass(object_getClass(device)) isEqualToString:@"NVMTLDevice"];
+    return device && [NSStringFromClass(object_getClass(device)) isEqualToString:NSStringFromClass([NVMTLDevice class])];
 }
 static BOOL nvmtl_mfx_support(id receiver, SEL selector, id device) {
     if (!nvmtl_mfx_our_device(device)) return nvmtl_mfx_support_original(receiver, selector, device);
