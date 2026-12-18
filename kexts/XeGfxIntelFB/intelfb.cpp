@@ -1150,6 +1150,8 @@ public:
         int o = snprintf(b, n, "sleep %s | state %lu downs %u ups %u | last down to %lu, up from %lu, slept %llu ms\n",
                          fSleepOn ? "allowed (-xefbsleep)" : "forbidden (boot driver default)", fPwrState, fSleepDowns, fSleepUps,
                          fSnapDownTo, fSnapUpFrom, (unsigned long long)fSleptMs);
+        o += snprintf(b + o, n - o, "down wait %d ms max | waited %u (timeouts %u, last %u ms, max %u ms), at once %u | wsaa %08x\n",
+                      gDownWaitMs, fDownWaits, fDownTimeouts, fDownLastMs, fDownMaxMs, fDownNow, fWsaa);
         for (unsigned i = 0; i < XIFB_SLEEP_N && o < (int)n - 64; i++)
             o += snprintf(b + o, n - o, "%06x %-20s %08x %08x%s\n", kXifbSleepRegs[i].off, kXifbSleepRegs[i].name, fSnapDown[i],
                           fSnapUp[i], fSnapDown[i] != fSnapUp[i] ? "  *" : "");
@@ -1166,7 +1168,44 @@ public:
         }
         return IONDRVFramebuffer::registerPowerDriver(drv, st, n);
     }
+    // IOGraphics hands WillPowerOff to the accelerator's display pipe as soon as the framebuffer leaves state 2, and
+    // from then on the pipe refuses every transaction with kIOReturnNoPower (IOAccelDisplayPipe::
+    // framebuffer_will_power_off sets the pipe's powered-off flag, IOAccelDisplayPipeUserClient2::transactionEnd checks
+    // it). WindowServer blanks the display with such a transaction and only then reports kIOWSAA_Sleep; with the
+    // framebuffer gone first its display sleep never completes: no lock screen, and a 30 s PM timeout at system sleep.
+    // Going down from 2 therefore waits on a thread call for WindowServer's WSAA sleep, at most xefb_down_wait_ms;
+    // PM gets an ack time now and the acknowledgement afterwards.
+    static int gDownWaitMs;
+    thread_call_t fDownCall = nullptr; unsigned long fDownOrd = 0; IOService *fDownDev = nullptr;
+    volatile uint32_t fWsaa = 0; volatile bool fWsAsleep = false;
+    uint32_t fDownWaits = 0, fDownTimeouts = 0, fDownLastMs = 0, fDownMaxMs = 0, fDownNow = 0;
+    static void downWait(thread_call_param_t me_, thread_call_param_t) {
+        XeGfxIntelFramebuffer *me = (XeGfxIntelFramebuffer *)me_;
+        const uint64_t t0 = mach_absolute_time();
+        uint64_t ns = 0;
+        for (;;) {
+            absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+            if (me->fWsAsleep || ns >= (uint64_t)gDownWaitMs * 1000000ull) break;
+            IOSleep(5);
+        }
+        const uint32_t ms = (uint32_t)(ns / 1000000);
+        const bool ok = me->fWsAsleep;
+        me->fDownWaits++; me->fDownLastMs = ms; if (ms > me->fDownMaxMs) me->fDownMaxMs = ms; if (!ok) me->fDownTimeouts++;
+        XIFBLOG("power: down to state %lu after %u ms, WindowServer %s (wsaa %08x)", me->fDownOrd, ms,
+                ok ? "had blanked the display" : "did not blank it in time", me->fWsaa);
+        const IOReturn r = me->powerBody(me->fDownOrd, me->fDownDev);
+        if (r == kIOPMAckImplied) me->acknowledgeSetPowerState();
+    }
     IOReturn setPowerState(unsigned long ord, IOService *dev) override {
+        if (ord < 2 && fPwrState == 2 && fDownCall && gDownWaitMs > 0 && !fWsAsleep) {
+            fDownOrd = ord; fDownDev = dev;
+            thread_call_enter(fDownCall);
+            return (IOReturn)((gDownWaitMs + 10000) * 1000);           // microseconds
+        }
+        if (ord < 2 && fPwrState == 2) fDownNow++;
+        return powerBody(ord, dev);
+    }
+    IOReturn powerBody(unsigned long ord, IOService *dev) {
         const bool down = ord < 2 && fPwrState == 2, up = ord == 2 && fPwrState < 2;
         if (fSleepOn && fR) {
             if (down) sleepDown(ord);
@@ -1438,6 +1477,10 @@ public:
     }
     IOReturn setAttribute(IOSelect attr, uintptr_t value) override {
         if (fBlPeriod && attr == XIFB_ATTR_BKSV) return kIOReturnSuccess;   // "commit": the PWM already holds the level
+        if (attr == kIOWindowServerActiveAttribute) {                       // state in bits 3:0: 4 sleep, 5 hibernate
+            const uint32_t st = (uint32_t)value & 0xf;
+            fWsaa = (uint32_t)value; fWsAsleep = st == 4 || st == 5;
+        }
         return IONDRVFramebuffer::setAttribute(attr, value);
     }
     IOReturn getAttribute(IOSelect attr, uintptr_t *value) override {
@@ -1668,6 +1711,9 @@ public:
 
 OSDefineMetaClassAndStructors(XeGfxIntelFramebuffer, IONDRVFramebuffer)
 XeGfxIntelFramebuffer *XeGfxIntelFramebuffer::gFb;
+int XeGfxIntelFramebuffer::gDownWaitMs = 2000;
+SYSCTL_INT(_debug, OID_AUTO, xefb_down_wait_ms, CTLFLAG_RW | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gDownWaitMs, 0,
+           "longest wait, ms, for WindowServer to blank the display before the framebuffer powers down (0: no wait)");
 int XeGfxIntelFramebuffer::powerCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
 {
     int v = gFb ? (int)gFb->fPower : 0, e = sysctl_handle_int(oidp, &v, 0, req);
@@ -1727,9 +1773,11 @@ void XeGfxIntelFramebuffer::powerStart()
     if (gFb || !fR || !(fPowerLock = IOLockAlloc())) return;
     fBlankCall = thread_call_allocate(&XeGfxIntelFramebuffer::blankEnd, this);
     fPanelCall = thread_call_allocate(&XeGfxIntelFramebuffer::panelTest, this);
+    fDownCall = thread_call_allocate(&XeGfxIntelFramebuffer::downWait, this);
     gFb = this; fFwClkreq = rd(XIFB_CLKREQ); fFwDcpr2 = rd(XIFB_DCPR2); fFwWells = rd(XIFB_PWR_DRIVER);
     sysctl_register_oid(&sysctl__debug_xefb_power); sysctl_register_oid(&sysctl__debug_xefb_power_info); sysctl_register_oid(&sysctl__debug_xefb_reg);
     sysctl_register_oid(&sysctl__debug_xefb_sleep_info); sysctl_register_oid(&sysctl__debug_xefb_panel_test);
+    sysctl_register_oid(&sysctl__debug_xefb_down_wait_ms);
     uint32_t v = 0;
     if (PE_parse_boot_argn("xeintelfbpower", &v, sizeof v) && v) { const IOReturn e = powerSet(v); XIFBLOG("power: xeintelfbpower=%x gives 0x%x", v, e); }
 }
