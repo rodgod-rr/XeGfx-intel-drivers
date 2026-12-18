@@ -297,6 +297,10 @@ static uint32_t xifbPhase(uint32_t src, uint32_t dst)
 //              the first, and power the second slice down (i915 gives a lone pipe A only the first slice, tgl_allowed_dbufs,
 //              and powers unused slices off, gen9_dbuf_slices_update). Only when both sit exactly in the second slice and
 //              the first is on; clearing the bit powers it up again and moves them back
+//   bit 6      display 12 and 13: tell the power controller the display takes every memory point (QGV and PSF GV),
+//              as icl_pcode_restrict_qgv_points() does with an empty mask when the watermarks allow SAGV. The GOP may
+//              leave the memory pinned for its own display, and only a display driver lifts that. Clearing the bit
+//              restricts it to the fastest point, i915's choice when SAGV cannot be used
 //   bits 8-11  with bit 0: the highest level to allow, 0 for all that fit
 #define XIFB_PW_WM       1u
 #define XIFB_PW_MEMUP    2u
@@ -304,7 +308,8 @@ static uint32_t xifbPhase(uint32_t src, uint32_t dst)
 #define XIFB_PW_DMC      8u
 #define XIFB_PW_WELLS    16u
 #define XIFB_PW_DBUF     32u
-#define XIFB_PW_KNOWN    (XIFB_PW_WM | XIFB_PW_MEMUP | XIFB_PW_DCPR | XIFB_PW_DMC | XIFB_PW_WELLS | XIFB_PW_DBUF | 0xf00u)
+#define XIFB_PW_QGV      64u
+#define XIFB_PW_KNOWN    (XIFB_PW_WM | XIFB_PW_MEMUP | XIFB_PW_DCPR | XIFB_PW_DMC | XIFB_PW_WELLS | XIFB_PW_DBUF | XIFB_PW_QGV | 0xf00u)
 #define XIFB_DBUF_S0     0x45008                     // DBUF_CTL_S(0): bit 31 power request, bit 30 power state
 #define XIFB_DBUF_S1     0x44fe8                     // DBUF_CTL_S(1)
 #define XIFB_PWR_DRIVER  0x45404                     // HSW_PWR_WELL_CTL2: well i requested at bit 2i+1, on at bit 2i
@@ -506,7 +511,11 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         if ((v & XIFB_PW_DMC) && !(fPower & XIFB_PW_DMC) && !xifbDmcFw(fDevice)) return kIOReturnUnsupported;
         if ((v & XIFB_PW_WELLS) && !isDisplay12()) return kIOReturnUnsupported;
         if ((v & XIFB_PW_DBUF) && !(fPower & XIFB_PW_DBUF) && !dbufMovable()) return kIOReturnUnsupported;
+        if ((v & XIFB_PW_QGV) && (!isDisplay12() || isMtl())) return kIOReturnUnsupported;
         IOLockLock(fPowerLock);
+        if ((v ^ fPower) & XIFB_PW_QGV) {
+            if (!qgvSet(v & XIFB_PW_QGV)) { IOLockUnlock(fPowerLock); return kIOReturnIOError; }
+        }
         if ((v ^ fPower) & XIFB_PW_DBUF) {
             if (!dbufMove(v & XIFB_PW_DBUF)) { IOLockUnlock(fPowerLock); return kIOReturnIOError; }
         }
@@ -541,6 +550,39 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     // DMC), 2 = the program did not read back
     int fDmcResult = -1;
     uint32_t fFwWells = 0;
+    // --- memory points (XIFB_PW_QGV) ---
+    // what the power controller says about the memory (ICL_PCODE_MEM_SUBSYSYSTEM_INFO): global info, then each QGV
+    // point's clock (16.666 MHz units) and the PSF GV clocks, a byte each
+    uint32_t fQgvGlobal = 0, fQgvDclk[8] = {}, fQgvPsf = 0, fQgvReq = 0, fQgvReply = 0; int fQgvTries = -1;
+    bool qgvRead() {
+        uint32_t g = 0;
+        if (!xifbPcodeRead(0xd, &g)) return false;
+        fQgvGlobal = g;
+        const unsigned n = (g >> 8) & 0xf, np = (g >> 12) & 3;
+        for (unsigned i = 0; i < n && i < 8; i++) { uint32_t v = 0; if (!xifbPcodeRead(0xd | (i << 16) | (1u << 8), &v)) return false; fQgvDclk[i] = v & 0xffff; }
+        if (np) { uint32_t v = 0; if (!xifbPcodeRead(0xd | (2u << 8), &v)) return false; fQgvPsf = v; }
+        return n > 0;
+    }
+    // ICL_PCODE_SAGV_DE_MEM_SS_CONFIG: the request is the mask of points the display forbids; retried until the reply
+    // says both QGV and PSF are safe (skl_pcode_request; 200 tries here)
+    bool qgvSet(bool all) {
+        if (!qgvRead()) { XIFBLOG("power: no memory point info from the power controller"); return false; }
+        const unsigned n = (fQgvGlobal >> 8) & 0xf, np = (fQgvGlobal >> 12) & 3;
+        unsigned top = 0, ptop = 0;
+        for (unsigned i = 1; i < n && i < 8; i++) if (fQgvDclk[i] > fQgvDclk[top]) top = i;
+        for (unsigned i = 1; i < np; i++) if (((fQgvPsf >> (8 * i)) & 0xff) > ((fQgvPsf >> (8 * ptop)) & 0xff)) ptop = i;
+        const uint32_t qall = (1u << n) - 1, pall = np ? (1u << np) - 1 : 0;
+        fQgvReq = all ? 0 : ((qall & ~(1u << top)) & 0xff) | (np ? ((pall & ~(1u << ptop)) << 8) : 0);
+        fQgvTries = 0;
+        for (; fQgvTries < 200; fQgvTries++) {
+            uint32_t r = fQgvReq;
+            if (xifbPcodeRead(0xe, &r)) { fQgvReply = r; if ((r & 0xf) == 0) break; }
+            IODelay(10);
+        }
+        XIFBLOG("power: memory points %s, request %03x reply %08x after %d tries (global %08x)", all ? "all allowed" : "fastest only",
+                fQgvReq, fQgvReply, fQgvTries, fQgvGlobal);
+        return fQgvTries < 200;
+    }
     // --- DBUF (XIFB_PW_DBUF) ---
     // blocks per slice: display 12 has two slices, 2048 blocks in all and 4096 on Rocket Lake (i915 XE_D_DISPLAY, rkl)
     uint32_t dbufHalf() const { return (fDevice & 0xff00) == 0x4c00 ? 2048u : 1024u; }
@@ -630,6 +672,8 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         o += snprintf(b + o, n - o, " | dmc ssp %08x htp %08x prog0 %08x dc_state_en %08x load %d", rd(0x8f074), rd(0x8f004), rd(0x80000),
                       rd(0x45504), fDmcResult);
         if (isDisplay12() && !isMtl()) o += snprintf(b + o, n - o, " dc5 %u dc6 %u", rd(0x101084), rd(0x101088));
+        o += snprintf(b + o, n - o, " | qgv global %08x dclk %u %u %u %u psf %08x request %03x reply %08x tries %d", fQgvGlobal, fQgvDclk[0],
+                      fQgvDclk[1], fQgvDclk[2], fQgvDclk[3], fQgvPsf, fQgvReq, fQgvReply, fQgvTries);
         o += snprintf(b + o, n - o, " | wells driver %08x (firmware %08x) bios %08x fuse %08x dbuf %08x %08x", rd(XIFB_PWR_DRIVER),
                       fFwWells, rd(0x45400), rd(XIFB_FUSE_STATUS), rd(0x45008), rd(0x44fe8));
         return o;
@@ -1147,7 +1191,7 @@ int XeGfxIntelFramebuffer::powerInfoCtl(struct sysctl_oid *oidp, void *arg1, int
     const int e = SYSCTL_OUT(req, b, strlen(b) + 1); IOFree(b, n); return e;
 }
 SYSCTL_PROC(_debug, OID_AUTO, xefb_power, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, XeGfxIntelFramebuffer::powerCtl, "I",
-            "screen power saving: bit 0 watermark levels above 0 (bits 8-11 the highest one, 0: all that fit), bit 1 memory-up override off, bit 2 sleep request answers, bit 3 load the DMC firmware (DC states stay off), bit 4 release display power wells 2-5 (pipes B-D off), bit 5 plane and cursor on DBUF slice 1 only, slice 2 off (live only)");
+            "screen power saving: bit 0 watermark levels above 0 (bits 8-11 the highest one, 0: all that fit), bit 1 memory-up override off, bit 2 sleep request answers, bit 3 load the DMC firmware (DC states stay off), bit 4 release display power wells 2-5 (pipes B-D off), bit 5 plane and cursor on DBUF slice 1 only, slice 2 off (live only), bit 6 all memory points allowed (QGV/PSF)");
 SYSCTL_PROC(_debug, OID_AUTO, xefb_power_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, XeGfxIntelFramebuffer::powerInfoCtl, "A",
             "what was computed and what the hardware holds");
 // Diagnostics, read only: writing an offset picks the register (below 2 MB, 4-byte aligned), reading returns its value
