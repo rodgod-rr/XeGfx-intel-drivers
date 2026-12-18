@@ -48,6 +48,10 @@ elif modo in ('rtx-corta', 'rtx-normal'):
         elif dp.get(k, {}).get('class-code') == b'\xff\xff\xff\xff':
             del dp[k]['class-code']
             if not dp[k]: del dp[k]
+# o IONDRV generico (liberado acima para a UHD) se ligava a RTX sem driver (nvfb=0): um framebuffer morto que o
+# WindowServer nunca abre segura o aviso de sono do IOGraphics a todos (sem tela de bloqueio, 30 s no sono)
+if modo != 'ver': dp.setdefault('PciRoot(0x0)/Pci(0x1,0x0)/Pci(0x0,0x0)', {})['AAPL,iokit-ignore-ndrv'] = b'\x01\x00\x00\x00'
+print('RTX sem IONDRV:', 'AAPL,iokit-ignore-ndrv' in dp.get('PciRoot(0x0)/Pci(0x1,0x0)/Pci(0x0,0x0)', {}))
 print('RTX:', 'sem energia' if any(a['Path'] == 'SSDT-RTXBOOT.aml' and a.get('Enabled') for a in d['ACPI']['Add']) else 'normal')
 print('modo:', 'nativo' if 'xegfxboot=1' in ba else 'manual'); print('boot-args:', ' '.join(ba)); print('UHD:', dp.get(IG))
 if modo != 'ver':
