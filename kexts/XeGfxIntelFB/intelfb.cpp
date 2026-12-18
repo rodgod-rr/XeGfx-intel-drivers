@@ -344,6 +344,25 @@ static bool xifbPcodeRead(uint32_t cmd, uint32_t *v)
 // detailed timing below), so this costs next to nothing when idle.
 #define XIFB_VBL_SLOTS  4
 
+// Sleep, stage 1 (diagnostic, boot-arg -xefbsleep): IONDRVFramebuffer registers power states that forbid system sleep
+// (kIOPMPreventSystemSleep, since a boot driver cannot bring the display back). With the boot-arg the flag is dropped, and
+// the registers below are recorded on the way down and again on the way up, before anything is touched, to learn what the
+// display engine loses in the platform's sleep state. Names as in i915; offsets that a generation lacks just read as junk.
+static const struct { uint32_t off; const char *name; } kXifbSleepRegs[] = {
+    {0x42000, "FUSE_STATUS"}, {0x45400, "PWR_WELL_CTL1"}, {0x45404, "PWR_WELL_CTL2"}, {0x45504, "DC_STATE_EN"},
+    {0x46000, "CDCLK_CTL"}, {0x46070, "CDCLK_PLL_ENABLE"}, {0x51004, "DSSM"}, {0x45008, "DBUF_CTL_S0"}, {0x44fe8, "DBUF_CTL_S1"},
+    {0x46010, "DPLL0_ENABLE"}, {0x46014, "DPLL1_ENABLE"}, {0x164280, "DPCLKA_CFGCR0"}, {0x164284, "DPLL0_CFGCR0"},
+    {0x164288, "DPLL0_CFGCR1"}, {0x162100, "PORT_COMP_DW0_A"}, {0x64c00, "PHY_MISC_A"}, {0x64000, "DDI_BUF_CTL_A"},
+    {0x64100, "DDI_BUF_CTL_B"}, {0x64010, "AUX_CH_CTL_A"}, {0xc7200, "PP_STATUS"}, {0xc7204, "PP_CONTROL"},
+    {0xc7208, "PP_ON_DELAYS"}, {0xc720c, "PP_OFF_DELAYS"}, {0xc8250, "BLC_PWM_CTL"}, {0xc8254, "BLC_PWM_FREQ"},
+    {0xc8258, "BLC_PWM_DUTY"}, {0x46140, "TRANS_CLK_SEL_A"}, {0x60400, "TRANS_DDI_FUNC_CTL_A"}, {0x60540, "DP_TP_CTL_A"},
+    {0x60544, "DP_TP_STATUS_A"}, {0x60000, "TRANS_HTOTAL_A"}, {0x6000c, "TRANS_VTOTAL_A"}, {0x70008, "TRANS_CONF_A"},
+    {0x6001c, "PIPE_SRCSZ_A"}, {0x70180, "PLANE_CTL_1_A"}, {0x70188, "PLANE_STRIDE_1_A"}, {0x7019c, "PLANE_SURF_1_A"},
+    {0x7027c, "PLANE_BUF_1_A"}, {0x70080, "CUR_CTL_A"}, {0x44404, "DE_PIPE_IMR_A"}, {0x60800, "PSR_CTL_A"},
+    {0xc000, "GUC_STATUS"}, {0xa090, "RC_CONTROL"}, {0x138104, "RC_STATE"},
+};
+#define XIFB_SLEEP_N (sizeof kXifbSleepRegs / sizeof kXifbSleepRegs[0])
+
 class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     OSDeclareDefaultStructors(XeGfxIntelFramebuffer)
     uint8_t fEdid[256]; int fEdidLen = 0; uint32_t fHz16 = 0;
@@ -726,6 +745,75 @@ private:
              rd(XIFB_P1_BUF), rd(0x70268), rd(0x45270), rd(0x45008), rd(0x44fe8), rd(0x45504), rd(0x45404), rd(0x46000),
              rd(XIFB_PSR_CTL), rd(XIFB_PSR2_CTL));
     }
+    // sleep diagnostic (-xefbsleep): snapshots before going down and on the way up; mach_continuous_time minus
+    // mach_absolute_time grows only while the machine sleeps, so the two deltas say whether it really slept
+    bool fSleepOn = false; unsigned long fPwrState = 2; uint32_t fSleepDowns = 0, fSleepUps = 0;
+    uint32_t fSnapDown[XIFB_SLEEP_N] = {}, fSnapUp[XIFB_SLEEP_N] = {}; unsigned long fSnapDownTo = 0, fSnapUpFrom = 0;
+    uint64_t fSlept0 = 0, fSlept1 = 0; uint32_t fBlSaved[3] = {}; bool fBlDark = false;
+    static uint64_t sleptNs() {
+        uint64_t d = mach_continuous_time() - mach_absolute_time(), ns; absolutetime_to_nanoseconds(d, &ns); return ns;
+    }
+    void snap(uint32_t *to, const char *what, unsigned long st) {
+        for (unsigned i = 0; i < XIFB_SLEEP_N; i++) to[i] = rd(kXifbSleepRegs[i].off);
+        for (unsigned i = 0; i < XIFB_SLEEP_N; i += 6) {
+            char b[256]; int o = snprintf(b, sizeof b, "sleep %s (state %lu) %u:", what, st, i);
+            for (unsigned j = i; j < i + 6 && j < XIFB_SLEEP_N; j++) o += snprintf(b + o, sizeof b - o, " %s=%08x", kXifbSleepRegs[j].name, to[j]);
+            XIFBLOG("%s", b);
+        }
+        if (OSData *d = OSData::withBytes(to, sizeof fSnapDown)) { setProperty(to == fSnapDown ? "XeFBSleepDown" : "XeFBSleepUp", d); d->release(); }
+    }
+    // on the way down: record, then dark backlight (period, duty and control saved); on the way up: record first, then
+    // give the PWM back only if it was lost. Nothing else is touched: this stage only learns what sleep takes away
+    void sleepDown(unsigned long to) {
+        fSleepDowns++; fSnapDownTo = to; fSlept0 = sleptNs(); snap(fSnapDown, "down", to);
+        if (fBlPeriod && to == 0) {
+            fBlSaved[0] = rd(fBlCtl); fBlSaved[1] = rd(fBlCtl + 4); fBlSaved[2] = rd(fBlCtl + 8);
+            wr(fBlCtl + 8, 0); fBlDark = true;
+        }
+    }
+    void sleepUp(unsigned long from) {
+        fSleepUps++; fSnapUpFrom = from; fSlept1 = sleptNs(); snap(fSnapUp, "up", from);
+        XIFBLOG("sleep: up from state %lu, slept %llu ms since the way down", from, (unsigned long long)((fSlept1 - fSlept0) / 1000000));
+        if (fBlDark) {
+            fBlDark = false;
+            const uint32_t c = rd(fBlCtl);
+            if (!(c & (1u << 31)) || rd(fBlCtl + 4) != fBlSaved[1]) {
+                wr(fBlCtl + 4, fBlSaved[1]); wr(fBlCtl + 8, fBlSaved[2]); wr(fBlCtl, fBlSaved[0]);
+                XIFBLOG("sleep: PWM was lost (%08x), written back", c);
+            } else wr(fBlCtl + 8, fBlSaved[2]);
+        }
+    }
+public:
+    static int sleepInfoCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req);
+    int sleepInfo(char *b, size_t n) {
+        int o = snprintf(b, n, "sleep %s | state %lu downs %u ups %u | last down to %lu, up from %lu, slept %llu ms\n",
+                         fSleepOn ? "allowed (-xefbsleep)" : "forbidden (boot driver default)", fPwrState, fSleepDowns, fSleepUps,
+                         fSnapDownTo, fSnapUpFrom, (unsigned long long)(fSlept1 > fSlept0 ? (fSlept1 - fSlept0) / 1000000 : 0));
+        for (unsigned i = 0; i < XIFB_SLEEP_N && o < (int)n - 64; i++)
+            o += snprintf(b + o, n - o, "%06x %-20s %08x %08x%s\n", kXifbSleepRegs[i].off, kXifbSleepRegs[i].name, fSnapDown[i],
+                          fSnapUp[i], fSnapDown[i] != fSnapUp[i] ? "  *" : "");
+        return o;
+    }
+    // IONDRVFramebuffer::initForPM registers here: without -xefbsleep it is passed on as is
+    IOReturn registerPowerDriver(IOService *drv, IOPMPowerState *st, unsigned long n) override {
+        int on = 0;
+        if (drv == this && st && n && n <= 4 && PE_parse_boot_argn("-xefbsleep", &on, sizeof on)) {
+            IOPMPowerState c[4]; bcopy(st, c, n * sizeof c[0]);
+            for (unsigned long i = 0; i < n; i++) c[i].capabilityFlags &= ~kIOPMPreventSystemSleep;
+            fSleepOn = true; XIFBLOG("sleep: allowed by -xefbsleep (%lu power states, flag dropped)", n);
+            return IONDRVFramebuffer::registerPowerDriver(drv, c, n);
+        }
+        return IONDRVFramebuffer::registerPowerDriver(drv, st, n);
+    }
+    IOReturn setPowerState(unsigned long ord, IOService *dev) override {
+        if (fSleepOn && fR) {
+            if (ord < fPwrState && fPwrState == 2) sleepDown(ord);
+            else if (ord == 2 && fPwrState < 2) sleepUp(fPwrState);
+        }
+        fPwrState = ord;
+        return IONDRVFramebuffer::setPowerState(ord, dev);
+    }
+private:
     OSDictionary *fBlPanels = nullptr;   // kept: AppleIntelPanel drops its table while it still points into it
     void blProfile() {
         if (fBlPanels || fEdidLen < 128) return;
@@ -1234,6 +1322,14 @@ int XeGfxIntelFramebuffer::regCtl(struct sysctl_oid *oidp, void *arg1, int arg2,
 }
 SYSCTL_PROC(_debug, OID_AUTO, xefb_reg, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, nullptr, 0, XeGfxIntelFramebuffer::regCtl, "I",
             "read one display register: write its offset, read the value");
+int XeGfxIntelFramebuffer::sleepInfoCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
+{
+    const size_t n = 4096; char *b = (char *)IOMalloc(n); if (!b) return ENOMEM;
+    b[0] = 0; if (gFb) gFb->sleepInfo(b, n);
+    const int e = SYSCTL_OUT(req, b, strlen(b) + 1); IOFree(b, n); return e;
+}
+SYSCTL_PROC(_debug, OID_AUTO, xefb_sleep_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, nullptr, 0,
+            XeGfxIntelFramebuffer::sleepInfoCtl, "A", "sleep diagnostic (-xefbsleep): display registers on the way down and up");
 // the first framebuffer to start with registers gets the controls; the kext stays loaded once one has started
 void XeGfxIntelFramebuffer::powerStart()
 {
@@ -1241,6 +1337,7 @@ void XeGfxIntelFramebuffer::powerStart()
     fBlankCall = thread_call_allocate(&XeGfxIntelFramebuffer::blankEnd, this);
     gFb = this; fFwClkreq = rd(XIFB_CLKREQ); fFwDcpr2 = rd(XIFB_DCPR2); fFwWells = rd(XIFB_PWR_DRIVER);
     sysctl_register_oid(&sysctl__debug_xefb_power); sysctl_register_oid(&sysctl__debug_xefb_power_info); sysctl_register_oid(&sysctl__debug_xefb_reg);
+    sysctl_register_oid(&sysctl__debug_xefb_sleep_info);
     uint32_t v = 0;
     if (PE_parse_boot_argn("xeintelfbpower", &v, sizeof v) && v) { const IOReturn e = powerSet(v); XIFBLOG("power: xeintelfbpower=%x gives 0x%x", v, e); }
 }
