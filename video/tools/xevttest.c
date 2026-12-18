@@ -56,7 +56,6 @@ int main(int argc, char **argv)
     const bool apple = argc > 5 && !strcmp(argv[5], "apple");
     size_t n, rn; uint8_t *bs = slurp(argv[1], &n); REF = slurp(argv[2], &rn); NREF = (int)(rn / FSZ);
     pic = malloc(FSZ);
-    if (!apple && NMXVT_Register(5000)) { fprintf(stderr, "register failed\n"); return 1; }
 
     // the parameter sets, then one sample per picture (a VCL NAL unit with first_mb_in_slice 0 starts one)
     const uint8_t *sps = NULL, *pps = NULL; size_t spsn = 0, ppsn = 0;
@@ -74,6 +73,26 @@ int main(int argc, char **argv)
     const void *ak[] = { kCVPixelBufferPixelFormatTypeKey }; const void *av[] = { npf };
     CFDictionaryRef attrs = CFDictionaryCreate(NULL, ak, av, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
     VTDecompressionSessionRef ses = NULL;
+    if (getenv("XEVT_TEST_WARM")) {   // a first session that decodes one picture, then the real one a second later
+        VTDecompressionSessionRef s0 = NULL;
+        if (!VTDecompressionSessionCreate(NULL, fmt, NULL, attrs, &cb, &s0)) {
+            size_t p0 = 0; const uint8_t *n0; size_t l0; uint8_t *a0 = malloc(n + 4); size_t an = 0;
+            while (h264_next_annexb(bs, n, &p0, &n0, &l0)) if ((n0[0] & 31) == 5) { a0[0] = (uint8_t)(l0 >> 24); a0[1] = (uint8_t)(l0 >> 16); a0[2] = (uint8_t)(l0 >> 8); a0[3] = (uint8_t)l0; memcpy(a0 + 4, n0, l0); an = 4 + l0; break; }
+            CMBlockBufferRef b0 = NULL; CMSampleBufferRef sb0 = NULL;
+            CMBlockBufferCreateWithMemoryBlock(NULL, a0, an, kCFAllocatorNull, NULL, 0, an, 0, &b0);
+            CMSampleBufferCreateReady(NULL, b0, fmt, 1, 0, NULL, 1, &an, &sb0);
+            VTDecompressionSessionDecodeFrame(s0, sb0, 0, NULL, NULL); VTDecompressionSessionWaitForAsynchronousFrames(s0);
+            CFBooleanRef h0 = NULL; VTSessionCopyProperty(s0, kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder, NULL, &h0);
+            printf("warm-up session: hardware %s\n", h0 == kCFBooleanTrue ? "yes" : "no");
+            VTDecompressionSessionInvalidate(s0); CFRelease(s0); CFRelease(sb0); CFRelease(b0); free(a0);
+            got = 0; sum = 0; worst = 99; bad = 0; errs = 0; sleep(1);
+        }
+    }
+    if (getenv("XEVT_TEST_LATE")) {   // a session before registering: does VideoToolbox read the decoder list again?
+        VTDecompressionSessionRef s0 = NULL;
+        if (!VTDecompressionSessionCreate(NULL, fmt, NULL, attrs, &cb, &s0)) { VTDecompressionSessionInvalidate(s0); CFRelease(s0); }
+    }
+    if (!apple && NMXVT_Register(5000)) { fprintf(stderr, "register failed\n"); return 1; }
     OSStatus st = VTDecompressionSessionCreate(NULL, fmt, NULL, attrs, &cb, &ses);
     if (st) { fprintf(stderr, "VTDecompressionSessionCreate = %d\n", (int)st); return 1; }
     CFBooleanRef hw = NULL;

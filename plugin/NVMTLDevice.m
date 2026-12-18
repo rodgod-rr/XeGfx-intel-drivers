@@ -501,8 +501,9 @@ static void nvmtl_nmxvt_register(void)
         if (on && sysctlbyname("kern.bootargs", bootargs, &n, NULL, 0) == 0) {
             for (char *t = strtok(bootargs, " "); t; t = strtok(NULL, " ")) if (!strcmp(t, "xegfxvideo=0")) on = 0;
         }
-        /* Apple's sandboxed apps decode in VTDecoderXPCService, where the constructor below registers */
-        if (on && nvmtl_decode_is_delegated(getprogname())) on = 0;
+        /* Also in Apple's sandboxed apps (QuickTime, Safari's GPU process): the client picks the decoder from its own
+           process's list (a decoder registered only in VTDecoderXPCService is never chosen, measured 18/12), and our way
+           to the GPU works inside their sandbox, where the Metal device already runs on it. */
 #else
         if (!on && sysctlbyname("kern.bootargs", bootargs, &n, NULL, 0) == 0) {
             for (char *t = strtok(bootargs, " "); t; t = strtok(NULL, " ")) if (!strcmp(t, "nmxvt=1")) on = 1;
