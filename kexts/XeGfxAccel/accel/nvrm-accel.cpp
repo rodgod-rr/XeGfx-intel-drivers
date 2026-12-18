@@ -94,6 +94,15 @@ static int gNvAccelArmed = 0;
 // 1 once the headless check restored the plugin name without arming (no NVIDIA display head). The Metal plugin reads it:
 // a headless GPU hands frames to another GPU's WindowServer through system memory, so IOSurfaces must be copied out.
 static int gNvHeadless = 0;
+#ifdef NMX_XEGFX
+// Dual-GPU mode (an Intel iGPU next to another GPU and its driver, e.g. NullMoth's NVIDIA one): the Metal plugin reports
+// the Intel device as lowPower, so apps and frameworks that want the discrete GPU pick the other one and the Intel GPU
+// stays the default and the compositor. -1 = automatic (on when another IOAccelerator exists), 0 = off, 1 = on.
+// Boot-arg xegfxdual=0|1, or sysctl -w debug.xeaccel_dual (root; processes started after the change see it).
+static int gXeDual = -1;
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_dual, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeDual, 0,
+           "dual-GPU mode: -1 automatic, 0 off, 1 on (the Intel Metal device reports lowPower)");
+#endif
 #ifdef NMX_ACCEL
 SYSCTL_INT(_debug, OID_AUTO, nmxaccel_headless, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gNvHeadless, 0,
            "1 = AMD/Intel Metal device for apps; frames are copied to the framebuffer WindowServer draws");
@@ -2324,6 +2333,10 @@ static void nvaccelInstallSysctl(void)
     sysctl_register_oid(&sysctl__debug_nmxaccel_headless);
 #endif
     sysctl_register_oid(&sysctl__debug_xeaccelfb);
+#ifdef NMX_XEGFX
+    { int d = 0; if (PE_parse_boot_argn("xegfxdual", &d, sizeof d)) gXeDual = d ? 1 : 0; }
+    sysctl_register_oid(&sysctl__debug_xeaccel_dual);
+#endif
 #ifndef NMX_ACCEL
     sysctl_register_oid(&sysctl__debug_xeaccel_headless);
 #endif

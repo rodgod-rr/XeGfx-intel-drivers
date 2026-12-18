@@ -901,10 +901,13 @@ static uint64_t nvmtl_rt_gate_working_set(uint64_t ws)
 // as Apple's own drivers report it. Without this both devices read lowPower NO and apps or frameworks that look for a
 // discrete GPU (Vision, Spotlight, Chromium) pick the other one and keep it awake. Alone it stays NO, as on Apple's
 // single-GPU Macs. Counted once: a GPU that shows up later (an eGPU plugged in) is seen by the next process.
+// debug.xeaccel_dual (boot-arg xegfxdual) overrides it: 0 = never lowPower, 1 = always, -1 = count the GPUs.
 - (BOOL)isLowPower
 {
     static int low = -1;
     if (low < 0) {
+        int dual = -1; size_t dn = sizeof dual;
+        if (sysctlbyname("debug.xeaccel_dual", &dual, &dn, NULL, 0) == 0 && dual >= 0) { low = dual ? 1 : 0; return low == 1; }
         int n = 0;
         io_iterator_t it = IO_OBJECT_NULL;
         if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOAccelerator"), &it) == KERN_SUCCESS) {
