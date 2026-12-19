@@ -230,6 +230,18 @@ static _Atomic unsigned long gAirHit, gAirMiss, gAirStored;
 
 static BOOL nvmtl_dir_writable(NSString *d);   // defined with the SPIR-V cache folder below
 
+// A cache file written whole or not at all, without fsync: Foundation's atomic write syncs (fsync, F_FULLFSYNC), which
+// Safari's WebKit.GPU sandbox refuses, so every store there failed and each page load translated its shaders again.
+// A temporary file renamed over the name is atomic all the same; a cache entry lost in a crash is only translated again.
+static BOOL nvmtl_store(NSData *d, NSString *file) {
+    if (!d) return NO;
+    NSString *tmp = [file stringByAppendingFormat:@".%d.tmp", getpid()];
+    if (![d writeToFile:tmp options:0 error:nil]) return NO;
+    if (rename(tmp.fileSystemRepresentation, file.fileSystemRepresentation) == 0) return YES;
+    unlink(tmp.fileSystemRepresentation);
+    return NO;
+}
+
 // The AIR cache folder is chosen once, by writing to it. access(W_OK) answers yes for a folder a sandbox then refuses to
 // open for writing, which is what WindowServer's sandbox does to the shared folder (it allows writes only inside its own
 // named folders), so every AIR decode ran again on each boot. The first folder that takes a real write wins.
@@ -298,7 +310,7 @@ static void nvmtl_failed_air_store(NSString *function, const char *stage, const 
     if (!have && admit == NVMTL_FAILED_AIR_ADMIT) {
         NSMutableData *out = [NSMutableData dataWithBytes:head length:strlen(head)];
         [out appendData:body];
-        if ([out writeToFile:path atomically:YES]) { files++; bytes += out.length; }
+        if (nvmtl_store(out, path)) { files++; bytes += out.length; }
     }
     [lock unlock];
     if (!have && admit != NVMTL_FAILED_AIR_ADMIT)
@@ -959,7 +971,7 @@ static NSString *nvmtl_air_to_text(NSData *air) {
     NSString *memoryIR = nvmtl_air_in_memory(air);
     if (memoryIR.length) {
         NSString *text = [memoryIR copy], *file = [cache copy];
-        nvmtl_cache_io(^{ if ([text writeToFile:file atomically:YES encoding:NSUTF8StringEncoding error:nil]) gAirStored++; });
+        nvmtl_cache_io(^{ if (nvmtl_store([text dataUsingEncoding:NSUTF8StringEncoding], file)) gAirStored++; });
         return nvmtl_air_text_made(memoryIR);
     }
 
@@ -981,7 +993,7 @@ static NSString *nvmtl_air_to_text(NSData *air) {
         [[NSFileManager defaultManager] createDirectoryAtPath:nvmtl_aircache_dir()
                                   withIntermediateDirectories:YES attributes:nil error:&mkerr];
         NSString *text = [ll copy], *file = [cache copy];
-        nvmtl_cache_io(^{ if ([text writeToFile:file atomically:YES encoding:NSUTF8StringEncoding error:nil]) gAirStored++; });
+        nvmtl_cache_io(^{ if (nvmtl_store([text dataUsingEncoding:NSUTF8StringEncoding], file)) gAirStored++; });
     }
     return nvmtl_air_text_made(ll);   // <wtl>
 }
