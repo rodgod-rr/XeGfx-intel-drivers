@@ -759,7 +759,7 @@ static void nvmtl_gsub_ahead_pass1(void) {
         }
     }
 }
-- (BOOL)nvmtlAdvancePart {
+- (BOOL)nvmtlAdvancePart { NVPROF(NVP2_WORKER);
     if (_executionDone) return NO;
     if (_cbError) { [self nvmtlFinishExecution:_cbError]; return YES; }
     if (_nextPart >= _parts.count) { [self nvmtlFinishExecution:nil]; return YES; }

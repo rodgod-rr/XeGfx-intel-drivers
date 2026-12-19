@@ -207,6 +207,77 @@ static void nvlog_line(const char *t) {
     nvmtl_logf("pid %d NVMTL: %s\n", getpid(), t);
 }
 
+// <wtl>
+// CPU profile by call kind, xe-live bit 4194304 (off by default; read every 250 ms, no restart) or NVMTL_PROF=1 for one
+// process. Time inside the driver's entry points, the outermost one per thread only (a draw that binds is one draw),
+// written to the log every 5 s with the process's own user and system CPU over the same window, so the share of a
+// process's CPU spent in this driver can be read without a sampler (sample/spindump are not run with XeGfx loaded).
+#include <mach/mach_time.h>
+#include <sys/resource.h>
+enum { NVP2_DRAW, NVP2_BIND, NVP2_PASS, NVP2_ENC, NVP2_COMMIT, NVP2_WORKER, NVP2_WRAP, NVP2_ALLOC, NVP2_N };
+static const char *const g_nvp2_name[NVP2_N] = { "draw", "bind", "pass", "blit/compute", "commit", "worker", "wrap", "alloc" };
+static unsigned nvmtl_xe_live_raw(void);   // NVMTLObjects.m
+static _Atomic uint64_t g_nvp2_ticks[NVP2_N], g_nvp2_calls[NVP2_N], g_nvp2_commits, g_nvp2_last;
+static _Atomic int g_nvp2_lock;
+static __thread int t_nvp2_depth;
+typedef struct { uint64_t t0; int k, on; } nvp2_scope;
+static int nvp2_on(void)
+{
+    static int env = -1; if (env < 0) { const char *e = getenv("NVMTL_PROF"); env = e && e[0] == '1'; }
+    return env || (nvmtl_xe_live_raw() & 4194304u);
+}
+// Kinds that can block (commit, the worker that waits on the GPU, a wrap or an allocation that waits on the kernel)
+// count the thread's CPU time, about 1 us a read; the many small setters and draws count wall time, which for them
+// is CPU time, at a few ns a read.
+static inline uint64_t nvp2_now(int k)
+{
+    return k >= NVP2_COMMIT || k == NVP2_PASS ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : mach_absolute_time();
+}
+static inline nvp2_scope nvp2_begin(int k)
+{
+    nvp2_scope s = { 0, k, 0 };
+    if (!nvp2_on()) return s;
+    s.on = 1;
+    if (t_nvp2_depth++ == 0) s.t0 = nvp2_now(k);
+    return s;
+}
+static void nvp2_flush(uint64_t now);
+static inline void nvp2_end(nvp2_scope *s)
+{
+    if (!s->on) return;
+    if (--t_nvp2_depth || !s->t0) return;
+    atomic_fetch_add(&g_nvp2_ticks[s->k], nvp2_now(s->k) - s->t0); atomic_fetch_add(&g_nvp2_calls[s->k], 1);
+    if (s->k == NVP2_COMMIT) atomic_fetch_add(&g_nvp2_commits, 1);
+    const uint64_t now = mach_absolute_time();
+    if (now - atomic_load(&g_nvp2_last) > 5000000000ull) nvp2_flush(now);   // x86_64: one mach tick is one ns
+}
+#define NVPROF(kind) nvp2_scope __nvp2 __attribute__((cleanup(nvp2_end), unused)) = nvp2_begin(kind)
+static void nvp2_flush(uint64_t now)
+{
+    int z = 0;
+    if (!atomic_compare_exchange_strong(&g_nvp2_lock, &z, 1)) return;
+    static uint64_t cpu0;   // this process's user+system CPU at the last flush, us
+    struct rusage ru; getrusage(RUSAGE_SELF, &ru);
+    const uint64_t usr = (uint64_t)ru.ru_utime.tv_sec * 1000000 + ru.ru_utime.tv_usec, sys = (uint64_t)ru.ru_stime.tv_sec * 1000000 + ru.ru_stime.tv_usec;
+    static uint64_t usr0, sys0;
+    const uint64_t last = atomic_exchange(&g_nvp2_last, now);
+    if (last && cpu0) {
+        const double sec = (double)(now - last) / 1e9;
+        char b[600]; int o = snprintf(b, sizeof b, "prof %.1f s: process CPU user %.1f%% system %.1f%% | %.0f commits/s | in the driver:",
+                                      sec, (double)(usr - usr0) / 1e4 / sec, (double)(sys - sys0) / 1e4 / sec, (double)atomic_exchange(&g_nvp2_commits, 0) / sec);
+        double tot = 0;
+        for (int k = 0; k < NVP2_N; k++) {
+            const double pct = (double)atomic_exchange(&g_nvp2_ticks[k], 0) / 1e7 / sec; const uint64_t n = atomic_exchange(&g_nvp2_calls[k], 0);
+            tot += pct;
+            if (n && o < (int)sizeof b - 40) o += snprintf(b + o, sizeof b - (size_t)o, " %s %.1f%% (%.0f/s)", g_nvp2_name[k], pct, (double)n / sec);
+        }
+        nvlog_every("%s | total %.1f%% of one core (CPU)", b, tot);
+    } else for (int k = 0; k < NVP2_N; k++) { atomic_store(&g_nvp2_ticks[k], 0); atomic_store(&g_nvp2_calls[k], 0); }
+    cpu0 = 1; usr0 = usr; sys0 = sys;
+    atomic_store(&g_nvp2_lock, 0);
+}
+// </wtl>
+
 #define NVMTL_OOM_STREAK      32
 #define NVMTL_OOM_COOLDOWN_NS (250ull * 1000ull * 1000ull)
 static _Atomic uint64_t g_oom_streak, g_oom_until;
@@ -1277,7 +1348,7 @@ static int nvmtl_shared_vram_wants(NSUInteger len) {
     }
     return nvmtl_swc_wants(on, 1, len, lo, hi);
 }
-- (id<MTLBuffer>)newBufferWithLength:(NSUInteger)len options:(MTLResourceOptions)opt {
+- (id<MTLBuffer>)newBufferWithLength:(NSUInteger)len options:(MTLResourceOptions)opt { NVPROF(NVP2_ALLOC);
     if (nvmtl_vk_init()) return nil;
     if (nvmtl_alloc_blocked()) return nil;
     NVMTLBuffer *b = [NVMTLBuffer new];
@@ -1315,7 +1386,7 @@ static int nvmtl_shared_vram_wants(NSUInteger len) {
     if (!gZeroSkip) nvmtl_zero_new_buffer(b, len);
     nvlog("newBufferWithLength:%lu storage %d -> %p%s", (unsigned long)len, (int)b->_storage, (__bridge void *)b, b->_b.map ? "" : (b->_swc ? " VRAM working copy" : " VRAM")); return b; }
 
-- (id<MTLBuffer>)newBufferWithBytes:(const void *)bytes length:(NSUInteger)len options:(MTLResourceOptions)opt {
+- (id<MTLBuffer>)newBufferWithBytes:(const void *)bytes length:(NSUInteger)len options:(MTLResourceOptions)opt { NVPROF(NVP2_ALLOC);
     int priv = (((opt >> MTLResourceStorageModeShift) & 0xF) == MTLStorageModePrivate);
     MTLResourceOptions o2 = priv ? ((opt & ~(MTLResourceOptions)(0xF << MTLResourceStorageModeShift)) | MTLResourceStorageModeShared) : opt;
     gZeroSkip = bytes != NULL;
@@ -1591,7 +1662,7 @@ static id<MTLTexture> nvmtl_make_y422_texture(MTLTextureDescriptor *d, NVMTLText
     nvlog("newTextureWithDescriptor: %lux%lu 4:2:2 format %lu as full-width RGBA8 -> %p", (unsigned long)d.width, (unsigned long)d.height, (unsigned long)d.pixelFormat, (__bridge void *)t);
     return t;
 }
-- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d {
+- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d { NVPROF(NVP2_ALLOC);
     if (nvmtl_vk_init()) return nil;
     if (d.textureType == MTLTextureTypeTextureBuffer) {
         extern int nvmtl_pixfmt_public(MTLPixelFormat f, uint32_t *vk, uint32_t *bpp, int *a8);
@@ -1957,7 +2028,7 @@ static NSMutableArray *nvmtl_hkeep_touch(NVMTLTexture *t)
 }
 // </wtl>
 static char nvmtl_surface_cache_key;
-- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d iosurface:(IOSurfaceRef)surf plane:(NSUInteger)plane {
+- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d iosurface:(IOSurfaceRef)surf plane:(NSUInteger)plane { NVPROF(NVP2_WRAP);
     NSMutableArray *drop = nil;   // <wtl> host keep: released after the lock, when this method returns </wtl>
     @synchronized(self) {
         NSMapTable *cache = objc_getAssociatedObject(self, &nvmtl_surface_cache_key);
