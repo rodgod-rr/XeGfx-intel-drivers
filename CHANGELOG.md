@@ -2,6 +2,54 @@
 
 Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the test laptop (Legion 5 15IAX10, Arrow Lake iGPU `8086:7D67`); "built" means it compiled and has not been run. Prereleases with a binary: v0.0.27, v0.0.35, v0.0.36, v0.0.38, v0.0.45, v0.0.46 and v0.0.47.
 
+## rodgod-rr 0.1.3 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
+
+Booted on the G15 on 2026-12-18 and 19, with NullMoth's NVIDIA driver loaded beside it. Problems still open are in the
+README's [known issues](README.md#known-issues).
+
+Video decoding on the Intel GPU:
+- H.264 and VP9 (profiles 0 and 2) are decoded on the Intel video engine through Vulkan Video in ANV. The output matches
+  Apple's software decoder (H.264) and 14 libvpx test vectors (VP9) bit for bit. Mesa is built with the video codecs.
+- `libnmxvt.dylib` registers the decoder with VideoToolbox in every process, including `VTDecoderXPCService` and
+  sandboxed Apple apps. It ranks 1200, above NullMoth's NVIDIA decoders, so a video does not wake the NVIDIA GPU.
+  `xegfxvideo=0` at boot (or `NMXVT=0` in a process) turns it off.
+- The accelerator publishes `IOGVAXDecode`, so VideoToolbox reports a VP9 hardware decoder from the moment a process
+  starts. Safari asks this once, early, and offers VP9 only when the answer is yes. `-xegfxnovp9` turns it off.
+- Booted: QuickTime Player plays H.264 on the Intel GPU, and YouTube in Safari plays VP9 at 3840x2160 and 60 frames per second.
+
+Sandboxed apps (QuickTime Player, Safari's GPU process):
+- A sandbox that denies `/dev/dri` gets its render node through an IOKit user client (`XGDR`). libdrm reports the PCI
+  information and finds the nodes even when listing the folder is denied.
+- Where the sandbox denies `pipe()` or `kqueue()`, libdrm uses a local socket in their place.
+- The accelerator's state (`IOGVAXeGfxArmed`, `IOGVAXeGfxDual`) is published in the registry, for processes that may not read sysctls.
+- XeGfxWebKit, an optional Lilu plugin loaded by OpenCore, lets Safari's GPU process map the Metal plugin and its
+  libraries. Its sandbox otherwise refuses the executable mapping. It is a port of WhateverXe's hook (b00t0x, BSD-3) and
+  admits only our files, and only in `com.apple.WebKit.GPU`. `-xegfxwebkitoff` turns it off.
+- Shader caches work under those sandboxes. The translator's AIR and SPIR-V caches are written without `fsync`, which the
+  sandbox denies. Mesa's disk cache stays on even when `getegid` is denied. Opening a YouTube video the second time took
+  ~42% of one core in Safari's GPU process, down from ~235%.
+
+Display:
+- Composited frames are scanned out directly: the panel's plane points to WindowServer's surface, instead of the kernel
+  copying each frame word by word. Booted with 2123 frames and no fallback, and YouTube 4K60 in Safari now drops frames
+  only while the video opens (before: ~1000 of 15000). `-xegfxnoflip` or `debug.xeaccel_iop_xe_flip=0` goes back to the copy.
+
+Window animations:
+- Maximizing and restoring windows no longer stutters. The first time the GPU used a memory object, its pages were
+  allocated one 4 KB page at a time inside the frame, so a 16 MB buffer took ~4000 allocations. Pages now come in 64 KB
+  chunks, from a reserve that a background thread keeps zeroed (64 MB). The page cost is 0.6 µs instead of 6.6, and the
+  slowest frames went from 70-386 ms of page work per half second to 49 ms at most. `-xegfxnochunk` turns it off. The
+  sysctls are `debug.xegfx_vm_chunk`, `debug.xegfx_vm_pool` and `debug.xegfx_pages` (cost by object kind).
+- Userptr objects take their pages with one lookup per contiguous segment instead of one per page.
+
+Diagnostics (all off by default):
+- `debug.xeaccel_drm_calls`: DRM calls per kind, with kernel time, and WindowServer counted separately.
+- Plugin CPU profile (bit 4194304 in `/Library/GPUBundles/nvmtl-xe/xe-live`, or `NVMTL_PROF=1`): time per call kind and
+  per draw step, and a `prof gpu` line with each command buffer's GPU timeline (submit to start, run, end to wake, GPU idle before it).
+- Descriptor sets for binding tables can be recycled across command buffers (bit 16777216 in `xe-live`). In daily use on
+  the G15, not on by default yet.
+- `g15/anim-quadro.sh`, `g15/anim-gpu.sh`, `g15/anim-eb.sh`, `g15/prof-ws.sh`: frame time during window animations.
+
 ## rodgod-rr 0.1.2 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
 
 Dual GPU: XeGfx runs beside NullMoth's NVIDIA driver, as on Windows. Booted on the G15 on 2026-12-18 with both loaded:

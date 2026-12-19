@@ -9,6 +9,8 @@ grep -q dirty "$P/VERSAO" && { echo "the package was built from uncommitted file
 mkdir -p "$O"; OLD=$O/old-$(date +%Y%m%d-%H%M%S)
 for i in "$T" "$T.zip" "$T.zip.sha256"; do if [ -e "$i" ]; then mkdir -p "$OLD"; mv "$i" "$OLD/"; fi; done
 ditto "$P" "$T"
+# optional: XeGfxWebKit (Lilu plugin for Safari's GPU process), loaded by OpenCore, not by the installer
+if [ -d "$R/out/XeGfxWebKit.kext" ]; then mkdir "$T/optional"; ditto "$R/out/XeGfxWebKit.kext" "$T/optional/XeGfxWebKit.kext"; fi
 /usr/bin/python3 -I - "$T" "$HOME" <<'PY'
 import os, sys
 root, home = sys.argv[1], sys.argv[2].encode(); fill = (b'/build' + b'/' * len(home))[:len(home)]; n = 0
@@ -18,7 +20,7 @@ for d, _, fs in os.walk(root):
         if home in b: n += b.count(home); open(p, 'wb').write(b.replace(home, fill))
 print('build paths replaced:', n)
 PY
-for k in "$T"/kexts/*.kext "$T/NVMTLDriverXe.bundle" "$T"/nvmtl-xe/*.dylib "$T/mtlprobe" "$T/mtlbench" "$T/xgprobe"; do
+for k in "$T"/kexts/*.kext "$T/NVMTLDriverXe.bundle" "$T"/nvmtl-xe/*.dylib "$T/mtlprobe" "$T/mtlbench" "$T/xgprobe" $(ls -d "$T"/optional/*.kext 2>/dev/null); do
   codesign -f -s - "$k" 2>/dev/null; codesign --verify --strict "$k"; done
 cp "$R/g15/instalar.sh" "$R/g15/guarda.sh" "$R/g15/g15.xegfx.plist" "$R/tools/report.sh" "$R/NOTICE" "$R/LICENSE" "$R/docs/INSTALL.md" "$T/"
 mkdir "$T/licenses"; cp "$R"/licenses/* "$T/licenses/"

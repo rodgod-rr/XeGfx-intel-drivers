@@ -40,6 +40,12 @@ It backs up the auxiliary kernel collection, copies four kexts and the Metal plu
 
 The first minutes are slow while shaders are translated. If the screen stays black, hold the power button and start without the stick.
 
+## Optional: video in Safari
+
+Safari's GPU process refuses to map the Metal plugin, so there Safari decodes video on the CPU. `optional/XeGfxWebKit.kext`
+in the zip lets that process map our files, and no others. It needs Lilu. Add it to the stick's EFI only
+(`EFI/OC/Kexts`, and a `Kernel` > `Add` entry after Lilu), never to your daily EFI. To turn it off: `-xegfxwebkitoff`.
+
 ## Going back
 
 `sudo bash instalar.sh voltar` takes everything out and rebuilds the collection. From Recovery: `bash "/Volumes/<data volume>/Library/XeGfx-G15/instalar.sh" voltar "/Volumes/<data volume>"`.
@@ -59,3 +65,8 @@ Do not run `spindump` or `stackshot` with the driver loaded: they panicked anoth
 | `xeintelfbpower=<bits>` | screen power settings at boot, as `debug.xefb_power` (see CHANGELOG 0.1.1); 249881 on the G15 |
 | `-xefbsleep` | logs the sleep path and the IOGraphics handshake; `sysctl debug.xefb_sleep_info` |
 | `xegfxdual=0\|1` | dual-GPU mode (README): absent = automatic, 0 = off, 1 = on; `debug.xeaccel_dual` |
+| `-xegfxnoflip` | copies each composited frame to the panel instead of scanning it out directly (0.1.3); `debug.xeaccel_iop_xe_flip` |
+| `-xegfxnochunk` | GPU object pages one at a time, without the zeroed reserve (0.1.3); `debug.xegfx_vm_chunk`, `debug.xegfx_vm_pool` |
+| `xegfxvideo=0` | no Intel video decoder |
+| `-xegfxnovp9` | VP9 is not reported as a hardware decoder |
+| `-xegfxwebkitoff` | XeGfxWebKit stays off (only when it is loaded) |

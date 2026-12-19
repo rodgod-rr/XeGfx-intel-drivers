@@ -1124,7 +1124,7 @@ xg_vm_pool_set(int mb)
 	return (0);
 }
 
-/* A/B 039pages (ROTEIRO 19/12): chunk 16 + pool 64 MB cut the shmem page cost 10x during window animations */
+/* A/B in 0.1.3: chunk 16 + pool 64 MB cut the shmem page cost 10x during window animations */
 void
 xg_vm_defaults(void)
 {

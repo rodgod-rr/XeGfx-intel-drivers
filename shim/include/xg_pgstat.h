@@ -1,6 +1,6 @@
 /*
  * XeGfx page cost counters (debug.xegfx_pages): calls, wall time, pages, calls over 4 ms and the longest call of each
- * place where GEM objects get their pages, so the slow kind shows (animation stutter, ROTEIRO 19/12).
+ * place where GEM objects get their pages, so the slow kind shows (animation stutter, 0.1.3).
  * Plain C types: included by the shim (FreeBSD and XNU sides) and by the i915 overlay.
  * <wtl> project: xegfx </wtl>
  */
