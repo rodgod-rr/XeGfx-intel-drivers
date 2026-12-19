@@ -62,7 +62,7 @@ PRAZO=$!
 # Boot nativo (boot-arg xegfxboot=1): o próprio kext casa com a GPU, faz os estágios e arma a tela; o WindowServer
 # espera por ela dentro do plugin. Aqui só se vigia. Se a guarda da NVRAM recusou o boot nativo, o serviço XeGfxBoot
 # não existe e segue o caminho manual.
-printf '%s\n' '-com.apple.WebKit.GPU' '!*' > $G/nvmtl-xe-allow.txt; chmod 644 $G/nvmtl-xe-allow.txt
+echo '!*' > $G/nvmtl-xe-allow.txt; chmod 644 $G/nvmtl-xe-allow.txt
 NATIVO=
 ate 5 "ioreg -r -c XeGfxBoot -d1 | grep XeGfxBoot" && NATIVO=1
 if [ -n "$NATIVO" ]; then
@@ -90,7 +90,7 @@ ate 15 "tem_fb '\"NVRMTiming\"'" || voltar "painel não detectado pelo EDID"
 diz "painel detectado: $(dmesg | grep -E 'XeGfxIntelFB: (EDID|timing|refresh)' | sed 's/.*XeGfxIntelFB: //' | tr '\n' ';')"
 
 # '!*' = qualquer processo recebe o Metal, depois de debug.xeaccelfb=1
-printf '%s\n' '-com.apple.WebKit.GPU' '!*' > $G/nvmtl-xe-allow.txt; chmod 644 $G/nvmtl-xe-allow.txt
+echo '!*' > $G/nvmtl-xe-allow.txt; chmod 644 $G/nvmtl-xe-allow.txt
 kmutil load -b org.watchthelight.XeGfxAGDC >> "$R/ativo.log" 2>&1
 # K5: sem a resposta de link (0x921) o CoreDisplay fica sem as capacidades do painel e não manda quadros
 ate 15 'sysctl debug.xegfx_agdc_k5=1' || voltar "AGDC não registrou o K5"

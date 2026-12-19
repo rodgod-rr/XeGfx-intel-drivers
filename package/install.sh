@@ -34,7 +34,7 @@ for k in XeGfx XeGfxAccel XeGfxIntelFB XeGfxAGDC; do ditto "$HERE/kexts/$k.kext"
 mkdir -p $G
 ditto "$HERE/bundles/NVMTLDriverXe.bundle" $G/NVMTLDriverXe.bundle
 ditto "$HERE/bundles/nvmtl-xe" $G/nvmtl-xe
-printf '%s\n' '-com.apple.WebKit.GPU' '!*' > $G/nvmtl-xe-allow.txt; chmod 644 $G/nvmtl-xe-allow.txt
+echo '!*' > $G/nvmtl-xe-allow.txt; chmod 644 $G/nvmtl-xe-allow.txt
 for p in $E/XeGfx.kext $E/XeGfxAccel.kext $E/XeGfxIntelFB.kext $E/XeGfxAGDC.kext $G/NVMTLDriverXe.bundle $G/nvmtl-xe; do
   chown -R root:wheel $p; chmod -R go-w,a+rX $p
   xattr -dr com.apple.quarantine $p 2>/dev/null || true

@@ -1,5 +1,5 @@
 diff --git a/meson.build b/meson.build
-index ee207a9..e2fbf39 100644
+index ee207a97e7a..e2fbf39e60a 100644
 --- a/meson.build
 +++ b/meson.build
 @@ -157,7 +157,8 @@ pre_args += '-DHAVE_OPENGL_ES_2=@0@'.format(with_gles2.to_int())
@@ -25,7 +25,7 @@ index ee207a9..e2fbf39 100644
  # Then get each libdrm module
  foreach name, d : _libdrm_checks
 diff --git a/src/amd/vulkan/meson.build b/src/amd/vulkan/meson.build
-index 0234b4e..d38d934 100644
+index 0234b4e6fe0..d38d934e354 100644
 --- a/src/amd/vulkan/meson.build
 +++ b/src/amd/vulkan/meson.build
 @@ -303,6 +303,9 @@ libvulkan_radeon = shared_library(
@@ -39,7 +39,7 @@ index 0234b4e..d38d934 100644
  
  if with_symbols_check
 diff --git a/src/drm-shim/device.c b/src/drm-shim/device.c
-index 7df5900..1d45c5e 100644
+index 7df59002768..1d45c5e02bb 100644
 --- a/src/drm-shim/device.c
 +++ b/src/drm-shim/device.c
 @@ -29,7 +29,9 @@
@@ -79,7 +79,7 @@ index 7df5900..1d45c5e 100644
  
  static inline int
 diff --git a/src/drm-shim/drm_shim.h b/src/drm-shim/drm_shim.h
-index b44138d..3063182 100644
+index b44138d3306..306318293ad 100644
 --- a/src/drm-shim/drm_shim.h
 +++ b/src/drm-shim/drm_shim.h
 @@ -33,6 +33,17 @@
@@ -101,7 +101,7 @@ index b44138d..3063182 100644
  
  struct shim_bo;
 diff --git a/src/drm-shim/meson.build b/src/drm-shim/meson.build
-index 4f0fe4e..8c87748 100644
+index 4f0fe4e28a1..8c877489c42 100644
 --- a/src/drm-shim/meson.build
 +++ b/src/drm-shim/meson.build
 @@ -6,7 +6,7 @@ drm_shim = static_library(
@@ -114,10 +114,10 @@ index 4f0fe4e..8c87748 100644
    include_directories: [inc_include, inc_src],
    dependencies: [dep_libdrm, idep_mesautil, dep_dl],
 diff --git a/src/intel/common/intel_gem.h b/src/intel/common/intel_gem.h
-index 5a85ef1..7b0d88d 100644
+index 5a85ef1e5b0..d18b66de5a9 100644
 --- a/src/intel/common/intel_gem.h
 +++ b/src/intel/common/intel_gem.h
-@@ -75,6 +75,13 @@ intel_48b_address(uint64_t v)
+@@ -75,6 +75,18 @@ intel_48b_address(uint64_t v)
  extern int intel_virtio_ioctl(int fd, unsigned long request, void *arg);
  #endif
  
@@ -126,12 +126,17 @@ index 5a85ef1..7b0d88d 100644
 +extern int drmIoctl(int fd, unsigned long request, void *arg);
 +/* open(2) with a read-only fallback for sandboxes without device writes (WindowServer); ioctls then go via IOKit */
 +extern int drmXeGfxOpen(const char *path, int flags);
++/* close(2) for drmXeGfxOpen's descriptors: in an App Sandbox one stands for a node opened through IOKit */
++extern int drmXeGfxClose(int fd);
++#define intel_drm_close(fd) drmXeGfxClose(fd)
++#else
++#define intel_drm_close(fd) close(fd)
 +#endif
 +
  /**
   * Call ioctl, restarting if it is interrupted
   */
-@@ -86,6 +93,8 @@ intel_ioctl(int fd, unsigned long request, void *arg)
+@@ -86,6 +98,8 @@ intel_ioctl(int fd, unsigned long request, void *arg)
      do {
  #ifdef HAVE_INTEL_VIRTIO
        ret = intel_virtio_ioctl(fd, request, arg);
@@ -141,7 +146,7 @@ index 5a85ef1..7b0d88d 100644
        ret = ioctl(fd, request, arg);
  #endif
 diff --git a/src/intel/meson.build b/src/intel/meson.build
-index e504a82..88a1b32 100644
+index e504a828f95..88a1b32a9c3 100644
 --- a/src/intel/meson.build
 +++ b/src/intel/meson.build
 @@ -39,6 +39,17 @@ if with_intel_tools
@@ -163,7 +168,7 @@ index e504a82..88a1b32 100644
    subdir('nullhw-layer')
  endif
 diff --git a/src/intel/vulkan/anv_allocator.c b/src/intel/vulkan/anv_allocator.c
-index ade4a8c..78f4951 100644
+index ade4a8c8894..78f4951368e 100644
 --- a/src/intel/vulkan/anv_allocator.c
 +++ b/src/intel/vulkan/anv_allocator.c
 @@ -31,6 +31,8 @@
@@ -313,7 +318,7 @@ index ade4a8c..78f4951 100644
     return VK_SUCCESS;
  }
 diff --git a/src/intel/vulkan/anv_device.c b/src/intel/vulkan/anv_device.c
-index 0addc9c..34bab22 100644
+index 0addc9c6289..6462dd4906d 100644
 --- a/src/intel/vulkan/anv_device.c
 +++ b/src/intel/vulkan/anv_device.c
 @@ -929,7 +929,11 @@ VkResult anv_CreateDevice(
@@ -337,6 +342,15 @@ index 0addc9c..34bab22 100644
   fail_null_vma_init:
     anv_device_bind_null_va(device,
                             &device->physical->va.null_initialized_heap,
+@@ -1469,7 +1473,7 @@ VkResult anv_CreateDevice(
+    anv_device_destroy_context_or_vm(device);
+  fail_fd:
+    intel_virtio_unref_fd(device->fd);
+-   close(device->fd);
++   intel_drm_close(device->fd);
+  fail_device:
+    vk_device_finish(&device->vk);
+  fail_alloc:
 @@ -1596,7 +1600,7 @@ void anv_DestroyDevice(
     anv_bo_pool_finish(&device->batch_bo_pool);
  
@@ -346,6 +360,15 @@ index 0addc9c..34bab22 100644
  
     anv_device_finish_vma_heaps(device);
  
+@@ -1620,7 +1624,7 @@ void anv_DestroyDevice(
+       }
+    }
+ 
+-   close(device->fd);
++   intel_drm_close(device->fd);
+ 
+    vk_device_finish(&device->vk);
+    vk_free(&device->vk.alloc, device);
 @@ -2572,6 +2576,14 @@ anv_device_get_pat_entry(struct anv_device *device,
     if (alloc_flags & ANV_BO_ALLOC_IMPORTED)
        return &device->info->pat.cached_coherent;
@@ -362,7 +385,7 @@ index 0addc9c..34bab22 100644
        return &device->info->pat.scanout;
  
 diff --git a/src/intel/vulkan/anv_physical_device.c b/src/intel/vulkan/anv_physical_device.c
-index bc23769..e5679e0 100644
+index bc2376960ab..4b93366f3ca 100644
 --- a/src/intel/vulkan/anv_physical_device.c
 +++ b/src/intel/vulkan/anv_physical_device.c
 @@ -3014,7 +3014,11 @@ anv_physical_device_try_create(struct vk_instance *vk_instance,
@@ -377,11 +400,29 @@ index bc23769..e5679e0 100644
     if (fd < 0) {
        if (errno == ENOMEM) {
           return vk_errorf(instance, VK_ERROR_OUT_OF_HOST_MEMORY,
+@@ -3353,7 +3357,7 @@ fail_alloc:
+    vk_free(&instance->vk.alloc, device);
+ fail_fd:
+    intel_virtio_unref_fd(fd);
+-   close(fd);
++   intel_drm_close(fd);
+    if (master_fd != -1)
+       close(master_fd);
+    return result;
+@@ -3374,7 +3378,7 @@ anv_physical_device_destroy(struct vk_physical_device *vk_device)
+    intel_perf_free(device->perf);
+    anv_physical_device_finish_drirc(device);
+    intel_virtio_unref_fd(device->local_fd);
+-   close(device->local_fd);
++   intel_drm_close(device->local_fd);
+    if (device->master_fd >= 0)
+       close(device->master_fd);
+    vk_physical_device_finish(&device->vk);
 diff --git a/src/intel/vulkan/anv_private.h b/src/intel/vulkan/anv_private.h
-index fc28d40..ef78fad 100644
+index fc28d40e608..38c213306ea 100644
 --- a/src/intel/vulkan/anv_private.h
 +++ b/src/intel/vulkan/anv_private.h
-@@ -949,11 +949,17 @@ uint32_t anv_scratch_pool_get_surf(struct anv_device *device,
+@@ -949,11 +949,20 @@ uint32_t anv_scratch_pool_get_surf(struct anv_device *device,
  struct anv_bo_cache {
     struct util_sparse_array bo_map;
     simple_mtx_t mutex;
@@ -395,13 +436,16 @@ index fc28d40..ef78fad 100644
  VkResult anv_bo_cache_init(struct anv_bo_cache *cache,
                             struct anv_device *device);
 -void anv_bo_cache_finish(struct anv_bo_cache *cache);
++#ifdef __APPLE__
++extern int xegfx_anv_preemption_points;   /* i915/anv_device.c */
++#endif
 +void anv_bo_cache_finish(struct anv_device *device,
 +                         struct anv_bo_cache *cache);
  
  /* Relocations */
  struct anv_reloc_list {
 diff --git a/src/intel/vulkan/i915/anv_kmd_backend.c b/src/intel/vulkan/i915/anv_kmd_backend.c
-index d7e4e38..837922c 100644
+index d7e4e38e88a..837922cc0dc 100644
 --- a/src/intel/vulkan/i915/anv_kmd_backend.c
 +++ b/src/intel/vulkan/i915/anv_kmd_backend.c
 @@ -158,6 +158,10 @@ i915_gem_close(struct anv_device *device, struct anv_bo *bo)
@@ -434,7 +478,7 @@ index d7e4e38..837922c 100644
        ptr = intel_virtio_bo_mmap(device->fd, bo->gem_handle,
                                   offset + size, placed_addr);
 diff --git a/src/util/anon_file.c b/src/util/anon_file.c
-index 0cb6cfa..b258cb6 100644
+index 0cb6cfa347b..b258cb627c8 100644
 --- a/src/util/anon_file.c
 +++ b/src/util/anon_file.c
 @@ -114,7 +114,12 @@ get_or_create_user_temp_dir(void) {
@@ -482,7 +526,7 @@ index 0cb6cfa..b258cb6 100644
  
      /*
 diff --git a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
-index 66a3f5b..032f75c 100644
+index 66a3f5b18a5..876b635d7ff 100644
 --- a/src/util/disk_cache_os.c
 +++ b/src/util/disk_cache_os.c
 @@ -96,6 +96,9 @@ disk_cache_get_function_identifier(void *ptr, blake3_hasher *ctx)
@@ -528,7 +572,7 @@ index 66a3f5b..032f75c 100644
     if (!path) {
        const char *home = os_get_option("HOME");
  
-@@ -1003,8 +1025,20 @@ bool
+@@ -1003,8 +1025,25 @@ bool
  disk_cache_enabled()
  {
     /* If running as a users other than the real user disable cache */
@@ -541,7 +585,12 @@ index 66a3f5b..032f75c 100644
 +       * program through its environment; with root as the real user there
 +       * is no such caller.
 +       */
-+      if (getuid() != 0)
++      /* A sandbox may refuse getegid (Safari's GPU process does: the call
++       * returns -1), which reads as a group change. With the user ids equal
++       * and the group id unreadable the process is not running setgid.
++       */
++      if (getuid() != 0 &&
++          !(geteuid() == getuid() && getegid() == (gid_t)-1))
 +         return false;
 +#else
        return false;
@@ -551,7 +600,7 @@ index 66a3f5b..032f75c 100644
     /* At user request, disable shader cache entirely.
      * Disk cache is not enabled by default for android, for most
 diff --git a/src/util/futex.c b/src/util/futex.c
-index df3e949..44585aa 100644
+index df3e949de3d..44585aa774f 100644
 --- a/src/util/futex.c
 +++ b/src/util/futex.c
 @@ -114,6 +114,37 @@ int futex_wait(uint32_t *addr, int32_t value, const struct timespec *timeout)
@@ -593,7 +642,7 @@ index df3e949..44585aa 100644
  
  #include <windows.h>
 diff --git a/src/util/futex.h b/src/util/futex.h
-index b7ce088..fa074aa 100644
+index b7ce0884155..fa074aa26c5 100644
 --- a/src/util/futex.h
 +++ b/src/util/futex.h
 @@ -33,6 +33,8 @@
@@ -606,7 +655,7 @@ index b7ce088..fa074aa 100644
  #define UTIL_FUTEX_SUPPORTED 1
  #else
 diff --git a/src/vulkan/runtime/vk_image.c b/src/vulkan/runtime/vk_image.c
-index 1813634..8a35cda 100644
+index 1813634a43e..8a35cda3a28 100644
 --- a/src/vulkan/runtime/vk_image.c
 +++ b/src/vulkan/runtime/vk_image.c
 @@ -23,7 +23,7 @@
@@ -637,7 +686,7 @@ index 1813634..8a35cda 100644
  vk_common_GetImageDrmFormatModifierPropertiesEXT(UNUSED VkDevice device,
                                                   VkImage _image,
 diff --git a/src/vulkan/runtime/vk_image.h b/src/vulkan/runtime/vk_image.h
-index f560519..90fed58 100644
+index f560519c16f..90fed5806b5 100644
 --- a/src/vulkan/runtime/vk_image.h
 +++ b/src/vulkan/runtime/vk_image.h
 @@ -77,7 +77,7 @@ struct vk_image {
@@ -650,7 +699,7 @@ index f560519..90fed58 100644
      *
      * Initialized by vk_image_create/init() to DRM_FORMAT_MOD_INVALID.  It's
 diff --git a/src/vulkan/util/vk_dispatch_table_gen.py b/src/vulkan/util/vk_dispatch_table_gen.py
-index c2776d2..cf110e3 100644
+index c2776d26083..cf110e3de39 100644
 --- a/src/vulkan/util/vk_dispatch_table_gen.py
 +++ b/src/vulkan/util/vk_dispatch_table_gen.py
 @@ -595,6 +595,18 @@ static bool vk_function_is_stub(PFN_vkVoidFunction func)
@@ -691,7 +740,7 @@ index c2776d2..cf110e3 100644
              if (disp[disp_index] == NULL)
  #endif
 diff --git a/src/vulkan/util/vk_entrypoints_gen.py b/src/vulkan/util/vk_entrypoints_gen.py
-index 9dbe00e..ae5376a 100644
+index 9dbe00eefbe..ae5376a4777 100644
 --- a/src/vulkan/util/vk_entrypoints_gen.py
 +++ b/src/vulkan/util/vk_entrypoints_gen.py
 @@ -158,10 +158,23 @@ TEMPLATE_C = Template(COPYRIGHT + """
