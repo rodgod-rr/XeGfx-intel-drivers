@@ -7530,6 +7530,31 @@ static nvmtl_gpu_clock nvmtl_clock_snapshot(void)
     pthread_mutex_unlock(&g_gpu_clock_lock);
     return clock;
 }
+/* <wtl> GPU timeline of retired command buffers for the profile: where a command buffer's time goes between the
+   host's submit and the fence wake-up (submit -> GPU start: kernel, scheduling, waits on other work; GPU start -> end;
+   end -> wake), and how long the GPU sat idle between consecutive command buffers of this process */
+static pthread_mutex_t g_gp_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t g_gp[6]; static double g_gp_last_end;
+static void nvmtl_vk_gpu_prof_note(const nvk_cmdbuf *c, double a, double b)
+{
+    const double hb = (double)c->timing.host_before_ns / 1e9, ha = (double)c->timing.host_after_ns / 1e9;
+    pthread_mutex_lock(&g_gp_lock);
+    g_gp[0]++;
+    if (a > hb) g_gp[1] += (uint64_t)((a - hb) * 1e9);
+    g_gp[2] += (uint64_t)((b - a) * 1e9);
+    if (ha > b) g_gp[3] += (uint64_t)((ha - b) * 1e9);
+    if (g_gp_last_end > 0 && a > g_gp_last_end && a - g_gp_last_end < 0.25) g_gp[4] += (uint64_t)((a - g_gp_last_end) * 1e9);
+    if (b > g_gp_last_end) g_gp_last_end = b;
+    if ((uint64_t)((b - a) * 1e9) > g_gp[5]) g_gp[5] = (uint64_t)((b - a) * 1e9);
+    pthread_mutex_unlock(&g_gp_lock);
+}
+void nvmtl_vk_gpu_prof_take(uint64_t out[6])
+{
+    pthread_mutex_lock(&g_gp_lock);
+    memcpy(out, g_gp, sizeof g_gp); memset(g_gp, 0, sizeof g_gp);
+    pthread_mutex_unlock(&g_gp_lock);
+}
+/* </wtl> */
 int nvmtl_vk_interval_seconds(const nvmtl_gpu_interval *t, double *start, double *end)
 {
     if (start) *start = 0;
@@ -8933,6 +8958,7 @@ int nvmtl_vk_submit_finish(nvmtl_inflight *f)
             c->timing.start_tick = pair[0]; c->timing.end_tick = pair[2]; c->timing.valid = 1;
             double a, b;
             if (nvmtl_vk_interval_seconds(&c->timing, &a, &b)) c->timing.valid = 0;
+            else nvmtl_vk_gpu_prof_note(c, a, b);   // <wtl/>
         }
     }
     nvmtl_dt_collect(c);

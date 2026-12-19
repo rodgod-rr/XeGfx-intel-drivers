@@ -144,6 +144,10 @@ int nvmtl_vk_sample_positions_backend(void);
 int nvmtl_vk_sample_positions_default(uint32_t count, nvmtl_sample_pattern *out);
 int  nvmtl_vk_cmd_abandon(nvk_cmdbuf *c);
 void nvmtl_vk_cmd_counts(uint64_t *begun, uint64_t *submitted, uint64_t *abandoned);
+/* <wtl> GPU timeline of retired command buffers (profile, xe-live 4194304): out[0] count, [1] submit->GPU start ns,
+   [2] GPU start->end ns, [3] GPU end->fence wake ns, [4] GPU idle between command buffers ns, [5] longest GPU ns;
+   read and reset </wtl> */
+void nvmtl_vk_gpu_prof_take(uint64_t out[6]);
 const char *nvmtl_vk_device_name(void);
 /* the GPU vendor (0x10de, 0x1002, 0x8086) of this process's Metal device; set from the accelerator it was made on */
 uint16_t nvmtl_vk_set_accelerator(mach_port_t accelerator);
