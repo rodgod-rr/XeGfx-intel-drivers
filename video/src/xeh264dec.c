@@ -83,7 +83,19 @@ static int vk_open(XeVk *v, unsigned maxW, unsigned maxH)
     PFN_vkCreateInstance ci = (PFN_vkCreateInstance)v->gipa(NULL, "vkCreateInstance");
     VkApplicationInfo ai = { VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "xeh264dec", 1, NULL, 0, VK_API_VERSION_1_3 };
     VkInstanceCreateInfo ic = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, NULL, 0, &ai, 0, NULL, 0, NULL };
-    VKCHK(ci(&ic, NULL, &v->inst));
+    VkResult cr = ci ? ci(&ic, NULL, &v->inst) : VK_ERROR_INITIALIZATION_FAILED;
+    if (cr != VK_SUCCESS && !getenv("XEVIDEO_VULKAN")) {
+        // the loader found no driver: in Safari's WebKit.GPU it ignores VK_ICD_FILENAMES (-9, VK_ERROR_INCOMPATIBLE_DRIVER).
+        // Open the driver itself, as the Metal plugin does in the same process (same image, so its fixes stay in place).
+        void *icd = dlopen("/Library/GPUBundles/nvmtl-xe/libvulkan_intel.dylib", RTLD_NOW | RTLD_LOCAL);
+        PFN_vkGetInstanceProcAddr g = icd ? (PFN_vkGetInstanceProcAddr)dlsym(icd, "vk_icdGetInstanceProcAddr") : NULL;
+        if (g && (ci = (PFN_vkCreateInstance)g(NULL, "vkCreateInstance")) && ci(&ic, NULL, &v->inst) == VK_SUCCESS) {
+            XERR("loader vkCreateInstance = %d: the driver is opened directly", (int)cr);
+            v->gipa = g;
+            cr = VK_SUCCESS;
+        }
+    }
+    VKCHK(cr);
 #define X(f) if (!(v->f = (PFN_##f)v->gipa(v->inst, #f))) { XERR("no %s", #f); return -1; }
     XE_VK_FUNCS(X)
 #undef X
