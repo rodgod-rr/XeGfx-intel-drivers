@@ -73,7 +73,7 @@ void nvmtl_vk_pipeline_destroy(nvk_pipeline *p);
 typedef struct { void *pool; nvk_buffer stage; } nvk_queue;
 #include "nvmtl_sampler_desc.h"
 typedef struct { void *s; int linear, repeat; float lod_min, lod_max; nvmtl_sampler_desc desc; int full_state; } nvk_sampler;
-typedef struct { void *pool, *set; } nvk_setref;
+typedef struct { void *pool, *set; unsigned kind; } nvk_setref;   // <wtl> kind: 0 other, 1 + gl: a binding-table set (layout g_setLayout / g_glUniformLayout) </wtl>
 typedef struct {
     uint64_t gpu_tick, uptime_ns, uncertainty_ns;
     uint32_t valid_bits;

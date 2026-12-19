@@ -253,8 +253,14 @@ static inline void nvp2_end(nvp2_scope *s)
 }
 #define NVPROF(kind) nvp2_scope __nvp2 __attribute__((cleanup(nvp2_end), unused)) = nvp2_begin(kind)
 // Parts of a draw, timed apart (wall time; none of them blocks) whatever the depth, to find which step a draw pays for
-enum { NVS_HZ, NVS_SAMP, NVS_PIPE, NVS_EMBED, NVS_SET, NVS_VK, NVS_N };
-static const char *const g_nvs_name[NVS_N] = { "hazard", "sampler-variant", "bind-pipeline", "embedded", "desc-set", "vk-draw" };
+enum { NVS_HZ, NVS_SAMP, NVS_PIPE, NVS_EMBED, NVS_SET, NVS_VK, NVS_SETMAKE, NVS_SETWRITE, NVS_SETBIND, NVS_N };
+static const char *const g_nvs_name[NVS_N] = { "hazard", "sampler-variant", "bind-pipeline", "embedded", "desc-set", "vk-draw",
+                                                "(set: new", "write", "bind)" };
+// descriptor sets of the draws: the last set again, a recent one found by content, a new one; descriptors written and copied
+enum { NVC_REUSE, NVC_CACHE, NVC_NEW, NVC_RECYCLED, NVC_WRITES, NVC_COPIES, NVC_N };
+static const char *const g_nvc_name[NVC_N] = { "reuse", "cache", "new", "(recycled", "writes", "copies" };
+static _Atomic uint64_t g_nvc[NVC_N];
+static inline void nvc_add(int k, uint64_t n) { if (nvp2_on()) atomic_fetch_add(&g_nvc[k], n); }
 static _Atomic uint64_t g_nvs_ticks[NVS_N];
 typedef struct { uint64_t t0; int k; } nvs_scope;
 static inline nvs_scope nvs_begin(int k) { nvs_scope s = { nvp2_on() ? mach_absolute_time() : 0, k }; return s; }
@@ -282,9 +288,12 @@ static void nvp2_flush(uint64_t now)
         }
         char d[300]; int od = 0; d[0] = 0;
         for (int k = 0; k < NVS_N; k++) od += snprintf(d + od, sizeof d - (size_t)od, " %s %.1f%%", g_nvs_name[k], (double)atomic_exchange(&g_nvs_ticks[k], 0) / 1e7 / sec);
-        nvlog_every("%s | total %.1f%% of one core (CPU) | draw parts:%s", b, tot, d);
+        char e[200]; int oe = 0; e[0] = 0;
+        for (int k = 0; k < NVC_N; k++) oe += snprintf(e + oe, sizeof e - (size_t)oe, " %s %.0f%s", g_nvc_name[k], (double)atomic_exchange(&g_nvc[k], 0) / sec, k == NVC_RECYCLED ? ")" : "");
+        nvlog_every("%s | total %.1f%% of one core (CPU) | draw parts:%s | sets/s:%s", b, tot, d, e);
     } else { for (int k = 0; k < NVP2_N; k++) { atomic_store(&g_nvp2_ticks[k], 0); atomic_store(&g_nvp2_calls[k], 0); }
-             for (int k = 0; k < NVS_N; k++) atomic_store(&g_nvs_ticks[k], 0); }
+             for (int k = 0; k < NVS_N; k++) atomic_store(&g_nvs_ticks[k], 0);
+             for (int k = 0; k < NVC_N; k++) atomic_store(&g_nvc[k], 0); }
     cpu0 = 1; usr0 = usr; sys0 = sys;
     atomic_store(&g_nvp2_lock, 0);
 }

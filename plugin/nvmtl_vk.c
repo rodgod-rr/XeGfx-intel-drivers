@@ -4406,6 +4406,34 @@ static int nvmtl_spirv_uses_set(const void *code, size_t words, uint32_t set)
 }
 
 #define NVMTL_DESC_BATCH_MAX 32
+// <wtl> xe-live bit 16777216 (or NVMTL_SET_RECYCLE=1): the binding-table sets of a retired command buffer, and the unused
+// rest of its batch, are kept for the next command buffers instead of freed. Each command buffer allocated a batch of 32
+// (about 60 us) and used a few: WindowServer's 150-250 command buffers a second spent that on every one. A recycled set is
+// written like a new one (every binding the draw reads), and retire runs after the command buffer's fence has signalled,
+// the point where the sets were freed before. Under g_desc_lock.
+#define NVMTL_DSTASH 256
+static struct { void *pool, *set; } g_dstash[2][NVMTL_DSTASH];
+static unsigned g_ndstash[2];
+static int nvmtl_set_recycle_on(void)
+{
+    static int env = -1; if (env < 0) { const char *e = getenv("NVMTL_SET_RECYCLE"); env = e && e[0] == '1'; }
+    return env || (nvmtl_xe_live_raw() & 16777216u);
+}
+// keep a set if there is room; 0 when it was not taken (the caller frees it)
+static int nvmtl_dstash_put_locked(unsigned gl, void *pool, void *set)
+{
+    if (gl > 1 || g_ndstash[gl] >= NVMTL_DSTASH) return 0;
+    g_dstash[gl][g_ndstash[gl]].pool = pool; g_dstash[gl][g_ndstash[gl]++].set = set;
+    return 1;
+}
+static void nvmtl_dstash_drain_locked(void)
+{
+    for (unsigned gl = 0; gl < 2; gl++) {
+        for (unsigned i = 0; i < g_ndstash[gl]; i++) { VkDescriptorSet one = (VkDescriptorSet)g_dstash[gl][i].set; pvkFreeDescriptorSets(g_dev, (VkDescriptorPool)g_dstash[gl][i].pool, 1, &one); }
+        g_ndstash[gl] = 0;
+    }
+}
+// </wtl>
 static unsigned nvmtl_desc_batch(void)
 {
     static int n = -1;
@@ -4463,7 +4491,10 @@ static VkDescriptorSet nvmtl_snapshot_set_md(nvk_cmdbuf *c, uint32_t which, uint
         VkDescriptorSetLayout ls[NVMTL_DESC_BATCH_MAX];
         VkDescriptorSet got[NVMTL_DESC_BATCH_MAX];
         for (unsigned k = 0; k < NVMTL_DESC_BATCH_MAX; k++) ls[k] = gl ? g_glUniformLayout : g_setLayout;
-        for (;;) {
+        if (g_ndstash[gl] && nvmtl_set_recycle_on()) {   // <wtl> a kept set: no batch </wtl>
+            --g_ndstash[gl]; pool = (VkDescriptorPool)g_dstash[gl][g_ndstash[gl]].pool; got[0] = (VkDescriptorSet)g_dstash[gl][g_ndstash[gl]].set;
+            r = VK_SUCCESS; n = 1; nvc_add(NVC_RECYCLED, 1);
+        } else for (;;) {
             r = VK_ERROR_OUT_OF_POOL_MEMORY;
             for (unsigned k = g_ndescPools; k-- > 0 && r != VK_SUCCESS;) {
                 VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, g_descPools[k], n, ls };
@@ -4502,7 +4533,7 @@ static VkDescriptorSet nvmtl_snapshot_set_md(nvk_cmdbuf *c, uint32_t which, uint
         nvlog("vk: descriptor set allocation FAILED (%d) with %u pools — this draw is SKIPPED, not recorded blind", r, g_ndescPools);
         c->skipped++; return VK_NULL_HANDLE;
     }
-    c->sets[c->nsets++] = (nvk_setref){ pool, set };
+    c->sets[c->nsets++] = (nvk_setref){ pool, set, 1u + gl };
     VkWriteDescriptorSet w[NVMTL_NBIND + 1];
     VkCopyDescriptorSet cp[NVMTL_NBIND]; uint32_t ncp = 0;
     if (!from) copym = NULL;
@@ -4585,7 +4616,8 @@ static VkDescriptorSet nvmtl_snapshot_set_md(nvk_cmdbuf *c, uint32_t which, uint
         w[nw++] = (VkWriteDescriptorSet){ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, set,
             NVMTL_GL_UNIFORM_BINDING, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, NULL, uniform, NULL };
     nvmtl_enc78_count(E78C_WRITES, nw);
-    pvkUpdateDescriptorSets(g_dev, nw, w, ncp, cp);
+    nvc_add(NVC_WRITES, nw); nvc_add(NVC_COPIES, ncp);
+    NVSUB_DO(NVS_SETWRITE, pvkUpdateDescriptorSets(g_dev, nw, w, ncp, cp));
     return set;
 }
 // <wtl> recent descriptor sets (see nvmtl_desc_cache)
@@ -4690,7 +4722,7 @@ static VkDescriptorSet nvmtl_snapshot_set_c(nvk_cmdbuf *c, uint32_t which, const
         for (int k = 0; k < 4; k++) if (pm[k] & ~t->lastw[which][k]) covered = 0;
         if (covered) {
             c->dyn_out[which] = t->lastdyn[which]; c->tab_out[which] = t->lasttab[which];
-            nvmtl_enc78_count(E78C_SETREUSE, 1); return t->last[which];
+            nvc_add(NVC_REUSE, 1); nvmtl_enc78_count(E78C_SETREUSE, 1); return t->last[which];
         }
     }
     // Only buffer slots changed (Apple's GL rebinds its uniform bytes for every draw). A pipeline that reaches every
@@ -4716,14 +4748,19 @@ static VkDescriptorSet nvmtl_snapshot_set_c(nvk_cmdbuf *c, uint32_t which, const
             // </wtl>
             t->dirty[which] = 0; memset(t->chg[which], 0, sizeof t->chg[which]);
             c->dyn_out[which] = t->lastdyn[which]; c->tab_out[which] = t->lasttab[which];
-            nvmtl_enc78_count(E78C_SETREUSE, 1);
+            nvc_add(NVC_REUSE, 1); nvmtl_enc78_count(E78C_SETREUSE, 1);
             return t->last[which];
         }
     }
     // A GL uniform layout puts one more descriptor in the set than the kept entries describe, so those pipelines neither use
     // nor leave entries.
     { VkDescriptorSet again = p->gl_uniform_layout ? VK_NULL_HANDLE : nvmtl_dc_find(c, t, which, hi, pm, tb);   // <wtl>
-      if (again) { t->lastgl[which] = 0; t->lastubuf[which] = VK_NULL_HANDLE; t->lasturange[which] = 0; nvmtl_enc78_count(E78C_SETCACHE, 1); return again; } }
+      if (again) { t->lastgl[which] = 0; t->lastubuf[which] = VK_NULL_HANDLE; t->lasturange[which] = 0; nvc_add(NVC_CACHE, 1); nvmtl_enc78_count(E78C_SETCACHE, 1); return again; } }
+    // <wtl> xe-live bit 8388608 (or NVMTL_SET_NARROW=1): a new set holds only what this pipeline reads, not also every binding the last set held
+    // (which it copied over, descriptor by descriptor, on each new set). Off: the union, as before.
+    static int narrowEnv = -1; if (narrowEnv < 0) { const char *e = getenv("NVMTL_SET_NARROW"); narrowEnv = e && e[0] == '1'; }
+    if (live && (narrowEnv || (nvmtl_xe_live_raw() & 8388608u))) live = 0;
+    // </wtl>
     uint64_t m[4];
     for (int k = 0; k < 4; k++) m[k] = pm[k] | (live ? t->lastw[which][k] : 0);
     if (live && t->last_hi[which] > hi) hi = t->last_hi[which];
@@ -4737,7 +4774,8 @@ static VkDescriptorSet nvmtl_snapshot_set_c(nvk_cmdbuf *c, uint32_t which, const
         }
         for (int k = 0; k < 4; k++) cm[k] &= ~t->chg[which][k];
     }
-    VkDescriptorSet s = nvmtl_snapshot_set_md(c, which, hi, m, p->tbany ? tb : NULL, from, from ? cm : NULL, uniform);
+    nvc_add(NVC_NEW, 1);
+    VkDescriptorSet s; { NVSUB(NVS_SETMAKE); s = nvmtl_snapshot_set_md(c, which, hi, m, p->tbany ? tb : NULL, from, from ? cm : NULL, uniform); }
     if (!s) return s;
     t->last[which] = s; t->last_idx[which] = c->nsets - 1; t->last_hi[which] = hi; t->dirty[which] = 0;
     memcpy(t->lasttb[which], tb, sizeof notb);
@@ -5233,9 +5271,9 @@ void nvmtl_vk_cmd_bind_set(nvk_cmdbuf *c, nvk_pipeline *p)
                            NVMTL_SAMPLE_POSITION_BYTES, c->sample_pattern.position);
     if (p->gl_uniform_layout) {
         const uint32_t offsets[4] = { c->dyn_out[0], c->gl_uniform_dyn[0], c->dyn_out[1], c->gl_uniform_dyn[1] };
-        nvmtl_bind_graphics_sets(c, (VkPipelineLayout)p->layout, g_heapSet ? 3 : 2, s, 4, offsets);
+        NVSUB_DO(NVS_SETBIND, nvmtl_bind_graphics_sets(c, (VkPipelineLayout)p->layout, g_heapSet ? 3 : 2, s, 4, offsets));
     } else
-        nvmtl_bind_graphics_sets(c, (VkPipelineLayout)p->layout, g_heapSet ? 3 : 2, s, nvmtl_table_ubo() ? 2 : 0, c->dyn_out);
+        NVSUB_DO(NVS_SETBIND, nvmtl_bind_graphics_sets(c, (VkPipelineLayout)p->layout, g_heapSet ? 3 : 2, s, nvmtl_table_ubo() ? 2 : 0, c->dyn_out));
     c->semu_layout = p->stencil_emu ? p->layout : NULL;
     c->fetch_draw = 0;
     if (p->skip_draws) { c->nobind = 1; return; }
@@ -8528,23 +8566,30 @@ static void nvmtl_cmd_retire(nvk_cmdbuf *c)
     free(c->fbs); c->fbs = NULL; c->nfb = c->capfb = 0; c->fb = NULL;
     for (unsigned i = 0; i < c->nrv; i++) pvkDestroyImageView(g_dev, (VkImageView)c->rvs[i], NULL);
     free(c->rvs); c->rvs = NULL; c->nrv = c->caprv = 0;
+    const int recycle = nvmtl_set_recycle_on();   // <wtl>
     if (c->ndcache) {
         pthread_mutex_lock(&g_desc_lock);
-        VkDescriptorSet back[NVMTL_DESC_BATCH_MAX];
-        for (unsigned i = 0; i < c->ndcache && i < NVMTL_DESC_BATCH_MAX; i++) back[i] = (VkDescriptorSet)c->dcache[i];
-        pvkFreeDescriptorSets(g_dev, (VkDescriptorPool)c->dcachepool, c->ndcache, back);
+        VkDescriptorSet back[NVMTL_DESC_BATCH_MAX]; unsigned nb = 0;
+        for (unsigned i = 0; i < c->ndcache && i < NVMTL_DESC_BATCH_MAX; i++)
+            if (!recycle || !nvmtl_dstash_put_locked(c->dcache_gl_uniform, c->dcachepool, c->dcache[i])) back[nb++] = (VkDescriptorSet)c->dcache[i];
+        if (nb) pvkFreeDescriptorSets(g_dev, (VkDescriptorPool)c->dcachepool, nb, back);
         pthread_mutex_unlock(&g_desc_lock);
         c->ndcache = 0; c->dcachepool = NULL;
     }
-    if (c->nsets) {
+    if (c->nsets || (!recycle && (g_ndstash[0] | g_ndstash[1]))) {
         pthread_mutex_lock(&g_desc_lock);
+        if (!recycle) nvmtl_dstash_drain_locked();   // the switch went off: give the kept sets back
         for (unsigned i = 0; i < c->nsets;) {
             VkDescriptorPool p = (VkDescriptorPool)c->sets[i].pool; VkDescriptorSet run[256]; unsigned n = 0;
-            while (i < c->nsets && c->sets[i].pool == (void *)p && n < 256) run[n++] = (VkDescriptorSet)c->sets[i++].set;
-            pvkFreeDescriptorSets(g_dev, p, n, run);
+            while (i < c->nsets && c->sets[i].pool == (void *)p && n < 256) {
+                const nvk_setref *sr = &c->sets[i++];
+                if (recycle && sr->kind && nvmtl_dstash_put_locked(sr->kind - 1, sr->pool, sr->set)) continue;
+                run[n++] = (VkDescriptorSet)sr->set;
+            }
+            if (n) pvkFreeDescriptorSets(g_dev, p, n, run);
         }
         pthread_mutex_unlock(&g_desc_lock);
-    }
+    }   // </wtl>
     free(c->sets); c->sets = NULL; c->nsets = c->capsets = 0; c->nobind = 0; c->skipped = 0;
     c->fetch_last_set = NULL;   // freed with the sets above
     if (c->table) free(((nvmtl_bindtable *)c->table)->dc);   // <wtl>
