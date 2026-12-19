@@ -30,3 +30,8 @@ sort -n -k1 "$S" | awk '{a[NR]=$1; v+=$2; f+=$3; if ($3>fm) fm=$3} END{ if (NR) 
 rm -f "$S"
 echo "--- perfil do plugin no WindowServer (linhas de 5 s):"
 tail -n +"$((ANTES+1))" "$L" | grep "^pid $WS NVMTL: prof" | sed 's/^pid [0-9]* NVMTL: //' | cut -c1-400 | tail -4
+echo "--- GPU dos outros processos (ultima linha 'prof gpu' de cada log do plugin alterado no ultimo minuto):"
+for f in $(find /tmp /private/var/folders /Users/*/Library/Containers -name nvmtl.log -mmin -1 2>/dev/null); do
+  grep "NVMTL: prof gpu" "$f" | grep -v "^pid $WS " | awk '{l[$2]=$0} END{for (p in l) print l[p]}' | while read -r ln; do
+    pid=$(echo "$ln" | awk '{print $2}'); echo "$(ps -o comm= -p "$pid" 2>/dev/null | xargs basename 2>/dev/null || echo "?") $ln" | cut -c1-260; done
+done
