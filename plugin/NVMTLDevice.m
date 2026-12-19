@@ -273,10 +273,31 @@ static nvk_queue *nvmtl_device_queue(void) {
     if (!made) { if (nvmtl_vk_queue_create(&q)) { nvlog("device queue FAILED"); return NULL; } made = 1; }
     return &q;
 }
+#ifdef XEGFX_OWN_DEVICE_CLASS
+// a property of the XeGfx accelerator (NMXAccel), for processes whose sandbox refuses sysctl reads (Safari's WebKit.GPU
+// reads the registry but not debug.*); NULL when absent
+static CFTypeRef nvmtl_xe_accel_property(CFStringRef key)
+{
+    io_service_t s = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("NMXAccel"));
+    if (!s) return NULL;
+    CFTypeRef v = IORegistryEntryCreateCFProperty(s, key, kCFAllocatorDefault, 0);
+    IOObjectRelease(s);
+    return v;
+}
+#endif
 static bool nvmtl_accel_armed(void)
 {
     int v = 0; size_t n = sizeof v;
-    if (sysctlbyname("debug.xeaccelfb", &v, &n, NULL, 0) != 0) return false;
+    if (sysctlbyname("debug.xeaccelfb", &v, &n, NULL, 0) != 0) {
+#ifdef XEGFX_OWN_DEVICE_CLASS
+        CFTypeRef p = nvmtl_xe_accel_property(CFSTR("XeGfxArmed"));
+        const bool armed = p && CFGetTypeID(p) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)p);
+        if (p) CFRelease(p);
+        return armed;
+#else
+        return false;
+#endif
+    }
     return v != 0;
 }
 #include <dlfcn.h>
@@ -938,6 +959,14 @@ static uint64_t nvmtl_rt_gate_working_set(uint64_t ws)
     if (low < 0) {
         int dual = -1; size_t dn = sizeof dual;
         if (sysctlbyname("debug.xeaccel_dual", &dual, &dn, NULL, 0) == 0 && dual >= 0) { low = dual ? 1 : 0; return low == 1; }
+#ifdef XEGFX_OWN_DEVICE_CLASS
+        // sandboxed (WebKit.GPU): the accelerator's copy of the same setting
+        CFTypeRef pd = nvmtl_xe_accel_property(CFSTR("XeGfxDual"));
+        if (pd && CFGetTypeID(pd) == CFNumberGetTypeID() && CFNumberGetValue((CFNumberRef)pd, kCFNumberIntType, &dual)) {
+            CFRelease(pd);
+            if (dual >= 0) { low = dual ? 1 : 0; return low == 1; }
+        } else if (pd) CFRelease(pd);
+#endif
         int n = 0;
         io_iterator_t it = IO_OBJECT_NULL;
         if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOAccelerator"), &it) == KERN_SUCCESS) {
