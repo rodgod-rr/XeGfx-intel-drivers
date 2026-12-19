@@ -230,13 +230,19 @@ static _Atomic unsigned long gAirHit, gAirMiss, gAirStored;
 
 static BOOL nvmtl_dir_writable(NSString *d);   // defined with the SPIR-V cache folder below
 
-// A cache file written whole or not at all, without fsync: Foundation's atomic write syncs (fsync, F_FULLFSYNC), which
+// A cache file written whole or not at all, without fsync: Foundation's file writes sync (fsync, F_FULLFSYNC), which
 // Safari's WebKit.GPU sandbox refuses, so every store there failed and each page load translated its shaders again.
 // A temporary file renamed over the name is atomic all the same; a cache entry lost in a crash is only translated again.
 static BOOL nvmtl_store(NSData *d, NSString *file) {
     if (!d) return NO;
     NSString *tmp = [file stringByAppendingFormat:@".%d.tmp", getpid()];
-    if (![d writeToFile:tmp options:0 error:nil]) return NO;
+    // plain write(2): NSData's file writes call fsync even without NSDataWritingAtomic
+    const int fd = open(tmp.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return NO;
+    const uint8_t *p = d.bytes; size_t left = d.length; BOOL ok = YES;
+    while (left && ok) { const ssize_t w = write(fd, p, left); if (w > 0) { p += w; left -= (size_t)w; } else if (w < 0 && errno == EINTR) continue; else ok = NO; }
+    if (close(fd) != 0) ok = NO;
+    if (!ok) { unlink(tmp.fileSystemRepresentation); return NO; }
     if (rename(tmp.fileSystemRepresentation, file.fileSystemRepresentation) == 0) return YES;
     unlink(tmp.fileSystemRepresentation);
     return NO;
