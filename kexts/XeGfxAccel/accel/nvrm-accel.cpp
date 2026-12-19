@@ -1086,6 +1086,11 @@ public:
             // debug.xeaccel_dual as it stands at start (0 or 1; absent = automatic), for clients whose sandbox refuses
             // sysctl reads (WebKit.GPU); a later sysctl write reaches only processes that can read the sysctl
             if (gXeDual >= 0) setProperty("IOGVAXeGfxDual", (unsigned long long)gXeDual, 32);
+            // VP9: VideoToolbox reports a VP9 hardware decoder (VTIsHardwareDecodeSupported, which WebKit asks once, early)
+            // only while some decoder registers vp09 as hardware; Apple's AppleGVAVPXDecoder does when the registry has
+            // IOGVAXDecode, from the start of every process. Ours (libnmxvt, Vulkan Video) is rated above it and decodes.
+            // -xegfxnovp9 leaves it out.
+            { int off = 0; if (!PE_parse_boot_argn("-xegfxnovp9", &off, sizeof off)) setProperty("IOGVAXDecode", "2"); }
             ALOG("Intel accelerator over XeGfx: watching for NMIntelFB (head 4); register with sysctl debug.xeaccelfb=1");
             if (OSDictionary *im = serviceMatching("NMIntelFB")) {
                 fIntelNote = addMatchingNotification(gIOFirstPublishNotification, im, &NVAccel::fbPublished, this, nullptr, 0);
