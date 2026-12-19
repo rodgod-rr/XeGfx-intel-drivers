@@ -92,10 +92,12 @@ static inline int nvmtl_cf_write(const char *path, const void *payload, size_t n
             ssize_t w = write(fd, parts[p] + off, sizes[p] - off);
             if (w > 0) off += (size_t)w; else if (w < 0 && errno == EINTR) continue; else { err = errno ? errno : EIO; break; }
         }
+    /* A sandbox that refuses the sync (Safari's GPU process: EPERM for F_FULLFSYNC and fsync) gets the file unsynced: the
+       rename below still makes it all or nothing, and an entry lost in a crash is only built again. */
 #ifdef F_FULLFSYNC
-    if (!err && fcntl(fd, F_FULLFSYNC) != 0 && fsync(fd) != 0) err = errno;
+    if (!err && fcntl(fd, F_FULLFSYNC) != 0 && fsync(fd) != 0 && errno != EPERM) err = errno;
 #else
-    if (!err && fsync(fd) != 0) err = errno;
+    if (!err && fsync(fd) != 0 && errno != EPERM) err = errno;
 #endif
     if (close(fd) != 0 && !err) err = errno;
     if (!err && rename(tmp, path) != 0) err = errno;

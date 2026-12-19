@@ -1545,7 +1545,7 @@ static NSDictionary *nvmtl_index_metallib_disk(NSData *lib, NSData *key, NSDicti
         NSString *file = [p copy], *tmp = [p stringByAppendingFormat:@".%d.tmp", getpid()];
         const unsigned long blobs = (unsigned long)rec.count, externs = (unsigned long)ext.count;
         nvmtl_cache_io(^{
-            if (out && [out writeToFile:tmp atomically:NO] && rename(tmp.fileSystemRepresentation, file.fileSystemRepresentation) == 0)
+            if (out && nvmtl_store(out, file))
                 nvlog("library index: disk record stored (%lu blobs, %lu externs) %s", blobs, externs, file.lastPathComponent.UTF8String);
             else { unlink(tmp.fileSystemRepresentation); nvlog("library index: could not store the disk record %s", file.lastPathComponent.UTF8String); }
         });
@@ -1616,7 +1616,7 @@ NSData *nvmtl_libkey_for_file(NSString *path, NSData *lib, const struct stat *be
     NSData *record = [NSData dataWithBytes:&r length:sizeof r];
     const unsigned long libBytes = (unsigned long)lib.length;
     nvmtl_cache_io(^{
-        if ([record writeToFile:tmp atomically:NO] && rename(tmp.fileSystemRepresentation, file.fileSystemRepresentation) == 0) {
+        if (nvmtl_store(record, file)) {
             const unsigned long st = atomic_fetch_add(&gLkStored, 1) + 1;
             if (!(st & (st - 1))) nvlog("library key memo: stored %lu (%lu B %s)", st, libBytes, base.UTF8String);
         } else { unlink(tmp.fileSystemRepresentation); nvlog("library key memo: could not store %s", entry.UTF8String); }
