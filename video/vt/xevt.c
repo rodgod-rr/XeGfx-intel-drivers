@@ -391,6 +391,9 @@ __attribute__((visibility("default"))) int32_t NMXVT_Register(int rating)
     const struct { FourCharCode c; CFStringRef id, name; const char *idc, *off; } codecs[] = {
         { kCMVideoCodecType_H264, CFSTR(DECODER_ID), CFSTR("XeGfx - H.264 - Intel video engine"), DECODER_ID, "XEVT_NO_H264" },
         { kCMVideoCodecType_VP9, CFSTR(DECODER_ID_VP9), CFSTR("XeGfx - VP9 - Intel video engine"), DECODER_ID_VP9, "XEVT_NO_VP9" } };
+    // VideoToolbox takes vp09 (and VTIsHardwareDecodeSupported(vp09) answers yes) only once this was called in the process;
+    // it also registers Apple's software VP9 decoder, rated below ours
+    if (!getenv("XEVT_NO_VP9")) VTRegisterSupplementalVideoDecoderIfAvailable(kCMVideoCodecType_VP9);
     OSStatus first = kVTCouldNotFindVideoDecoderErr;
     for (int i = 0; i < 2; i++) {
         if (getenv(codecs[i].off)) continue;
