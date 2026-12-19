@@ -290,7 +290,7 @@ static bool nvmtl_accel_armed(void)
     int v = 0; size_t n = sizeof v;
     if (sysctlbyname("debug.xeaccelfb", &v, &n, NULL, 0) != 0) {
 #ifdef XEGFX_OWN_DEVICE_CLASS
-        CFTypeRef p = nvmtl_xe_accel_property(CFSTR("XeGfxArmed"));
+        CFTypeRef p = nvmtl_xe_accel_property(CFSTR("IOGVAXeGfxArmed"));
         const bool armed = p && CFGetTypeID(p) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)p);
         if (p) CFRelease(p);
         return armed;
@@ -961,7 +961,7 @@ static uint64_t nvmtl_rt_gate_working_set(uint64_t ws)
         if (sysctlbyname("debug.xeaccel_dual", &dual, &dn, NULL, 0) == 0 && dual >= 0) { low = dual ? 1 : 0; return low == 1; }
 #ifdef XEGFX_OWN_DEVICE_CLASS
         // sandboxed (WebKit.GPU): the accelerator's copy of the same setting
-        CFTypeRef pd = nvmtl_xe_accel_property(CFSTR("XeGfxDual"));
+        CFTypeRef pd = nvmtl_xe_accel_property(CFSTR("IOGVAXeGfxDual"));
         if (pd && CFGetTypeID(pd) == CFNumberGetTypeID() && CFNumberGetValue((CFNumberRef)pd, kCFNumberIntType, &dual)) {
             CFRelease(pd);
             if (dual >= 0) { low = dual ? 1 : 0; return low == 1; }

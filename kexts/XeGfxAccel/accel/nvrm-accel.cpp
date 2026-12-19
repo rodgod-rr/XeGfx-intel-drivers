@@ -766,8 +766,9 @@ public:
     void onCountGrewLocked() {
         deliverModeChange();
         gNvAccelArmed = 1;
-        // the same state as debug.xeaccelfb, for clients whose sandbox refuses sysctl reads (Safari's WebKit.GPU)
-        setProperty("XeGfxArmed", kOSBooleanTrue);
+        // the same state as debug.xeaccelfb, for clients whose sandbox refuses sysctl reads (Safari's WebKit.GPU); that
+        // sandbox reads only listed registry keys, and "IOGVA*" is one of its allowed prefixes
+        setProperty("IOGVAXeGfxArmed", kOSBooleanTrue);
         if (fMetalPlugin && !getProperty("MetalPluginName")) {
             setProperty("MetalPluginName", fMetalPlugin);
             ALOG("  MetalPluginName restored -- a NEW process that asks Metal for this accelerator "
@@ -1084,7 +1085,7 @@ public:
             gNvHeadless = 0;
             // debug.xeaccel_dual as it stands at start (0 or 1; absent = automatic), for clients whose sandbox refuses
             // sysctl reads (WebKit.GPU); a later sysctl write reaches only processes that can read the sysctl
-            if (gXeDual >= 0) setProperty("XeGfxDual", (unsigned long long)gXeDual, 32);
+            if (gXeDual >= 0) setProperty("IOGVAXeGfxDual", (unsigned long long)gXeDual, 32);
             ALOG("Intel accelerator over XeGfx: watching for NMIntelFB (head 4); register with sysctl debug.xeaccelfb=1");
             if (OSDictionary *im = serviceMatching("NMIntelFB")) {
                 fIntelNote = addMatchingNotification(gIOFirstPublishNotification, im, &NVAccel::fbPublished, this, nullptr, 0);
