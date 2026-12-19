@@ -869,7 +869,15 @@ static bool nvmtl_process_is_allowed(void)
         char *nl = strpbrk(line, "\r\n"); if (nl) *nl = 0;
         char *p = line; while (*p == ' ' || *p == '\t') p++;
         if (!*p || *p == '#') continue;
-        if (*p == '-') { p++; while (*p == ' ' || *p == '\t') p++; if (!strcmp(p, me)) { nvlog("  denied by list: no device for %s", me); fclose(f); return false; } continue; }
+        if (*p == '-') { p++; while (*p == ' ' || *p == '\t') p++; if (!strcmp(p, me)) {
+            nvlog("  denied by list: no device for %s", me); fclose(f);
+#ifdef XEGFX_OWN_DEVICE_CLASS
+            /* the video decoders open Vulkan on their own and need no Metal device: a process kept off our Metal (Safari's
+               GPU process draws its pages faster without it, measured 19/12) still decodes on the Intel video engine */
+            nvmtl_nmxvt_register();
+#endif
+            return false;
+        } continue; }
         bool armedOnly = false;
         if (*p == '!') { armedOnly = true; p++; while (*p == ' ' || *p == '\t') p++; }
         if (strcmp(p, "*") && strcmp(p, me)) continue;
