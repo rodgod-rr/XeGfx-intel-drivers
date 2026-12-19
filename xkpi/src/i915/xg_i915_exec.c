@@ -232,7 +232,8 @@ xg_i915_reserve_bootfb(unsigned long long offset, unsigned long long size)
  * wants), PTEs written straight into the GSM and one TLB invalidation. pat: the PAT index i915 would encode (used on
  * MTL); bits 53:52 are also set to it, as debug.xeaccel_fb_pat does on older parts, to compare coherence. Thread context.
  */
-#define XG_SCANOUT_MAX 4
+#define XG_SCANOUT_MAX 12	/* step 2 keeps up to 8 frames mapped, plus the bench test */
+#define XG_SCANOUT_PAT_NONE 0xff	/* the PAT index i915 uses for I915_CACHE_NONE */
 static struct drm_mm_node xg_scanout_node[XG_SCANOUT_MAX];
 
 int
@@ -247,10 +248,12 @@ xg_i915_scanout_map(const unsigned long long *pages, unsigned int n, unsigned in
 	unsigned int i;
 	int err;
 
-	if (!pages || !n || !offset || pat > 3)
+	if (!pages || !n || !offset || (pat > 3 && pat != XG_SCANOUT_PAT_NONE))
 		return (-EINVAL);
 	if ((i915 = xg_i915_find(&pdev)) == NULL)
 		return (-ENODEV);
+	if (pat == XG_SCANOUT_PAT_NONE)
+		pat = i915_gem_get_pat_index(i915, I915_CACHE_NONE);
 	ggtt = to_gt(i915)->ggtt;
 	wakeref = intel_runtime_pm_get(&i915->runtime_pm);	/* the invalidation writes GT registers */
 	mutex_lock(&ggtt->vm.mutex);

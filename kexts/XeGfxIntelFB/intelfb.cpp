@@ -1224,6 +1224,7 @@ public:
     }
     IOReturn powerBody(unsigned long ord, IOService *dev) {
         const bool down = ord < 2 && fPwrState == 2, up = ord == 2 && fPwrState < 2;
+        if (down) scanoutHold(true, "display sleep");
         if (fSleepOn && fR) {
             if (down) sleepDown(ord);
         }
@@ -1232,6 +1233,7 @@ public:
         if (up && fR && fPanelOff) panelSet(false);
         if (fSleepOn && fR && up) sleepUp(fPwrState);
         fPwrState = ord;
+        if (up) scanoutHold(false, "");
         const IOReturn r = IONDRVFramebuffer::setPowerState(ord, dev);
         if (down && fR && (fPower & XIFB_PW_PANEL)) panelSet(true);
         if (ord == 0 && fR && fPanelOff && (fPower & XIFB_PW_REFCLK)) refclkSet(true);
@@ -1366,6 +1368,7 @@ private:
     IOReturn modeSet(uint32_t m) {
         const uint32_t old = fMode;
         if (m == old) return kIOReturnSuccess;
+        scanoutHold(true, "a mode change");
         // i915 takes PSR and the DC states down around any timing change
         if (fPowerLock) IOLockLock(fPowerLock);
         const uint32_t pw = fPower;
@@ -1381,8 +1384,9 @@ private:
         if ((pw & XIFB_PW_PSR) && !psrEnable()) fPower &= ~(XIFB_PW_PSR | XIFB_PW_DC);
         if (fPower & XIFB_PW_DC) dcSet(fPower & XIFB_PW_DC6 ? 2 : 1);
         if (fPowerLock) IOLockUnlock(fPowerLock);
-        if (!ok) { note("XeFBMode", "mode %x stopped the pipe, back to %x", m, old); return kIOReturnIOError; }
+        if (!ok) { scanoutHold(false, ""); note("XeFBMode", "mode %x stopped the pipe, back to %x", m, old); return kIOReturnIOError; }
         fMode = m;
+        scanoutHold(false, "");
         uint32_t t[NVK5_TIMING_WORDS]; bcopy(fT, t, sizeof t);
         t[NVK5_T_VTOT] = fRate[m & 15].vtot; t[NVK5_T_REFRESH_MHZ] = (uint32_t)(((uint64_t)fRate[m & 15].hz16 * 1000) >> 16);
         if (OSData *rec = OSData::withBytes(t, sizeof t)) { setProperty("NVRMTiming", rec); rec->release(); }
@@ -1490,15 +1494,26 @@ public:
             *(uint32_t *)a = fSize[m >> 4].w; *(uint32_t *)b = fSize[m >> 4].h; *(uint32_t *)c = fSize[0].h;
             return kIOReturnSuccess;
         }
-        // "xgScanoutFlip" (GGTT offset, pitch in bytes, -, -): plane 1 of pipe A scans out of that range from the next
-        // vblank (PLANE_STRIDE then PLANE_SURF, which arms the latch; with PSR the SURF write also leaves self refresh).
-        // Pitch 0 goes back to the GOP's surface. Waits for PLANE_SURFLIVE (at most 100 ms); thread context.
-        if (fn && fn->isEqualTo("xgScanoutFlip")) return scanoutFlip((uint64_t)(uintptr_t)a, (uint32_t)(uintptr_t)b);
+        // "xgScanoutFlip" (GGTT offset, pitch in bytes, nowait, -): plane 1 of pipe A scans out of that range from the
+        // next vblank (PLANE_STRIDE then PLANE_SURF, which arms the latch; with PSR the SURF write also leaves self
+        // refresh). Pitch 0 goes back to the GOP's surface. Waits for PLANE_SURFLIVE (at most 100 ms; thread context)
+        // unless nowait is set: then it only arms, and "xgScanoutLive" (uint32_t *) says whether the last arm is live.
+        // Busy: the previous arm has not landed yet. Not ready: a mode change or display sleep holds the GOP's surface.
+        if (fn && fn->isEqualTo("xgScanoutFlip")) return scanoutFlip((uint64_t)(uintptr_t)a, (uint32_t)(uintptr_t)b, c == nullptr);
+        if (fn && a && fn->isEqualTo("xgScanoutLive")) { *(uint32_t *)a = fR ? scanoutLive() : 1; return kIOReturnSuccess; }
         return IONDRVFramebuffer::callPlatformFunction(fn, wait, a, b, c, d);
     }
-    uint32_t fGopSurf = 0, fGopStride = 0; bool fFlipped = false;
-    IOReturn scanoutFlip(uint64_t off, uint32_t pitch) {
-        if (!fR) return kIOReturnNotReady;
+    uint32_t fGopSurf = 0, fGopStride = 0, fArmedSurf = 0; bool fFlipped = false, fFlipHold = false;
+    IOLock *fFlipLock = nullptr;
+    IOLock *flipLock() {
+        if (!fFlipLock) { IOLock *l = IOLockAlloc(); if (l && !OSCompareAndSwapPtr(nullptr, l, (void * volatile *)&fFlipLock)) IOLockFree(l); }
+        return fFlipLock;
+    }
+    // the last PLANE_SURF written by a flip (or the way back) is the one the plane reads (0: nothing armed)
+    bool scanoutLive() { return !fArmedSurf || (rd(0x701ac) & ~0xfffu) == (fArmedSurf & ~0xfffu); }
+    IOReturn scanoutArm(uint64_t off, uint32_t pitch) {
+        if (pitch && (fFlipHold || fWsAsleep || fBlank || fPwrState < 2)) return kIOReturnNotReady;
+        if (pitch && fFlipped && !scanoutLive()) return kIOReturnBusy;
         if (pitch && (!fFlipped)) { fGopSurf = rd(XIFB_P1_SURF); fGopStride = rd(XIFB_P1_STRIDE); }
         if (!pitch && !fFlipped) return kIOReturnSuccess;
         if (pitch && ((off & 0x3ffff) || off + 0x1000 > 0x100000000ull || (pitch & 63) || pitch / 64 > 0x7ffu ||
@@ -1507,16 +1522,45 @@ public:
         const uint32_t stride = pitch ? ((fGopStride & ~0x7ffu) | (pitch / 64)) : fGopStride;
         wr(XIFB_P1_STRIDE, stride);
         wr(XIFB_P1_SURF, surf);
-        fFlipped = pitch != 0;
+        fFlipped = pitch != 0; fArmedSurf = surf;
+        return kIOReturnSuccess;
+    }
+    IOReturn scanoutFlip(uint64_t off, uint32_t pitch, bool wait) {
+        if (!fR) return kIOReturnNotReady;
+        IOLock *l = flipLock();
+        if (!l) return kIOReturnNoMemory;
+        IOLockLock(l);
+        const bool was = fFlipped;
+        const IOReturn r = scanoutArm(off, pitch);
+        const uint32_t surf = fArmedSurf;
+        IOLockUnlock(l);
+        if (r != kIOReturnSuccess || !wait || (!pitch && !was)) return r;
         for (int i = 0; i < 100; i++) {
             if ((rd(0x701ac) & ~0xfffu) == (surf & ~0xfffu)) {
-                XIFBLOG("scanout flip: plane 1 at %08x stride %u after %d ms", surf, (stride & 0x7ffu) * 64, i);
+                if (fFlipLogs < 16) { fFlipLogs++; XIFBLOG("scanout flip: plane 1 at %08x after %d ms", surf, i); }
                 return kIOReturnSuccess;
             }
             IOSleep(1);
         }
         XIFBLOG("scanout flip: PLANE_SURFLIVE %08x, not %08x after 100 ms", rd(0x701ac), surf);
         return kIOReturnTimeout;
+    }
+    uint32_t fFlipLogs = 0;
+    // A mode change or display sleep takes the plane back to the GOP's surface and holds it there until it is over,
+    // so the plane never reads a frame XeGfxAccel may unmap meanwhile; its flips are refused (it copies) while held.
+    void scanoutHold(bool on, const char *why) {
+        IOLock *l = fR ? flipLock() : nullptr;
+        if (!l) return;
+        IOLockLock(l);
+        fFlipHold = on;
+        const bool back = on && fFlipped;
+        if (back) scanoutArm(0, 0);
+        const uint32_t surf = fArmedSurf;
+        IOLockUnlock(l);
+        if (!back) return;
+        int i = 0;
+        while (i < 50 && (rd(0x701ac) & ~0xfffu) != (surf & ~0xfffu)) { IOSleep(1); i++; }
+        XIFBLOG("scanout flip: back to the GOP surface %08x for %s, %s after %d ms", surf, why, i < 50 ? "live" : "NOT live", i);
     }
     IOReturn setAttribute(IOSelect attr, uintptr_t value) override {
         if (fBlPeriod && attr == XIFB_ATTR_BKSV) return kIOReturnSuccess;   // "commit": the PWM already holds the level
