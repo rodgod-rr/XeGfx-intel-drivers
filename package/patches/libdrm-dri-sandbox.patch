@@ -231,10 +231,10 @@ index 91320c5f..bb0c1fb1 100644
      if (devices != NULL)
          return MIN2(device_count, max_devices);
 diff --git a/xf86drm_xegfx.c b/xf86drm_xegfx.c
-index 040c5f74..8f862272 100644
+index 040c5f74..0333ecbf 100644
 --- a/xf86drm_xegfx.c
 +++ b/xf86drm_xegfx.c
-@@ -16,11 +16,15 @@
+@@ -16,11 +16,16 @@
  #include <fcntl.h>
  #include <pthread.h>
  #include <stdint.h>
@@ -243,6 +243,7 @@ index 040c5f74..8f862272 100644
 +#include <string.h>
 +#include <sys/event.h>
  #include <sys/ioctl.h>
++#include <sys/socket.h>
  #include <sys/stat.h>
  #include <unistd.h>
  #include <IOKit/IOKitLib.h>
@@ -250,7 +251,7 @@ index 040c5f74..8f862272 100644
  
  #include "libdrm_macros.h"
  #include "xf86drm.h"
-@@ -67,6 +71,17 @@ static pthread_mutex_t xg_lock = PTHREAD_MUTEX_INITIALIZER;
+@@ -67,6 +72,17 @@ static pthread_mutex_t xg_lock = PTHREAD_MUTEX_INITIALIZER;
   */
  #define XG_FD_INST_FLAG 0x800000
  static io_connect_t xg_conn;
@@ -268,7 +269,7 @@ index 040c5f74..8f862272 100644
  static pthread_once_t xg_conn_once = PTHREAD_ONCE_INIT;
  
  static void conn_open(void)
-@@ -80,10 +95,59 @@ static void conn_open(void)
+@@ -80,10 +96,59 @@ static void conn_open(void)
      }
  }
  
@@ -329,7 +330,7 @@ index 040c5f74..8f862272 100644
  
      if (fl == -1 || (fl & O_ACCMODE) != O_RDONLY || fstat(fd, &st) != 0 || !S_ISCHR(st.st_mode))
          return -1;
-@@ -109,6 +173,8 @@ static int remote_ioctl(int minor, unsigned long request, void *arg)
+@@ -109,6 +174,8 @@ static int remote_ioctl(int minor, unsigned long request, void *arg)
          }
      } while (out == EINTR || out == EAGAIN);
      if (out != 0) {
@@ -338,15 +339,16 @@ index 040c5f74..8f862272 100644
          errno = (int)out;
          return -1;
      }
-@@ -127,16 +193,136 @@ drm_public int drmXeGfxRawIoctl(int fd, unsigned long request, void *arg)
+@@ -127,16 +194,140 @@ drm_public int drmXeGfxRawIoctl(int fd, unsigned long request, void *arg)
      return ret;
  }
  
 -/* open(2), falling back to read-only where a sandbox refuses write access (WindowServer) */
 +/* the node opened through the user client, a pipe's read end standing for it (see vfd_minor) */
 +/* A descriptor that stands in for a node or an exported object: the read end of a pipe (its dev/ino tell a stale
-+ * number from a live one). Safari's WebKit.GPU sandbox refuses pipe() (syscall-unix 42): there a kqueue stands in,
-+ * which reads S_IFIFO with dev 0 ino 0, so a kqueue number reused after a plain close(2) is not told apart. */
++ * number from a live one). Safari's WebKit.GPU sandbox refuses pipe() (syscall-unix 42): there a local socket stands
++ * in (its own ino too); failing that a kqueue, which reads dev 0 ino 0, so a kqueue number reused after a plain
++ * close(2) is not told apart (the new owner of a number retires old entries with it). */
 +static int standin(struct stat *st)
 +{
 +    int p[2];
@@ -358,7 +360,10 @@ index 040c5f74..8f862272 100644
 +        close(p[0]);
 +        return -1;
 +    }
-+    p[0] = kqueue();
++    /* WebKit.GPU allows socket() (and refuses kqueue() too, syscall 362): an unbound local socket has its own ino */
++    p[0] = socket(AF_UNIX, SOCK_DGRAM, 0);
++    if (p[0] < 0)
++        p[0] = kqueue();
 +    if (p[0] < 0)
 +        return -1;
 +    if (fstat(p[0], st) != 0) {
@@ -476,7 +481,17 @@ index 040c5f74..8f862272 100644
  #define raw_ioctl drmXeGfxRawIoctl
  
  static void syncobj_destroy(int drm_fd, uint32_t h)
-@@ -161,27 +347,41 @@ static void drop(int i)
+@@ -150,7 +341,8 @@ static int still_ours(const struct xg_efd *e)
+ {
+     struct stat st;
+ 
+-    return fstat(e->fd, &st) == 0 && S_ISFIFO(st.st_mode) && st.st_dev == e->dev && st.st_ino == e->ino;
++    return fstat(e->fd, &st) == 0 && (S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode)) &&
++           st.st_dev == e->dev && st.st_ino == e->ino;
+ }
+ 
+ /* with xg_lock held: forget entry i, and its syncobj */
+@@ -161,27 +353,41 @@ static void drop(int i)
      xg_tab[i] = xg_tab[--xg_n];
  }
  
