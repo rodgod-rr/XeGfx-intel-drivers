@@ -1,3 +1,5 @@
+diff --git a/xf86drm.c b/xf86drm.c
+index 91320c5f..bb0c1fb1 100644
 --- a/xf86drm.c
 +++ b/xf86drm.c
 @@ -60,6 +60,8 @@
@@ -9,11 +11,10 @@
  #else
  #define xg_open open
  #endif
-@@ -121,6 +123,51 @@
- #define DRM_DARWIN_SLOT_MASK	0x3ff
+@@ -122,6 +124,51 @@ static bool drmNodeIsDRM(int maj, int min);
  /* stat on a /dev/dri entry already goes through the clone, so both sides carry instance bits (N-232) */
  #define DRM_DARWIN_SLOT(m)	(((m) & DRM_DARWIN_INST_FLAG) ? ((m) & DRM_DARWIN_SLOT_MASK) : (m))
-+
+ 
 +/* Listing /dev/dri: a sandbox may deny reading the directory while it allows the nodes themselves (QuickTime
 + * Player's denies file-read-data on /dev/dri, 18/12). Then the usual node names that exist stand in for the listing. */
 +typedef struct { DIR *d; int i, n; char names[8][16]; struct dirent ent; } DRM_DRI_DIR;
@@ -58,10 +59,11 @@
 +        closedir(x->d);
 +    free(x);
 +}
- 
++
  static int drm_darwin_name_minor(const char *name)
  {
-@@ -138,12 +185,12 @@
+     int id;
+@@ -138,12 +185,12 @@ static int drm_darwin_nnodes = -1;
  
  static void drm_darwin_scan(void)
  {
@@ -76,7 +78,7 @@
              char path[PATH_MAX];
              struct stat sbuf;
              int id = drm_darwin_name_minor(ent->d_name);
-@@ -159,7 +206,7 @@
+@@ -159,7 +206,7 @@ static void drm_darwin_scan(void)
              snprintf(drm_darwin_nodes[n].name, sizeof(drm_darwin_nodes[n].name), "%s", ent->d_name);
              n++;
          }
@@ -85,12 +87,10 @@
      }
      drm_darwin_nnodes = n;
  }
-@@ -1061,7 +1108,36 @@
-     if ((fd = xg_open(buf, O_RDWR | O_CLOEXEC)) >= 0)
-         return fd;
+@@ -1063,6 +1110,35 @@ static int drmOpenMinor(int minor, int create, int type)
      return -errno;
-+}
-+
+ }
+ 
 +#if defined(__OpenBSD__) || defined(__DragonFly__) || defined(__APPLE__)
 +/* the PCI info of a node; an App Sandbox may refuse the primary node, then its render node answers (primary minor
 + * + 128, as DRM numbers them) */
@@ -117,12 +117,13 @@
 +#else
 +    close(fd);
 +#endif
- }
++}
 +#endif
- 
++
  
  /**
-@@ -3844,15 +3920,16 @@
+  * Determine whether the DRM kernel driver has been loaded.
+@@ -3844,15 +3920,16 @@ static int drmParsePciBusInfo(int maj, int min, drmPciBusInfoPtr info)
      if (type == -1)
          return -ENODEV;
  
@@ -143,7 +144,7 @@
  
      info->domain = pinfo.domain;
      info->bus = pinfo.bus;
-@@ -4015,15 +4092,16 @@
+@@ -4015,15 +4092,16 @@ static int drmParsePciDeviceInfo(int maj, int min,
      if (type == -1)
          return -ENODEV;
  
@@ -164,7 +165,7 @@
  
      device->vendor_id = pinfo.vendor_id;
      device->device_id = pinfo.device_id;
-@@ -4789,7 +4867,7 @@
+@@ -4789,7 +4867,7 @@ drm_public int drmGetDeviceFromDevId(dev_t find_rdev, uint32_t flags, drmDeviceP
  #else
      drmDevicePtr local_devices[MAX_DRM_NODES];
      drmDevicePtr d;
@@ -173,7 +174,7 @@
      struct dirent *dent;
      int subsystem_type;
      int maj, min;
-@@ -4811,12 +4889,12 @@
+@@ -4811,12 +4889,12 @@ drm_public int drmGetDeviceFromDevId(dev_t find_rdev, uint32_t flags, drmDeviceP
      if (subsystem_type < 0)
          return subsystem_type;
  
@@ -188,7 +189,7 @@
          ret = process_device(&d, dent->d_name, subsystem_type, true, flags);
          if (ret)
              continue;
-@@ -4846,7 +4924,7 @@
+@@ -4846,7 +4924,7 @@ drm_public int drmGetDeviceFromDevId(dev_t find_rdev, uint32_t flags, drmDeviceP
              drmFreeDevice(&local_devices[i]);
      }
  
@@ -197,7 +198,7 @@
      if (*device == NULL)
          return -ENODEV;
      return 0;
-@@ -4934,19 +5012,19 @@
+@@ -4934,19 +5012,19 @@ drm_public int drmGetDevices2(uint32_t flags, drmDevicePtr devices[],
  {
      drmDevicePtr local_devices[MAX_DRM_NODES];
      drmDevicePtr device;
@@ -220,7 +221,7 @@
          ret = process_device(&device, dent->d_name, -1, devices != NULL, flags);
          if (ret)
              continue;
-@@ -4977,7 +5055,7 @@
+@@ -4977,7 +5055,7 @@ drm_public int drmGetDevices2(uint32_t flags, drmDevicePtr devices[],
          device_count++;
      }
  
@@ -229,15 +230,18 @@
  
      if (devices != NULL)
          return MIN2(device_count, max_devices);
+diff --git a/xf86drm_xegfx.c b/xf86drm_xegfx.c
+index 040c5f74..8f862272 100644
 --- a/xf86drm_xegfx.c
 +++ b/xf86drm_xegfx.c
-@@ -16,11 +16,14 @@
+@@ -16,11 +16,15 @@
  #include <fcntl.h>
  #include <pthread.h>
  #include <stdint.h>
 +#include <stdio.h>
  #include <stdlib.h>
 +#include <string.h>
++#include <sys/event.h>
  #include <sys/ioctl.h>
  #include <sys/stat.h>
  #include <unistd.h>
@@ -246,7 +250,7 @@
  
  #include "libdrm_macros.h"
  #include "xf86drm.h"
-@@ -67,6 +70,17 @@
+@@ -67,6 +71,17 @@ static pthread_mutex_t xg_lock = PTHREAD_MUTEX_INITIALIZER;
   */
  #define XG_FD_INST_FLAG 0x800000
  static io_connect_t xg_conn;
@@ -264,7 +268,7 @@
  static pthread_once_t xg_conn_once = PTHREAD_ONCE_INIT;
  
  static void conn_open(void)
-@@ -80,11 +94,60 @@
+@@ -80,10 +95,59 @@ static void conn_open(void)
      }
  }
  
@@ -318,15 +322,14 @@
      struct stat st;
 -    int fl = fcntl(fd, F_GETFL);
 +    int fl, vm = vfd_minor(fd);
- 
++
 +    if (vm >= 0)
 +        return vm;
 +    fl = fcntl(fd, F_GETFL);
-+
+ 
      if (fl == -1 || (fl & O_ACCMODE) != O_RDONLY || fstat(fd, &st) != 0 || !S_ISCHR(st.st_mode))
          return -1;
-     if ((st.st_rdev & XG_FD_INST_FLAG) == 0)
-@@ -109,6 +172,8 @@
+@@ -109,6 +173,8 @@ static int remote_ioctl(int minor, unsigned long request, void *arg)
          }
      } while (out == EINTR || out == EAGAIN);
      if (out != 0) {
@@ -335,12 +338,38 @@
          errno = (int)out;
          return -1;
      }
-@@ -127,16 +192,106 @@
+@@ -127,16 +193,136 @@ drm_public int drmXeGfxRawIoctl(int fd, unsigned long request, void *arg)
      return ret;
  }
  
 -/* open(2), falling back to read-only where a sandbox refuses write access (WindowServer) */
 +/* the node opened through the user client, a pipe's read end standing for it (see vfd_minor) */
++/* A descriptor that stands in for a node or an exported object: the read end of a pipe (its dev/ino tell a stale
++ * number from a live one). Safari's WebKit.GPU sandbox refuses pipe() (syscall-unix 42): there a kqueue stands in,
++ * which reads S_IFIFO with dev 0 ino 0, so a kqueue number reused after a plain close(2) is not told apart. */
++static int standin(struct stat *st)
++{
++    int p[2];
++
++    if (pipe(p) == 0) {
++        close(p[1]);
++        if (fstat(p[0], st) == 0)
++            return p[0];
++        close(p[0]);
++        return -1;
++    }
++    p[0] = kqueue();
++    if (p[0] < 0)
++        return -1;
++    if (fstat(p[0], st) != 0) {
++        close(p[0]);
++        return -1;
++    }
++    return p[0];
++}
++
++static void efd_forget(int fd);
++
 +static int nodeless_open(const char *path, int flags, int err)
 +{
 +    uint64_t out[2] = { 0, 0 };
@@ -362,12 +391,13 @@
 +        return -1;
 +    }
 +    minor = (int)out[0];
-+    if (pipe(p) != 0 || (close(p[1]), fstat(p[0], &st) != 0)) {
++    if ((p[0] = standin(&st)) < 0) {
 +        err = errno;
 +        remote_close(minor);
 +        errno = err;
 +        return -1;
 +    }
++    efd_forget(p[0]);
 +    if (flags & O_CLOEXEC)
 +        fcntl(p[0], F_SETFD, FD_CLOEXEC);
 +    pthread_mutex_lock(&xg_vlock);
@@ -375,7 +405,10 @@
 +    for (int i = xg_nvfd - 1; i >= 0; i--) {
 +        struct stat s2;
 +
-+        if (fstat(xg_vfd[i].fd, &s2) != 0 || s2.st_dev != xg_vfd[i].dev || s2.st_ino != xg_vfd[i].ino) {
++        /* the number just handed out cannot belong to a live entry: one that has it was closed with close(2) (the
++         * only test that works for a kqueue stand-in, which has no dev/ino of its own) */
++        if (xg_vfd[i].fd == p[0] ||
++            fstat(xg_vfd[i].fd, &s2) != 0 || s2.st_dev != xg_vfd[i].dev || s2.st_ino != xg_vfd[i].ino) {
 +            stale[nstale++] = xg_vfd[i].minor;
 +            xg_vfd[i] = xg_vfd[--xg_nvfd];
 +        }
@@ -443,9 +476,60 @@
  #define raw_ioctl drmXeGfxRawIoctl
  
  static void syncobj_destroy(int drm_fd, uint32_t h)
+@@ -161,27 +347,41 @@ static void drop(int i)
+     xg_tab[i] = xg_tab[--xg_n];
+ }
+ 
++/* an exported object's stand-in with this number was closed with close(2) (Mesa closes sync files that way): a
++ * kqueue stand-in cannot be told from the new owner of the number, so the number's new owner retires it */
++static void efd_forget(int fd)
++{
++    pthread_mutex_lock(&xg_lock);
++    for (int i = xg_n - 1; i >= 0; i--)
++        if (xg_tab[i].fd == fd)
++            drop(i);
++    pthread_mutex_unlock(&xg_lock);
++}
++
+ static int new_efd(int kind, int drm_fd, uint32_t handle)
+ {
+     struct xg_efd e = { .kind = kind, .drm_fd = drm_fd, .handle = handle };
+     struct stat st;
+     int p[2], i;
+ 
+-    if (pipe(p) != 0)
++    if ((p[0] = standin(&st)) < 0)
+         return -1;
+-    close(p[1]);
+     fcntl(p[0], F_SETFD, FD_CLOEXEC);
+-    if (fstat(p[0], &st) != 0) {
+-        close(p[0]);
+-        return -1;
+-    }
++    /* likewise a node stand-in closed with close(2) under this number */
++    pthread_mutex_lock(&xg_vlock);
++    for (i = xg_nvfd - 1; i >= 0; i--)
++        if (xg_vfd[i].fd == p[0]) {
++            remote_close(xg_vfd[i].minor);
++            xg_vfd[i] = xg_vfd[--xg_nvfd];
++        }
++    pthread_mutex_unlock(&xg_vlock);
+     e.fd = p[0];
+     e.dev = st.st_dev;
+     e.ino = st.st_ino;
+     pthread_mutex_lock(&xg_lock);
+     /* stand-ins the caller has closed since: their numbers now name something else, or nothing */
+     for (i = xg_n - 1; i >= 0; i--)
+-        if (!still_ours(&xg_tab[i]))
++        if (xg_tab[i].fd == e.fd || !still_ours(&xg_tab[i]))   /* a reused number is stale (kqueue stand-ins) */
+             drop(i);
+     if (xg_n == xg_cap) {
+         int cap = xg_cap ? 2 * xg_cap : 64;
+diff --git a/xf86drm_xegfx.h b/xf86drm_xegfx.h
+index de3979c4..3fd95ae4 100644
 --- a/xf86drm_xegfx.h
 +++ b/xf86drm_xegfx.h
-@@ -11,5 +11,8 @@
+@@ -11,5 +11,8 @@ int drmXeGfxIoctl(int fd, unsigned long request, void *arg, int *ret);
  /* ioctl(2), or the XeGfxAccel user client for a read-only node; open(2) with that read-only fallback */
  int drmXeGfxRawIoctl(int fd, unsigned long request, void *arg);
  int drmXeGfxOpen(const char *path, int flags);
