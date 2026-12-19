@@ -265,6 +265,47 @@ static int nvXeDrmCall(const char *fn, void *p1, void *p2) {
     return r == kIOReturnSuccess ? err : EIO;
 }
 static SInt64 gCntXeNodeless;
+// <wtl> What the DRM user client's callers spend, per call kind: WindowServer (row 0) apart from every other process
+// (row 1). Kinds 0-255 are the DRM ioctl numbers (cmd & 0xff, 0x40+ are the driver's own: 0x69 execbuffer2, 0x6c gem wait,
+// 0x73 userptr...), 256+n the other selectors (257 surface mark, 258/259 alias, 260 panel wait, 261/262 node open/close).
+// Wall time in the kernel, us; read and reset through debug.xeaccel_drm_calls (write 0).
+#define XG_DRM_KINDS 263
+static SInt64 gXeDrmN[2][XG_DRM_KINDS], gXeDrmUs[2][XG_DRM_KINDS];
+static SInt64 gXeDrmT0;   // mach time of the last reset
+static int xeaccel_drm_calls_sysctl SYSCTL_HANDLER_ARGS
+{
+    if (req->newptr) {
+        int v = 1; int err = SYSCTL_IN(req, &v, sizeof v);
+        if (err) return err;
+        if (v != 0) return EINVAL;
+        for (unsigned r = 0; r < 2; r++) for (unsigned k = 0; k < XG_DRM_KINDS; k++) { gXeDrmN[r][k] = 0; gXeDrmUs[r][k] = 0; }
+        gXeDrmT0 = (SInt64)mach_absolute_time();
+        return 0;
+    }
+    char *b = (char *)IOMallocZero(4096);
+    if (!b) return ENOMEM;
+    uint64_t ns = 0; absolutetime_to_nanoseconds(mach_absolute_time() - (uint64_t)gXeDrmT0, &ns);
+    int o = snprintf(b, 4096, "%llu ms since reset", (unsigned long long)(ns / 1000000));
+    for (unsigned r = 0; r < 2; r++) {
+        o += snprintf(b + o, 4096 - o, "\n%s:", r ? "others" : "WindowServer");
+        bool used[XG_DRM_KINDS] = {};
+        for (unsigned j = 0; j < 14 && o < 3900; j++) {   // the 14 that took the longest, longest first
+            int best = -1;
+            for (unsigned k = 0; k < XG_DRM_KINDS; k++)
+                if (!used[k] && gXeDrmN[r][k] && (best < 0 || gXeDrmUs[r][k] > gXeDrmUs[r][best])) best = (int)k;
+            if (best < 0) break;
+            used[best] = true;
+            if (best < 256) o += snprintf(b + o, 4096 - o, " ioctl 0x%02x n %lld us %lld |", best, (long long)gXeDrmN[r][best], (long long)gXeDrmUs[r][best]);
+            else o += snprintf(b + o, 4096 - o, " sel %d n %lld us %lld |", best - 256, (long long)gXeDrmN[r][best], (long long)gXeDrmUs[r][best]);
+        }
+    }
+    const int err = SYSCTL_OUT(req, b, strlen(b) + 1);
+    IOFree(b, 4096);
+    return err;
+}
+SYSCTL_PROC(_debug, OID_AUTO, xeaccel_drm_calls, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, xeaccel_drm_calls_sysctl, "A",
+            "DRM user client calls per kind, WindowServer and the rest: count and kernel us (write 0 to reset)");
+// </wtl>
 class IOAccelXeGfxDRMClient : public IOUserClient {
     OSDeclareDefaultStructors(IOAccelXeGfxDRMClient)
     OSArray *fMaps = nullptr;
@@ -362,8 +403,23 @@ public:
         IOUserClient::free();
     }
     IOReturn clientClose() APPLE_KEXT_OVERRIDE { nodeCloseAll(); terminate(); return kIOReturnSuccess; }
-    IOReturn externalMethod(uint32_t sel, IOExternalMethodArguments *a, IOExternalMethodDispatch *,
-                            OSObject *, void *) APPLE_KEXT_OVERRIDE {
+    int fWs = -1;   // <wtl> the caller is WindowServer (1), another process (0), not asked yet (-1) </wtl>
+    // <wtl> every call counted per kind (xeaccel_drm_calls), the work itself in externalMethodCounted
+    IOReturn externalMethod(uint32_t sel, IOExternalMethodArguments *a, IOExternalMethodDispatch *d,
+                            OSObject *t, void *r) APPLE_KEXT_OVERRIDE {
+        if (fWs < 0) { char nm[32] = { 0 }; proc_selfname(nm, sizeof nm); fWs = !strcmp(nm, "WindowServer"); }
+        const unsigned k = sel ? (sel < 7 ? 256 + sel : XG_DRM_KINDS - 1)
+                               : (a && a->scalarInputCount == 3 ? (unsigned)(a->scalarInput[1] & 0xff) : XG_DRM_KINDS - 1);
+        const uint64_t t0 = mach_absolute_time();
+        const IOReturn ret = externalMethodCounted(sel, a, d, t, r);
+        uint64_t ns = 0; absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+        const unsigned row = fWs ? 0 : 1;
+        OSAddAtomic64(1, &gXeDrmN[row][k]); OSAddAtomic64((SInt64)(ns / 1000), &gXeDrmUs[row][k]);
+        return ret;
+    }
+    // </wtl>
+    IOReturn externalMethodCounted(uint32_t sel, IOExternalMethodArguments *a, IOExternalMethodDispatch *,
+                                   OSObject *, void *) {
         static IOService *res;
         // selector 1: WindowServer's surface pending/ready mark (surface id, pending). NVIDIA sends it on NVK's surface
         // escape, which ANV does not have; without it WindowServer waits for the GPU after every composite
@@ -2756,6 +2812,7 @@ static void nvaccelInstallSysctl(void)
           sysctl__debug_xeaccel_pipe_complete, sysctl__debug_xeaccel_pipe_perform;
       sysctl_register_oid(&sysctl__debug_xeaccel_pipe_init);     sysctl_register_oid(&sysctl__debug_xeaccel_pipe_validate);
       sysctl_register_oid(&sysctl__debug_xeaccel_pipe_complete); sysctl_register_oid(&sysctl__debug_xeaccel_pipe_perform); }
+    sysctl_register_oid(&sysctl__debug_xeaccel_drm_calls);   // <wtl/>
     nvXeTraceStart();
 #endif
     sysctl_register_oid(&sysctl__debug_xeaccel_heads_published); sysctl_register_oid(&sysctl__debug_xeaccel_heads_registered);
