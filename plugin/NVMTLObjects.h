@@ -59,6 +59,7 @@ static inline void *nvmtl_buf_cpu(NVMTLBuffer *b) { nvmtl_buf_settle(b); if (b->
   void *_hostAlias;   // I-120: the kernel's writable mapping of those pages, when WindowServer's own is read-only
   BOOL _hostImg;   // the image itself lives in those pages: no copies in or out
   nvk_buffer _hostPages;   // this surface's pages imported for the host copies (nvmtl_host_pages), kept while they hold
+  uint64_t _hkeepAt, _hkeepBytes;   // <wtl> host-import keep (xe-live 2097152): when last wrapped, and the surface's size </wtl>
   BOOL _stex;
   uint64_t _resid;
   NSUInteger _usage;
