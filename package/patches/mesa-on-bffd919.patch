@@ -526,7 +526,7 @@ index 0cb6cfa347b..b258cb627c8 100644
  
      /*
 diff --git a/src/util/disk_cache_os.c b/src/util/disk_cache_os.c
-index 66a3f5b18a5..876b635d7ff 100644
+index 66a3f5b18a5..e6595830543 100644
 --- a/src/util/disk_cache_os.c
 +++ b/src/util/disk_cache_os.c
 @@ -96,6 +96,9 @@ disk_cache_get_function_identifier(void *ptr, blake3_hasher *ctx)
@@ -585,12 +585,12 @@ index 66a3f5b18a5..876b635d7ff 100644
 +       * program through its environment; with root as the real user there
 +       * is no such caller.
 +       */
-+      /* A sandbox may refuse getegid (Safari's GPU process does: the call
-+       * returns -1), which reads as a group change. With the user ids equal
-+       * and the group id unreadable the process is not running setgid.
++      /* A sandbox may refuse getegid (Safari's GPU process does; the call
++       * then returns the error number, not a group id), which reads as a
++       * group change. issetugid() answers the question itself: whether the
++       * process took ids from a setuid or setgid file.
 +       */
-+      if (getuid() != 0 &&
-+          !(geteuid() == getuid() && getegid() == (gid_t)-1))
++      if (getuid() != 0 && !(geteuid() == getuid() && !issetugid()))
 +         return false;
 +#else
        return false;
