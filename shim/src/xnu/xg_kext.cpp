@@ -179,6 +179,17 @@ XeGfxResident::callPlatformFunction(const OSSymbol *name, bool wait, void *p1, v
 		IOSimpleLockUnlockEnableInterrupt(gLogLock, is);
 		return kIOReturnSuccess;
 	}
+	/* "xgScanoutMap" (const uint64_t *pages, n, pat, struct {uint64_t offset; int err;} *) and "xgScanoutUnmap"
+	 * (offset, -, -, int *errno): a GGTT range over a frame's pages for the display plane (thread context) */
+	if (name && name->isEqualTo("xgScanoutMap") && p1 && p4) {
+		struct { unsigned long long off; int err; } *o = (decltype(o))p4;
+		o->err = xg_i915_scanout_map((const unsigned long long *)p1, (unsigned)(uintptr_t)p2, (unsigned)(uintptr_t)p3, &o->off);
+		return kIOReturnSuccess;
+	}
+	if (name && name->isEqualTo("xgScanoutUnmap") && p4) {
+		*(int *)p4 = xg_i915_scanout_unmap((unsigned long long)(uintptr_t)p1);
+		return kIOReturnSuccess;
+	}
 	/* "xgVblank" (void (*fn)(void *), void *arg, int on): pipe A's vblank interrupt for XeGfxIntelFB */
 	if (name && name->isEqualTo("xgVblank"))
 		return xg_vblank_set((void (*)(void *))p1, p2, (int)(uintptr_t)p3) == 0 ? kIOReturnSuccess : kIOReturnNotReady;

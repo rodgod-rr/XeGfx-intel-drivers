@@ -227,6 +227,85 @@ xg_i915_reserve_bootfb(unsigned long long offset, unsigned long long size)
 }
 
 /*
+ * Scan-out without the CPU copy, step 1 (bench test): a GGTT range for a composited frame's own pages, so the display
+ * plane can read it where the GPU wrote it. One drm_mm node per frame (UNEVICTABLE, 256 KiB aligned as the linear plane
+ * wants), PTEs written straight into the GSM and one TLB invalidation. pat: the PAT index i915 would encode (used on
+ * MTL); bits 53:52 are also set to it, as debug.xeaccel_fb_pat does on older parts, to compare coherence. Thread context.
+ */
+#define XG_SCANOUT_MAX 4
+static struct drm_mm_node xg_scanout_node[XG_SCANOUT_MAX];
+
+int
+xg_i915_scanout_map(const unsigned long long *pages, unsigned int n, unsigned int pat, unsigned long long *offset)
+{
+	struct drm_i915_private *i915;
+	struct pci_dev *pdev;
+	struct i915_ggtt *ggtt;
+	struct drm_mm_node *node = NULL;
+	gen8_pte_t __iomem *gsm;
+	intel_wakeref_t wakeref;
+	unsigned int i;
+	int err;
+
+	if (!pages || !n || !offset || pat > 3)
+		return (-EINVAL);
+	if ((i915 = xg_i915_find(&pdev)) == NULL)
+		return (-ENODEV);
+	ggtt = to_gt(i915)->ggtt;
+	wakeref = intel_runtime_pm_get(&i915->runtime_pm);	/* the invalidation writes GT registers */
+	mutex_lock(&ggtt->vm.mutex);
+	for (i = 0; i < XG_SCANOUT_MAX && !node; i++)
+		if (!drm_mm_node_allocated(&xg_scanout_node[i]))
+			node = &xg_scanout_node[i];
+	err = node ? i915_gem_gtt_insert(&ggtt->vm, NULL, node, (u64)n * I915_GTT_PAGE_SIZE, SZ_256K,
+	    I915_COLOR_UNEVICTABLE, 0, ggtt->vm.total, PIN_NOEVICT) : -ENOSPC;
+	if (err == 0) {
+		gsm = (gen8_pte_t __iomem *)ggtt->gsm + node->start / I915_GTT_PAGE_SIZE;
+		for (i = 0; i < n; i++)
+			writeq(ggtt->vm.pte_encode(pages[i] & ~0xfffULL, pat, 0) | ((u64)pat << 52), &gsm[i]);
+		(void)readq(&gsm[n - 1]);
+		ggtt->invalidate(ggtt);
+		*offset = node->start;
+	}
+	mutex_unlock(&ggtt->vm.mutex);
+	intel_runtime_pm_put(&i915->runtime_pm, wakeref);
+	pci_dev_put(pdev);
+	return (err);
+}
+
+/* takes the range back: PTEs to the scratch page, node freed; the plane must no longer read it */
+int
+xg_i915_scanout_unmap(unsigned long long offset)
+{
+	struct drm_i915_private *i915;
+	struct pci_dev *pdev;
+	struct i915_ggtt *ggtt;
+	intel_wakeref_t wakeref;
+	unsigned int i;
+	int err = -ENOENT;
+
+	if ((i915 = xg_i915_find(&pdev)) == NULL)
+		return (-ENODEV);
+	ggtt = to_gt(i915)->ggtt;
+	wakeref = intel_runtime_pm_get(&i915->runtime_pm);
+	mutex_lock(&ggtt->vm.mutex);
+	for (i = 0; i < XG_SCANOUT_MAX; i++) {
+		struct drm_mm_node *node = &xg_scanout_node[i];
+		if (!drm_mm_node_allocated(node) || node->start != offset)
+			continue;
+		ggtt->vm.clear_range(&ggtt->vm, node->start, node->size);
+		ggtt->invalidate(ggtt);
+		drm_mm_remove_node(node);
+		err = 0;
+		break;
+	}
+	mutex_unlock(&ggtt->vm.mutex);
+	intel_runtime_pm_put(&i915->runtime_pm, wakeref);
+	pci_dev_put(pdev);
+	return (err);
+}
+
+/*
  * what Linux shows in /sys/class/drm/card0/gt/gt0/{act,cur,min,max,boost,RP0,RP1,RPn}_freq_mhz, and the three
  * it lets root write, through the same intel_rps calls as intel_gt_sysfs_pm.c. With GuC SLPC these go to SLPC.
  */

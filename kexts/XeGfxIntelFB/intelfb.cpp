@@ -1490,7 +1490,33 @@ public:
             *(uint32_t *)a = fSize[m >> 4].w; *(uint32_t *)b = fSize[m >> 4].h; *(uint32_t *)c = fSize[0].h;
             return kIOReturnSuccess;
         }
+        // "xgScanoutFlip" (GGTT offset, pitch in bytes, -, -): plane 1 of pipe A scans out of that range from the next
+        // vblank (PLANE_STRIDE then PLANE_SURF, which arms the latch; with PSR the SURF write also leaves self refresh).
+        // Pitch 0 goes back to the GOP's surface. Waits for PLANE_SURFLIVE (at most 100 ms); thread context.
+        if (fn && fn->isEqualTo("xgScanoutFlip")) return scanoutFlip((uint64_t)(uintptr_t)a, (uint32_t)(uintptr_t)b);
         return IONDRVFramebuffer::callPlatformFunction(fn, wait, a, b, c, d);
+    }
+    uint32_t fGopSurf = 0, fGopStride = 0; bool fFlipped = false;
+    IOReturn scanoutFlip(uint64_t off, uint32_t pitch) {
+        if (!fR) return kIOReturnNotReady;
+        if (pitch && (!fFlipped)) { fGopSurf = rd(XIFB_P1_SURF); fGopStride = rd(XIFB_P1_STRIDE); }
+        if (!pitch && !fFlipped) return kIOReturnSuccess;
+        if (pitch && ((off & 0x3ffff) || off + 0x1000 > 0x100000000ull || (pitch & 63) || pitch / 64 > 0x7ffu ||
+                      (rd(XIFB_P1_CTL) & (7u << 10)))) return kIOReturnBadArgument;
+        const uint32_t surf = pitch ? ((uint32_t)off | (fGopSurf & 0xfffu)) : fGopSurf;
+        const uint32_t stride = pitch ? ((fGopStride & ~0x7ffu) | (pitch / 64)) : fGopStride;
+        wr(XIFB_P1_STRIDE, stride);
+        wr(XIFB_P1_SURF, surf);
+        fFlipped = pitch != 0;
+        for (int i = 0; i < 100; i++) {
+            if ((rd(0x701ac) & ~0xfffu) == (surf & ~0xfffu)) {
+                XIFBLOG("scanout flip: plane 1 at %08x stride %u after %d ms", surf, (stride & 0x7ffu) * 64, i);
+                return kIOReturnSuccess;
+            }
+            IOSleep(1);
+        }
+        XIFBLOG("scanout flip: PLANE_SURFLIVE %08x, not %08x after 100 ms", rd(0x701ac), surf);
+        return kIOReturnTimeout;
     }
     IOReturn setAttribute(IOSelect attr, uintptr_t value) override {
         if (fBlPeriod && attr == XIFB_ATTR_BKSV) return kIOReturnSuccess;   // "commit": the PWM already holds the level

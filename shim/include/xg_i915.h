@@ -68,6 +68,10 @@ struct xg_i915_stress {
 int xg_i915_stress(struct xg_i915_stress *st, int seconds);
 /* keep i915 off the GGTT range the boot surface scans out of (Hybrid, display disabled); 0 or a negative errno */
 int xg_i915_reserve_bootfb(unsigned long long offset, unsigned long long size);
+/* a GGTT range (256 KiB aligned) over these physical pages for the display plane, PAT index pat (0-3); *offset set.
+ * 0 or a negative errno; thread context, takes the GGTT mutex */
+int xg_i915_scanout_map(const unsigned long long *pages, unsigned int n, unsigned int pat, unsigned long long *offset);
+int xg_i915_scanout_unmap(unsigned long long offset);
 
 #ifdef __cplusplus
 }

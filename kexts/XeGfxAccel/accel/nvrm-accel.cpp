@@ -1854,6 +1854,7 @@ SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_async_ok, CTLFLAG_RD | CTLFLAG_LOCK
 SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_async_stuck, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXeSwapStuck, "swaps refused because the worker had not finished the last one");
 SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_async_slow, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXeSwapSlow, "worker frames whose composite took over 100 ms on the GPU");
 SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_async_lost, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXeSwapLost, "worker frames that did not reach the panel");
+extern struct sysctl_oid sysctl__debug_xeaccel_flip_test, sysctl__debug_xeaccel_flip_test_ok, sysctl__debug_xeaccel_flip_test_refused;
 static void nvXeVblSysctls(void)
 {
     sysctl_register_oid(&sysctl__debug_xeaccel_iop_vblsync);   sysctl_register_oid(&sysctl__debug_xeaccel_iop_copy_us);
@@ -1871,7 +1872,7 @@ static void nvXeVblSysctls(void)
     sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_async); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_async_us); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_async_us_max); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_async_ok); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_async_slow);
     sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_queue_waits); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_queue_timeouts); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_queue_us_max); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_async_stuck); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_async_lost);
     sysctl_register_oid(&sysctl__debug_xeaccel_iop_vbl_spin_us); sysctl_register_oid(&sysctl__debug_xeaccel_iop_vbl_late);
-    sysctl_register_oid(&sysctl__debug_xeaccel_mmio_addr);     sysctl_register_oid(&sysctl__debug_xeaccel_mmio_win); sysctl_register_oid(&sysctl__debug_xeaccel_fb_pat); sysctl_register_oid(&sysctl__debug_xeaccel_dpcd_addr); sysctl_register_oid(&sysctl__debug_xeaccel_dpcd);
+    sysctl_register_oid(&sysctl__debug_xeaccel_mmio_addr);     sysctl_register_oid(&sysctl__debug_xeaccel_mmio_win); sysctl_register_oid(&sysctl__debug_xeaccel_fb_pat); sysctl_register_oid(&sysctl__debug_xeaccel_flip_test); sysctl_register_oid(&sysctl__debug_xeaccel_flip_test_ok); sysctl_register_oid(&sysctl__debug_xeaccel_flip_test_refused); sysctl_register_oid(&sysctl__debug_xeaccel_dpcd_addr); sysctl_register_oid(&sysctl__debug_xeaccel_dpcd);
 }
 static uint64_t nvXeUs(uint64_t t0) { uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns); return ns / 1000; }
 // Waits (at most 25 ms) until the transcoder showing an h-line mode is in vblank. Read-only: TRANSCONF, TRANS_VTOTAL
@@ -2006,10 +2007,117 @@ static bool nvXeSwapCopy(void)
     if (gIopCopyUs > gIopCopyUsMax) gIopCopyUsMax = gIopCopyUs;
     return true;
 }
+// Scan-out without the CPU copy, step 1: a bench test. Writing 1-4 to debug.xeaccel_flip_test arms it with PAT index
+// N-1 (add 8 to flush the frame from the CPU cache first). The next frame the worker copies is also mapped in the GGTT
+// over its own pages (XeGfxResident "xgScanoutMap") and plane 1 is pointed at it (XeGfxIntelFB "xgScanoutFlip") for
+// 5 s, then back to the GOP's surface, unmapped and released. The copy goes on underneath, so nothing else changes;
+// any refusal is only logged. WindowServer keeps drawing into its surfaces, so the picture may move in steps.
+extern "C" boolean_t thread_call_enter_delayed(struct thread_call *call, uint64_t deadline);
+static int gXeFlipTest;            // armed value, 0 when idle
+static volatile SInt32 gXeFlipTestState;   // 0 idle, 1 armed, 2 showing
+static SInt64 gCntFlipTestOk, gCntFlipTestRefused;
+static struct { IOSurface *s; IOMemoryDescriptor *md; IOService *fb; uint64_t off; unsigned id; struct thread_call *back; } gXeFlipT;
+static IOReturn nvXeFlipCall(IOService *fb, uint64_t off, unsigned pitch)
+{
+    const OSSymbol *sym = OSSymbol::withCStringNoCopy("xgScanoutFlip");
+    const IOReturn r = sym ? fb->callPlatformFunction(sym, false, (void *)(uintptr_t)off, (void *)(uintptr_t)pitch, nullptr, nullptr) : kIOReturnNoMemory;
+    if (sym) sym->release();
+    return r;
+}
+static int nvXeScanoutUnmap(uint64_t off)
+{
+    IOService *res = nvXeResident(); int err = ENXIO;
+    const OSSymbol *sym = OSSymbol::withCStringNoCopy("xgScanoutUnmap");
+    if (res && sym && res->callPlatformFunction(sym, false, (void *)(uintptr_t)off, nullptr, nullptr, &err) != kIOReturnSuccess) err = EIO;
+    if (sym) sym->release();
+    return err;
+}
+static void nvXeFlipTestEnd(const char *why)
+{
+    const IOReturn r = nvXeFlipCall(gXeFlipT.fb, 0, 0);
+    const int u = nvXeScanoutUnmap(gXeFlipT.off);
+    ALOG("flip test: surface %u %s; back to the GOP surface 0x%x, GGTT 0x%llx unmapped %d", gXeFlipT.id, why, (unsigned)r,
+         (unsigned long long)gXeFlipT.off, u);
+    gXeFlipT.md->complete(); gXeFlipT.md->release(); ((OSObject *)gXeFlipT.s)->release(); gXeFlipT.fb->release();
+    gXeFlipT.s = nullptr; gXeFlipT.md = nullptr; gXeFlipT.fb = nullptr;
+    gXeFlipTest = 0;
+    __atomic_store_n(&gXeFlipTestState, 0, __ATOMIC_RELEASE);
+}
+static void nvXeFlipTestBack(void *, void *) { nvXeFlipTestEnd("shown 5 s"); }
+static void nvXeFlipTestTry(IOService *fb, IOSurface *s, const void *src, unsigned w, unsigned h, unsigned pitch)
+{
+    if (!OSCompareAndSwap(1, 2, &gXeFlipTestState)) return;
+    const unsigned pat = (unsigned)((gXeFlipTest & 7) - 1); const bool flush = gXeFlipTest & 8;
+    const unsigned id = (unsigned)s->getSurfaceID();
+    const char *why = nullptr;
+    IOMemoryDescriptor *md = s->getMemoryDescriptor();
+    const unsigned n = (unsigned)(((uint64_t)h * pitch + 4095) >> 12);
+    unsigned long long *pg = nullptr;
+    if (!gXeFlipT.back) gXeFlipT.back = thread_call_allocate(nvXeFlipTestBack, nullptr);
+    if (s->getPixelFormat() != 0x42475241u) why = "is not BGRA";
+    else if (pitch & 63) why = "has a row pitch that is not a multiple of 64";
+    else if (!md || (uint64_t)h * pitch > md->getLength()) why = "has no memory descriptor that large";
+    else if (!gXeFlipT.back || !(pg = (unsigned long long *)IOMalloc((size_t)n * 8))) why = "found no memory for the test";
+    else if (md->prepare() != kIOReturnSuccess) why = "would not prepare";
+    if (why) {
+        OSAddAtomic64(1, &gCntFlipTestRefused);
+        ALOG("flip test: surface %u %ux%u pitch %u %s; nothing changed", id, w, h, pitch, why);
+        if (pg) IOFree(pg, (size_t)n * 8);
+        gXeFlipTest = 0; __atomic_store_n(&gXeFlipTestState, 0, __ATOMIC_RELEASE);
+        return;
+    }
+    for (unsigned i = 0; i < n && !why; i++) {
+        IOByteCount len = 0;
+        pg[i] = md->getPhysicalSegment((IOByteCount)i << 12, &len, kIOMemoryMapperNone);
+        if (!pg[i] || (pg[i] & 0xfff)) why = "has a page that is not page aligned";
+    }
+    struct { unsigned long long off; int err; } m = { 0, ENXIO };
+    if (!why) {
+        if (flush) nvXeIopClflush(src, (size_t)h * pitch);
+        IOService *res = nvXeResident();
+        const OSSymbol *sym = OSSymbol::withCStringNoCopy("xgScanoutMap");
+        if (!res || !sym || res->callPlatformFunction(sym, false, pg, (void *)(uintptr_t)n, (void *)(uintptr_t)pat, &m) != kIOReturnSuccess) m.err = ENXIO;
+        if (sym) sym->release();
+        if (m.err) why = "could not be mapped in the GGTT";
+    }
+    IOFree(pg, (size_t)n * 8);
+    if (why) {
+        OSAddAtomic64(1, &gCntFlipTestRefused);
+        ALOG("flip test: surface %u %ux%u pitch %u %s (%d); nothing changed", id, w, h, pitch, why, m.err);
+        md->complete();
+        gXeFlipTest = 0; __atomic_store_n(&gXeFlipTestState, 0, __ATOMIC_RELEASE);
+        return;
+    }
+    md->retain(); ((OSObject *)s)->retain(); fb->retain();
+    gXeFlipT.s = s; gXeFlipT.md = md; gXeFlipT.fb = fb; gXeFlipT.off = m.off; gXeFlipT.id = id;
+    const IOReturn r = nvXeFlipCall(fb, m.off, pitch);
+    ALOG("flip test: surface %u %ux%u pitch %u, %u pages at GGTT 0x%llx PAT %u%s: flip 0x%x", id, w, h, pitch, n,
+         m.off, pat, flush ? " flushed" : "", (unsigned)r);
+    if (r != kIOReturnSuccess) { OSAddAtomic64(1, &gCntFlipTestRefused); nvXeFlipTestEnd("refused by the framebuffer"); return; }
+    OSAddAtomic64(1, &gCntFlipTestOk);
+    uint64_t dl; clock_interval_to_deadline(5, kSecondScale, &dl);
+    thread_call_enter_delayed(gXeFlipT.back, dl);
+}
+static int xeaccel_flip_test_sysctl SYSCTL_HANDLER_ARGS
+{
+    int v = gXeFlipTest;
+    int err = sysctl_handle_int(oidp, &v, 0, req);
+    if (err || !req->newptr) return err;
+    if ((v & ~8) < 1 || (v & ~8) > 4) return EINVAL;
+    if (!OSCompareAndSwap(0, 1, &gXeFlipTestState)) return EBUSY;
+    gXeFlipTest = v;
+    ALOG("flip test armed: PAT %d%s on the next Intel panel frame", (v & 7) - 1, (v & 8) ? ", flushed" : "");
+    return 0;
+}
+SYSCTL_PROC(_debug, OID_AUTO, xeaccel_flip_test, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, 0, 0, xeaccel_flip_test_sysctl, "I",
+            "1-4: show the next Intel panel frame from its own pages for 5 s with PAT index N-1 (+8: flush it first)");
+SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_flip_test_ok, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gCntFlipTestOk, "flip tests shown");
+SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_flip_test_refused, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gCntFlipTestRefused, "flip tests refused (see the log)");
 static void nvXeSwapRun(void *, void *)
 {
     NVDisplayPipe *pipe = gXeSwap.pipe; IOService *fb = gXeSwap.fb; IOSurface *s = gXeSwap.s;
     if (nvXeSwapCopy()) {
+        if (__atomic_load_n(&gXeFlipTestState, __ATOMIC_ACQUIRE) == 1) nvXeFlipTestTry(fb, s, gXeSwap.src, gXeSwap.w, gXeSwap.h, gXeSwap.pitch);
         OSAddAtomic64(1, &gCntIopSrcSurf); OSAddAtomic64(1, &gCntIopOk); OSAddAtomic64(1, &gCntIopOkHead[gXeSwap.head]);
         OSAddAtomic64(1, &gCntXeSwap);
     } else OSAddAtomic64(1, &gCntXeSwapLost);
