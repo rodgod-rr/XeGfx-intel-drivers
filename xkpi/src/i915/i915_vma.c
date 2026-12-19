@@ -44,6 +44,7 @@
 #include "i915_trace.h"
 #include "i915_vma.h"
 #include "xg_ebtime.h"	/* <wtl> phase timers </wtl> */
+#include "xg_pgstat.h"	/* <wtl> page cost per object kind </wtl> */
 #include "i915_vma_resource.h"
 
 static inline void assert_vma_held_evict(const struct i915_vma *vma)
@@ -1352,7 +1353,19 @@ I915_SELFTEST_EXPORT int i915_vma_get_pages(struct i915_vma *vma)
 	if (atomic_add_unless(&vma->pages_count, 1, 0))
 		return 0;
 
-	err = i915_gem_object_pin_pages(vma->obj);
+	/* <wtl> debug.xegfx_pages: the object's first pages, by kind */
+	{
+		struct drm_i915_gem_object *obj = vma->obj;
+		const bool first = !i915_gem_object_has_pages(obj);
+		const unsigned long long t0 = first ? xg_pgstat_now() : 0;
+
+		err = i915_gem_object_pin_pages(obj);
+		if (first && !err)
+			xg_pgstat_add(i915_gem_object_is_shmem(obj) ? XG_PG_VP_SHMEM :
+			    i915_gem_object_is_userptr(obj) ? XG_PG_VP_USERPTR : XG_PG_VP_OTHER, t0,
+			    obj->base.size >> PAGE_SHIFT);
+	}
+	/* </wtl> */
 	if (err)
 		return err;
 

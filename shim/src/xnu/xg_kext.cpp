@@ -28,6 +28,7 @@
 #include "xg_vmap.h"
 #include "xg_fbreloc.h"
 #include "xg_vm_xnu.h"
+#include "xg_pgstat.h"
 
 extern "C" {
 void xg_start_stage(int stage);
@@ -1091,6 +1092,56 @@ xegfx_eb_sysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_eb, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, xegfx_eb_sysctl, "A",
     "execbuf wall time per phase");
 /* </wtl> */
+/* <wtl> page cost per kind of object (shim/include/xg_pgstat.h) and the object page chunk switch */
+static int
+xegfx_pages_sysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
+{
+	static const char *const name[XG_PG_N] = {"vp_shmem", "vp_userptr", "vp_other", "up_hold", "up_sg",
+	    "hold_iokit", "hold_runs", "obj_alloc", "run_free", "pool_take", "pool_zero", "pool_new"};
+	char b[2048];
+	int mb;
+	unsigned long clean, dirty;
+
+	xg_vm_pool_info(&mb, &clean, &dirty);
+	int n = snprintf(b, sizeof(b), "chunk %d pool_mb %d clean_pages %lu dirty_pages %lu", xg_vm_chunk, mb, clean,
+	    dirty);
+
+	for (int i = 0; i < XG_PG_N && n < (int)sizeof(b); i++)
+		n += snprintf(b + n, sizeof(b) - n, " | %s calls %llu us %llu pages %llu slow %llu max %llu", name[i],
+		    xg_pgstat[i].calls, xg_pgstat[i].ns / 1000, xg_pgstat[i].pages, xg_pgstat[i].slow,
+		    xg_pgstat[i].max / 1000);
+	return SYSCTL_OUT(req, b, strlen(b) + 1);
+}
+SYSCTL_PROC(_debug, OID_AUTO, xegfx_pages, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, xegfx_pages_sysctl,
+    "A", "page cost per kind of GEM object: calls, us, pages, calls over 4 ms, longest us");
+static int
+xegfx_vm_chunk_sysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
+{
+	int v = xg_vm_chunk, err = sysctl_handle_int(oidp, &v, 0, req);
+
+	if (err != 0 || !req->newptr)
+		return err;
+	if (v < 0 || v > 512 || (v > 1 && (v & (v - 1)) != 0))
+		return EINVAL;
+	__atomic_store_n(&xg_vm_chunk, v, __ATOMIC_RELAXED);
+	return 0;
+}
+SYSCTL_PROC(_debug, OID_AUTO, xegfx_vm_chunk, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0,
+    xegfx_vm_chunk_sysctl, "I", "pages per GEM object page allocation (power of two up to 512; 0 = one per page)");
+static int
+xegfx_vm_pool_sysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
+{
+	int mb, err;
+	unsigned long clean, dirty;
+
+	xg_vm_pool_info(&mb, &clean, &dirty);
+	if ((err = sysctl_handle_int(oidp, &mb, 0, req)) != 0 || !req->newptr)
+		return err;
+	return xg_vm_pool_set(mb);
+}
+SYSCTL_PROC(_debug, OID_AUTO, xegfx_vm_pool, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0,
+    xegfx_vm_pool_sysctl, "I", "MB of zeroed GEM page chunks kept ready off the frame path (needs xegfx_vm_chunk; 0 = off)");
+/* </wtl> */
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_fd, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, xegfx_fd_sysctl, "A",
     "XeGfx node instances by state and the fd lock holder");
 SYSCTL_INT(_debug, OID_AUTO, xegfx_running, CTLFLAG_RD | CTLFLAG_LOCKED, &gRunning, 0, "stage in progress");
@@ -1114,6 +1165,7 @@ static struct sysctl_oid *const gOids[] = {
 	&sysctl__debug_xegfx_trace,
 	&sysctl__debug_xegfx_spin,
 	&sysctl__debug_xegfx_eb,
+	&sysctl__debug_xegfx_pages, &sysctl__debug_xegfx_vm_chunk, &sysctl__debug_xegfx_vm_pool,
 	&sysctl__debug_xegfx_freq, &sysctl__debug_xegfx_freq_min, &sysctl__debug_xegfx_freq_max, &sysctl__debug_xegfx_freq_boost,
 };
 

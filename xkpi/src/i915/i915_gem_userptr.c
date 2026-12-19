@@ -44,6 +44,7 @@
 #include "gem/i915_gem_object.h"
 #include "i915_scatterlist.h"
 #include "xg_vm_xnu.h"	/* <wtl> I-123: xg_vm_x_user_ro </wtl> */
+#include "xg_pgstat.h"	/* <wtl> debug.xegfx_pages </wtl> */
 
 #ifdef CONFIG_MMU_NOTIFIER
 
@@ -276,6 +277,7 @@ int i915_gem_object_userptr_submit_init(struct drm_i915_gem_object *obj)
 	/* </wtl> */
 
 	pinned = 0;
+	unsigned long long xt = xg_pgstat_now();	/* <wtl/> */
 	while (pinned < num_pages) {
 		ret = pin_user_pages_fast(obj->userptr.ptr + pinned * PAGE_SIZE,
 					  num_pages - pinned, gup_flags,
@@ -297,6 +299,7 @@ int i915_gem_object_userptr_submit_init(struct drm_i915_gem_object *obj)
 
 		pinned += ret;
 	}
+	xg_pgstat_add(XG_PG_UP_HOLD, xt, num_pages);	/* <wtl/> */
 
 	ret = i915_gem_object_lock_interruptible(obj, NULL);
 	if (ret)
@@ -318,7 +321,9 @@ int i915_gem_object_userptr_submit_init(struct drm_i915_gem_object *obj)
 		obj->userptr.pvec = pvec;
 		obj->userptr.notifier_seq = notifier_seq;
 		pvec = NULL;
+		xt = xg_pgstat_now();	/* <wtl/> */
 		ret = ____i915_gem_object_get_pages(obj);
+		xg_pgstat_add(XG_PG_UP_SG, xt, num_pages);	/* <wtl/> */
 	}
 
 	obj->userptr.page_ref--;

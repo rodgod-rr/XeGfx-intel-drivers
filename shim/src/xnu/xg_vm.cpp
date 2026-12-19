@@ -6,6 +6,7 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
+#include <kern/clock.h>
 #include <mach/vm_param.h>
 #include "xg_vm_xnu.h"
 #include <libkern/OSAtomic.h>
@@ -232,6 +233,13 @@ xg_vm_x_unmap_at(xg_vm_xmem_t resv, void *va, unsigned long long size)
 	return 0;
 }
 
+/* debug.xegfx_pages clock: mach_absolute_time counts nanoseconds on x86 */
+extern "C" unsigned long long
+xg_pgstat_now(void)
+{
+	return mach_absolute_time();
+}
+
 extern "C" void
 xg_vm_x_release(xg_vm_xmem_t xm)
 {
@@ -274,15 +282,19 @@ xg_vm_x_hold_user(unsigned long long uaddr, unsigned int npages, int writable, u
 		md->release();
 		return nullptr;
 	}
-	for (unsigned int i = 0; i < npages; i++) {
+	/* one lookup per physically contiguous segment, not per page (the segment length covers the pages after it) */
+	for (unsigned int i = 0; i < npages;) {
 		IOByteCount seg = 0;
+		addr64_t p = md->getPhysicalSegment((IOByteCount)i * PAGE_SIZE, &seg, kIOMemoryMapperNone);
+		unsigned int n = (unsigned int)(seg / PAGE_SIZE);
 
-		pa[i] = md->getPhysicalSegment((IOByteCount)i * PAGE_SIZE, &seg, kIOMemoryMapperNone);
-		if (pa[i] == 0 || (pa[i] & PAGE_MASK) != 0) {
+		if (p == 0 || (p & PAGE_MASK) != 0 || n == 0) {
 			md->complete();
 			md->release();
 			return nullptr;
 		}
+		for (unsigned int j = 0; j < n && i < npages; j++, i++)
+			pa[i] = p + (unsigned long long)j * PAGE_SIZE;
 	}
 	if ((xm = (xg_vm_xmem_t)IOMallocZero(sizeof(*xm))) == nullptr) {
 		md->complete();
