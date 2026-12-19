@@ -252,6 +252,15 @@ static inline void nvp2_end(nvp2_scope *s)
     if (now - atomic_load(&g_nvp2_last) > 5000000000ull) nvp2_flush(now);   // x86_64: one mach tick is one ns
 }
 #define NVPROF(kind) nvp2_scope __nvp2 __attribute__((cleanup(nvp2_end), unused)) = nvp2_begin(kind)
+// Parts of a draw, timed apart (wall time; none of them blocks) whatever the depth, to find which step a draw pays for
+enum { NVS_HZ, NVS_SAMP, NVS_PIPE, NVS_EMBED, NVS_SET, NVS_VK, NVS_N };
+static const char *const g_nvs_name[NVS_N] = { "hazard", "sampler-variant", "bind-pipeline", "embedded", "desc-set", "vk-draw" };
+static _Atomic uint64_t g_nvs_ticks[NVS_N];
+typedef struct { uint64_t t0; int k; } nvs_scope;
+static inline nvs_scope nvs_begin(int k) { nvs_scope s = { nvp2_on() ? mach_absolute_time() : 0, k }; return s; }
+static inline void nvs_end(nvs_scope *s) { if (s->t0) atomic_fetch_add(&g_nvs_ticks[s->k], mach_absolute_time() - s->t0); }
+#define NVSUB(kind) nvs_scope __nvs_##kind __attribute__((cleanup(nvs_end), unused)) = nvs_begin(kind)
+#define NVSUB_DO(kind, stmt) do { NVSUB(kind); stmt; } while (0)
 static void nvp2_flush(uint64_t now)
 {
     int z = 0;
@@ -271,8 +280,11 @@ static void nvp2_flush(uint64_t now)
             tot += pct;
             if (n && o < (int)sizeof b - 40) o += snprintf(b + o, sizeof b - (size_t)o, " %s %.1f%% (%.0f/s)", g_nvp2_name[k], pct, (double)n / sec);
         }
-        nvlog_every("%s | total %.1f%% of one core (CPU)", b, tot);
-    } else for (int k = 0; k < NVP2_N; k++) { atomic_store(&g_nvp2_ticks[k], 0); atomic_store(&g_nvp2_calls[k], 0); }
+        char d[300]; int od = 0; d[0] = 0;
+        for (int k = 0; k < NVS_N; k++) od += snprintf(d + od, sizeof d - (size_t)od, " %s %.1f%%", g_nvs_name[k], (double)atomic_exchange(&g_nvs_ticks[k], 0) / 1e7 / sec);
+        nvlog_every("%s | total %.1f%% of one core (CPU) | draw parts:%s", b, tot, d);
+    } else { for (int k = 0; k < NVP2_N; k++) { atomic_store(&g_nvp2_ticks[k], 0); atomic_store(&g_nvp2_calls[k], 0); }
+             for (int k = 0; k < NVS_N; k++) atomic_store(&g_nvs_ticks[k], 0); }
     cpu0 = 1; usr0 = usr; sys0 = sys;
     atomic_store(&g_nvp2_lock, 0);
 }
