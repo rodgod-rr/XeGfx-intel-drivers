@@ -7,6 +7,7 @@
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <kern/clock.h>
+#include <pexpert/pexpert.h>
 #include <mach/vm_param.h>
 #include "xg_vm_xnu.h"
 #include <libkern/OSAtomic.h>
@@ -231,6 +232,14 @@ xg_vm_x_unmap_at(xg_vm_xmem_t resv, void *va, unsigned long long size)
 		return -1;
 	map->release();
 	return 0;
+}
+
+extern "C" int
+xg_vm_x_boot_flag(const char *name)
+{
+	int v = 0;
+
+	return PE_parse_boot_argn(name, &v, sizeof(v)) ? 1 : 0;
 }
 
 /* debug.xegfx_pages clock: mach_absolute_time counts nanoseconds on x86 */

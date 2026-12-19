@@ -11,6 +11,7 @@
 #include <sys/module.h>
 #include <machine/stdarg.h>
 #include "xg_xnu.h"
+#include "xg_pgstat.h"
 
 void xg_kern_init(void);
 void xg_sched_init(void);
@@ -109,6 +110,7 @@ xg_start_stage(int stage)
 		xg_vm_init();
 		xg_misc_init();
 		xg_task_init();
+		xg_vm_defaults();
 		break;
 	case 3:
 		xg_pci_init();

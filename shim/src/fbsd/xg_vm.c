@@ -1124,6 +1124,19 @@ xg_vm_pool_set(int mb)
 	return (0);
 }
 
+/* A/B 039pages (ROTEIRO 19/12): chunk 16 + pool 64 MB cut the shmem page cost 10x during window animations */
+void
+xg_vm_defaults(void)
+{
+	if (xg_vm_x_boot_flag("-xegfxnochunk")) {
+		printf("xegfx: vm: -xegfxnochunk: one IOKit allocation per object page, no pool\n");
+		return;
+	}
+	atomic_store_rel_int(&xg_vm_chunk, 16);
+	if (xg_vm_pool_set(64) != 0)
+		printf("xegfx: vm: page chunk pool did not start\n");
+}
+
 void
 xg_vm_pool_info(int *mb, unsigned long *clean, unsigned long *dirty)
 {

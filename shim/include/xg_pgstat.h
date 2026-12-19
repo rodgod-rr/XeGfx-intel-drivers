@@ -55,6 +55,9 @@ extern int xg_vm_chunk;
 /* zeroed chunk pool (debug.xegfx_vm_pool, MB; 0 = off): set the cap, read the state */
 int xg_vm_pool_set(int mb);
 void xg_vm_pool_info(int *mb, unsigned long *clean, unsigned long *dirty);
+/* boot defaults: chunk 16 and pool 64 MB, both off with the boot-arg -xegfxnochunk (start stage 1) */
+void xg_vm_defaults(void);
+int xg_vm_x_boot_flag(const char *name);
 
 #ifdef __cplusplus
 }
