@@ -1857,9 +1857,10 @@ SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_async_lost, CTLFLAG_RD | CTLFLAG_LO
 extern struct sysctl_oid sysctl__debug_xeaccel_flip_test, sysctl__debug_xeaccel_flip_test_ok, sysctl__debug_xeaccel_flip_test_refused;
 extern struct sysctl_oid sysctl__debug_xeaccel_iop_xe_flip, sysctl__debug_xeaccel_iop_xe_flip_ok, sysctl__debug_xeaccel_iop_xe_flip_fallback, sysctl__debug_xeaccel_iop_xe_flip_busy, sysctl__debug_xeaccel_iop_xe_flip_us, sysctl__debug_xeaccel_iop_xe_flip_us_max;
 static void nvXeFlipHome(IOService *fb);
-static int gIopXeFlip;
+static int gIopXeFlip = 1;   // on by default since 032xeflip passed (19/12); boot-arg -xegfxnoflip starts with it off
 static void nvXeVblSysctls(void)
 {
+    { int off = 0; if (PE_parse_boot_argn("-xegfxnoflip", &off, sizeof off)) { gIopXeFlip = 0; ALOG("iop: -xegfxnoflip: Intel panel frames are copied"); } }
     sysctl_register_oid(&sysctl__debug_xeaccel_iop_vblsync);   sysctl_register_oid(&sysctl__debug_xeaccel_iop_copy_us);
     if (!gIopCapBuf) gIopCapBuf = (unsigned *)IOMalloc((size_t)kIopCap * kIopCap * 4);
     if (!gIopCapBuf2) gIopCapBuf2 = (unsigned *)IOMalloc((size_t)kIopCap * kIopCap * 4);
@@ -2117,7 +2118,7 @@ SYSCTL_PROC(_debug, OID_AUTO, xeaccel_flip_test, CTLTYPE_INT | CTLFLAG_RW | CTLF
             "1-4: show the next Intel panel frame from its own pages for 5 s with PAT index N-1 (+8: flush it first)");
 SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_flip_test_ok, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gCntFlipTestOk, "flip tests shown");
 SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_flip_test_refused, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gCntFlipTestRefused, "flip tests refused (see the log)");
-// Scan-out without the CPU copy, step 2: debug.xeaccel_iop_xe_flip=1 shows each composited frame from its own pages
+// Scan-out without the CPU copy, step 2: debug.xeaccel_iop_xe_flip=1 (the default) shows each composited frame from its own pages
 // instead of copying it. A BGRA surface the size of the mode, with a row pitch that is a multiple of 64, is prepared
 // (wired), mapped once in the GGTT with I915_CACHE_NONE (XeGfxResident "xgScanoutMap") and kept in a cache of 8,
 // like nvAccelIopFlip's on NVIDIA. Per frame, after the GPU wait, plane 1 is armed at it (XeGfxIntelFB
@@ -2272,7 +2273,7 @@ static int xeaccel_iop_xe_flip_sysctl SYSCTL_HANDLER_ARGS
     return 0;
 }
 SYSCTL_PROC(_debug, OID_AUTO, xeaccel_iop_xe_flip, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, 0, 0, xeaccel_iop_xe_flip_sysctl, "I",
-            "1 = Intel panel frames are scanned out of their own pages (no CPU copy), 0 = copied");
+            "1 (default) = Intel panel frames are scanned out of their own pages (no CPU copy), 0 = copied (boot-arg -xegfxnoflip)");
 SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_flip_ok, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gCntXeFlipOk, "Intel panel frames shown from their own pages");
 SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_flip_fallback, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gCntXeFlipFallback, "Intel panel frames copied instead (see the log)");
 SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_flip_busy, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gCntXeFlipBusy, "flips not live after 50 ms, or found still landing");
