@@ -17,7 +17,7 @@ read -r -p "Enter e maximize/volte durante $N s... " _
 p=$(sysctl -n debug.xeaccel_pipe_perform); w0=$(sysctl -n debug.xeaccel_surface_gpu_waits)
 S=$(mktemp)
 ( end=$(( $(date +%s) + N )); while [ "$(date +%s)" -lt "$end" ]; do
-    echo "$(sysctl -n debug.xeaccel_iop_xe_async_us) $(sysctl -n debug.xeaccel_iop_vbl_wait_us)"; sleep 0.1; done ) > "$S" &
+    echo "$(sysctl -n debug.xeaccel_iop_xe_async_us) $(sysctl -n debug.xeaccel_iop_vbl_wait_us) $(sysctl -n debug.xegfx_freq | awk '{print $2}')"; sleep 0.1; done ) > "$S" &
 t=$(top -l 2 -s "$N" -n 500 -stats pid,cpu,command | awk '/^PID/{k++; next} k==2 && NF>=3' | awk -v ws="$WS" '$1==ws{print $2}')
 wait
 q=$(sysctl -n debug.xeaccel_pipe_perform); w1=$(sysctl -n debug.xeaccel_surface_gpu_waits)
@@ -26,7 +26,7 @@ fps=$(( (q-p)/N ))
 printf "quadros/s %d (%.1f ms por quadro) | WindowServer %s%% CPU (%.1f ms de CPU por quadro)\n" "$fps" \
   "$(echo "1000/($fps+0.001)" | bc -l)" "${t:-?}" "$(echo "${t:-0}*10/($fps+0.001)" | bc -l)"
 echo "esperas pela GPU antes da troca: $(( w1-w0 )) em $(( q-p )) quadros"
-sort -n -k1 "$S" | awk '{a[NR]=$1; v+=$2} END{ if (NR) printf "troca (GPU pronta + vblank + painel): mediana %.1f ms, p90 %.1f ms | espera do vblank media %.1f ms (%d amostras)\n", a[int(NR/2)+1]/1000, a[int(NR*0.9)+1]/1000, v/NR/1000, NR }'
+sort -n -k1 "$S" | awk '{a[NR]=$1; v+=$2; f+=$3; if ($3>fm) fm=$3} END{ if (NR) printf "troca (GPU pronta + vblank + painel): mediana %.1f ms, p90 %.1f ms | espera do vblank media %.1f ms | GPU media %d MHz, max %d (%d amostras)\n", a[int(NR/2)+1]/1000, a[int(NR*0.9)+1]/1000, v/NR/1000, f/NR, fm, NR }'
 rm -f "$S"
 echo "--- perfil do plugin no WindowServer (linhas de 5 s):"
 tail -n +"$((ANTES+1))" "$L" | grep "^pid $WS NVMTL: prof" | sed 's/^pid [0-9]* NVMTL: //' | cut -c1-400 | tail -4
