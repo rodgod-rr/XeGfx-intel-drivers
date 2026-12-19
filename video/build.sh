@@ -10,5 +10,6 @@ FW="-framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework
 # the VideoToolbox decoder, loaded by the Metal plugin's libnmxvt hook (NMXVT_Register)
 xcrun clang $CF -dynamiclib -install_name @rpath/libnmxvt.dylib -o "$O/libnmxvt.dylib" vt/xevt.c src/xeh264dec.c src/h264parse.c $FW
 xcrun clang $CF -o "$O/xevttest" tools/xevttest.c vt/xevt.c src/xeh264dec.c src/h264parse.c $FW
+xcrun clang $CF -o "$O/xevp9test" tools/xevp9test.c src/xevp9dec.c src/vp9parse.c
 xcrun swiftc -O -o "$O/h264ref" tools/h264ref.swift
-echo "built: $O/xeh264test $O/h264ref $O/libnmxvt.dylib $O/xevttest"
+echo "built: $O/xeh264test $O/xevp9test $O/h264ref $O/libnmxvt.dylib $O/xevttest"
