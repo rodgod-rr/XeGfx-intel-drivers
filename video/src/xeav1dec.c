@@ -66,6 +66,7 @@ void xeav1dec_release(XeAv1Dec *d, int surf)
     d->busy[surf] = false;
 }
 
+static int tu(XeAv1Dec *d, const uint8_t *buf, size_t n);
 static void ref_info(const XeAv1Dec *d, int surf, StdVideoDecodeAV1ReferenceInfo *ri)
 {
     const XeAv1Surf *m = &d->sf[surf];
@@ -230,6 +231,21 @@ static int decode_frame(XeAv1Dec *d)
 }
 
 int xeav1dec_tu(XeAv1Dec *d, const uint8_t *buf, size_t n)
+{
+    const int start = d->nout, r = tu(d, buf, n);
+    if (r < 0) return r;
+    // one picture per temporal unit: the last frame shown, i.e. the highest spatial layer (7.18, without output of all
+    // layers); the frames shown before it in the unit go back
+    while (d->nout - start > 1) {
+        const int surf = d->out[start].surf;
+        memmove(d->out + start, d->out + start + 1, sizeof d->out[0] * (size_t)(d->nout - start - 1)); d->nout--;
+        bool held = false; for (int i = 0; i < d->nout; i++) if (d->out[i].surf == surf) held = true;
+        if (!held) d->busy[surf] = false;
+    }
+    return r > 0 ? 1 : 0;
+}
+
+static int tu(XeAv1Dec *d, const uint8_t *buf, size_t n)
 {
     int shown = 0;
     for (size_t pos = 0; pos < n;) {
