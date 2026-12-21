@@ -18,6 +18,8 @@ typedef struct {
     unsigned gop;                // pictures between IDRs; 0: only the first (and the ones asked for)
     uint8_t primaries, transfer, matrix;   // ITU-T H.273 codes, 2 = unspecified
     bool fullRange;
+    int h264Profile;             // 66 (constrained) Baseline, 77 Main, 100 or 0: High
+    bool cavlc;                  // H.264: CAVLC instead of CABAC (always so in Baseline)
 } XeEncCfg;
 typedef struct XeEnc XeEnc;
 
@@ -29,5 +31,5 @@ const uint8_t *xeenc_headers(XeEnc *e, size_t *len);
 // Encodes one picture. *out (valid until the next call) is the slice NAL, Annex B, without the parameter sets. 0 or -1.
 int    xeenc_frame(XeEnc *e, const uint8_t *y, size_t ystride, const uint8_t *uv, size_t uvstride, bool forceIdr,
                    const uint8_t **out, size_t *len, bool *idr, double *ms);
-// New rate from the next picture on (CBR and VBR).
-void   xeenc_set_rate(XeEnc *e, uint32_t bitrate, uint32_t maxBitrate);
+// New rate and frame rate from the next picture on (CBR and VBR); 0 keeps a frame rate.
+void   xeenc_set_rate(XeEnc *e, uint32_t bitrate, uint32_t maxBitrate, unsigned fpsNum, unsigned fpsDen);

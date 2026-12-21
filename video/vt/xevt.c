@@ -595,5 +595,7 @@ __attribute__((visibility("default"))) int32_t NMXVT_Register(int rating)
         if (first) first = st;
     }
     CFRelease(nr);
+    extern void xevtenc_register(int rating);
+    xevtenc_register(rating);
     return first;
 }

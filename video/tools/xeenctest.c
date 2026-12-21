@@ -1,14 +1,16 @@
 // xeenctest: encodes raw NV12 (or P010) frames with xeenc into an Annex B file.
-//   xeenctest <h264|hevc|hevc10> <in.yuv> <width> <height> <out> <qp:N | cbr:kbit | vbr:kbit:maxkbit> [frames] [gop]
+//   xeenctest <h264|h264main|h264base|hevc|hevc10> <in.yuv> <width> <height> <out> <qp:N | cbr:kbit | vbr:kbit:maxkbit> [frames] [gop]
 #include "../src/xeenc.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 int main(int argc, char **argv)
 {
-    if (argc < 7) { fprintf(stderr, "usage: xeenctest <h264|hevc|hevc10> <in.yuv> <w> <h> <out> <qp:N|cbr:k|vbr:k:maxk> [frames] [gop]\n"); return 2; }
-    XeEncCfg c = { .codec = strcmp(argv[1], "h264") ? XEENC_HEVC : XEENC_H264, .w = (unsigned)atoi(argv[3]), .h = (unsigned)atoi(argv[4]),
+    if (argc < 7) { fprintf(stderr, "usage: xeenctest <h264|h264main|h264base|hevc|hevc10> <in.yuv> <w> <h> <out> <qp:N|cbr:k|vbr:k:maxk> [frames] [gop]\n"); return 2; }
+    XeEncCfg c = { .codec = strncmp(argv[1], "h264", 4) ? XEENC_HEVC : XEENC_H264, .w = (unsigned)atoi(argv[3]), .h = (unsigned)atoi(argv[4]),
         .bitDepth = strcmp(argv[1], "hevc10") ? 8 : 10, .fpsNum = 30, .fpsDen = 1, .gop = argc > 8 ? (unsigned)atoi(argv[8]) : 60, .primaries = 1, .transfer = 1, .matrix = 1 };
+    if (!strcmp(argv[1], "h264base")) c.h264Profile = 66;
+    if (!strcmp(argv[1], "h264main")) c.h264Profile = 77;
     unsigned a = 0, b = 0;
     if (sscanf(argv[6], "qp:%u", &a) == 1) { c.rc = XEENC_CQP; c.qp = (int)a; }
     else if (sscanf(argv[6], "cbr:%u", &a) == 1) { c.rc = XEENC_CBR; c.bitrate = a * 1000; }

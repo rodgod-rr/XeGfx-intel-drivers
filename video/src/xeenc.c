@@ -166,12 +166,15 @@ static int make_params(XeEnc *v)
         sps.flags.frame_mbs_only_flag = 1; sps.flags.direct_8x8_inference_flag = 1; sps.flags.vui_parameters_present_flag = 1;
         sps.flags.frame_cropping_flag = v->cw != c->w || v->ch != c->h;
         sps.frame_crop_right_offset = (v->cw - c->w) / 2; sps.frame_crop_bottom_offset = (v->ch - c->h) / 2;
-        sps.profile_idc = STD_VIDEO_H264_PROFILE_IDC_HIGH; sps.level_idc = lv[l].l; sps.chroma_format_idc = STD_VIDEO_H264_CHROMA_FORMAT_IDC_420;
+        sps.profile_idc = v->p264.stdProfileIdc;
+        if (c->h264Profile == 66) sps.flags.constraint_set0_flag = sps.flags.constraint_set1_flag = 1;
+        sps.level_idc = lv[l].l; sps.chroma_format_idc = STD_VIDEO_H264_CHROMA_FORMAT_IDC_420;
         sps.log2_max_frame_num_minus4 = 4; sps.pic_order_cnt_type = STD_VIDEO_H264_POC_TYPE_0; sps.log2_max_pic_order_cnt_lsb_minus4 = 4;
         sps.max_num_ref_frames = 1; sps.pic_width_in_mbs_minus1 = v->cw / 16 - 1; sps.pic_height_in_map_units_minus1 = v->ch / 16 - 1;
         sps.pSequenceParameterSetVui = &vui;
         StdVideoH264PictureParameterSet pps = { 0 };
-        pps.flags.transform_8x8_mode_flag = 1; pps.flags.entropy_coding_mode_flag = 1; pps.flags.deblocking_filter_control_present_flag = 1;
+        pps.flags.transform_8x8_mode_flag = sps.profile_idc == STD_VIDEO_H264_PROFILE_IDC_HIGH;
+        pps.flags.entropy_coding_mode_flag = !c->cavlc && c->h264Profile != 66; pps.flags.deblocking_filter_control_present_flag = 1;
         VkVideoEncodeH264SessionParametersAddInfoKHR add = { VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_SESSION_PARAMETERS_ADD_INFO_KHR, NULL, 1, &sps, 1, &pps };
         VkVideoEncodeH264SessionParametersCreateInfoKHR ci = { VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_SESSION_PARAMETERS_CREATE_INFO_KHR, NULL, 1, 1, &add };
         pi.pNext = &ci;
@@ -230,7 +233,8 @@ static int open_enc(XeEnc *v)
     if (open_instance(v)) return -1;
     v->bps = ten ? 2 : 1;
     v->fmt = ten ? VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16 : VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
-    v->p264 = (VkVideoEncodeH264ProfileInfoKHR){ VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_PROFILE_INFO_KHR, NULL, STD_VIDEO_H264_PROFILE_IDC_HIGH };
+    v->p264 = (VkVideoEncodeH264ProfileInfoKHR){ VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_PROFILE_INFO_KHR, NULL,
+        c->h264Profile == 66 ? STD_VIDEO_H264_PROFILE_IDC_BASELINE : c->h264Profile == 77 ? STD_VIDEO_H264_PROFILE_IDC_MAIN : STD_VIDEO_H264_PROFILE_IDC_HIGH };
     v->p265 = (VkVideoEncodeH265ProfileInfoKHR){ VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_PROFILE_INFO_KHR, NULL, ten ? STD_VIDEO_H265_PROFILE_IDC_MAIN_10 : STD_VIDEO_H265_PROFILE_IDC_MAIN };
     const VkVideoComponentBitDepthFlagBitsKHR depth = ten ? VK_VIDEO_COMPONENT_BIT_DEPTH_10_BIT_KHR : VK_VIDEO_COMPONENT_BIT_DEPTH_8_BIT_KHR;
     v->prof = (VkVideoProfileInfoKHR){ VK_STRUCTURE_TYPE_VIDEO_PROFILE_INFO_KHR, hevc ? (void *)&v->p265 : (void *)&v->p264,
@@ -341,10 +345,13 @@ void xeenc_close(XeEnc *v)
 }
 
 const uint8_t *xeenc_headers(XeEnc *v, size_t *len) { *len = v->hdrLen; return v->hdr; }
-void xeenc_set_rate(XeEnc *v, uint32_t bitrate, uint32_t maxBitrate)
+void xeenc_set_rate(XeEnc *v, uint32_t bitrate, uint32_t maxBitrate, unsigned fpsNum, unsigned fpsDen)
 {
-    if (v->c.rc == XEENC_CQP || (v->c.bitrate == bitrate && v->c.maxBitrate == maxBitrate) || bitrate < 1000) return;
-    v->c.bitrate = bitrate; v->c.maxBitrate = maxBitrate; v->rateChanged = true;
+    XeEncCfg *c = &v->c;
+    if (!fpsNum || !fpsDen) { fpsNum = c->fpsNum; fpsDen = c->fpsDen; }
+    if (c->rc == XEENC_CQP || bitrate < 1000) return;
+    if (c->bitrate == bitrate && c->maxBitrate == maxBitrate && c->fpsNum == fpsNum && c->fpsDen == fpsDen) return;
+    c->bitrate = bitrate; c->maxBitrate = maxBitrate; c->fpsNum = fpsNum; c->fpsDen = fpsDen; v->rateChanged = true;
 }
 
 static void barrier(XeEnc *v, VkCommandBuffer cb, int i, VkImageLayout to, VkPipelineStageFlags2 ss, VkAccessFlags2 sa, VkPipelineStageFlags2 ds, VkAccessFlags2 da)
