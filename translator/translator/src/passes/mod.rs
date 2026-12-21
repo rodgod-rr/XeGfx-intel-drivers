@@ -38,7 +38,9 @@ pub enum StageInFormat {
     UInt2,
     UInt3,
     UInt4,
+    Half,
     Half2,
+    Half3,
     Half4,
     UChar4Normalized,
 }
@@ -46,6 +48,8 @@ pub enum StageInFormat {
 impl StageInFormat {
     pub fn bytes(self) -> u32 {
         match self {
+            Self::Half => 2,
+            Self::Half3 => 6,
             Self::Float | Self::Int | Self::UInt | Self::Half2 | Self::UChar4Normalized => 4,
             Self::Float2 | Self::Int2 | Self::UInt2 | Self::Half4 => 8,
             Self::Float3 | Self::Int3 | Self::UInt3 => 12,

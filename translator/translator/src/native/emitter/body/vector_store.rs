@@ -1084,6 +1084,61 @@ impl Emitter {
         self.emit_scalar_array_as_vector_load(result, &array_ty, result_ty, array_ptr, instructions)
     }
 
+    /// A vector read of a struct made of scalars as wide as the vector's lanes (`load <2 x float>` of `{ i32, i32 }`, which
+    /// Discord 2.0's `path_tile_vertex` does on a local copy): each lane is its own member, read and bitcast.
+    pub(in crate::native::emitter) fn emit_scalar_struct_as_vector_load(
+        &mut self,
+        result: Word,
+        pointee: &LlType,
+        result_ty: &LlType,
+        ptr_value: &TypedValue,
+        ptr: Word,
+        instructions: &mut Vec<Instruction>,
+    ) -> Result<bool, String> {
+        let (LlType::Struct(_), LlType::Vector(lane_ty, lanes)) = (pointee, result_ty) else {
+            return Ok(false);
+        };
+        let Some(members) = scalar_members_covered_by_vector(pointee, lane_ty, *lanes) else {
+            return Ok(false);
+        };
+        let LlType::Ptr(addrspace) = self.resolve_type(&ptr_value.ty)? else {
+            return Ok(false);
+        };
+        let storage = self.pointer_storage_for(&ptr_value.value, addrspace)?;
+        let lane_type = self.type_id(lane_ty)?;
+        let mut parts = Vec::with_capacity(members.len());
+        for (member_ty, path) in members {
+            let member_ptr = self.emit_aggregate_field_pointer(storage, &member_ty, ptr, &path, instructions)?;
+            let member_type = self.type_id(&member_ty)?;
+            let mut value = self.fresh();
+            instructions.push(Self::inst(
+                Op::Load,
+                Some(member_type),
+                Some(value),
+                vec![Operand::IdRef(member_ptr)],
+            ));
+            if member_type != lane_type {
+                let loaded = value;
+                value = self.fresh();
+                instructions.push(Self::inst(
+                    Op::Bitcast,
+                    Some(lane_type),
+                    Some(value),
+                    vec![Operand::IdRef(loaded)],
+                ));
+            }
+            parts.push(Operand::IdRef(value));
+        }
+        let vector_type = self.type_id(result_ty)?;
+        instructions.push(Self::inst(
+            Op::CompositeConstruct,
+            Some(vector_type),
+            Some(result),
+            parts,
+        ));
+        Ok(true)
+    }
+
     pub(in crate::native::emitter) fn emit_first_vector_aggregate_reinterpret_load(
         &mut self,
         result: Word,

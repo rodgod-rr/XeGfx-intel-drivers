@@ -2634,8 +2634,12 @@ fn canonicalize_local_field_addresses_in(f: &mut FuncBlock, named: &HashMap<Stri
         let derived = if let Some(cast) = rest.strip_prefix("bitcast ptr ") {
             let Some(base) = cast.strip_suffix(" to ptr").map(str::trim) else { continue };
             let Some(base) = addrs.get(base) else { continue };
-            if base.path.is_empty() {
-                continue; // the object itself, as lifetime markers take it
+            // The object itself, as lifetime markers take it. When the cast is only the address of a pointer access it names
+            // the first member instead: ANGLE fills `array<TextureEnv, 16>` through `bitcast ptr %envs to ptr` for element
+            // 0 and through GEPs for the rest, so element 0 alone was never forwarded and the shader was refused (the
+            // WebGL text renderer of xterm.js picks one of 16 textures; the context was lost).
+            if base.path.is_empty() && !pointer_access_only(&f.body, name) {
+                continue;
             }
             Addr { root: base.root.clone(), root_ty: base.root_ty.clone(), path: base.path.clone(), ty: base.ty.clone(), inbounds: base.inbounds }
         } else {

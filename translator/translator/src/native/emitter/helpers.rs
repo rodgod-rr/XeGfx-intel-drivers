@@ -263,6 +263,49 @@ pub(super) fn first_scalar_access_path(ty: &LlType) -> Option<(LlType, Vec<u32>)
     )
 }
 
+/// The leading `lanes` scalars of a struct made only of scalars (in structs and arrays) as wide as `lane`, with the path to
+/// each. One width everywhere means no padding anywhere, so member N sits exactly where lane N is read from.
+pub(super) fn scalar_members_covered_by_vector(
+    ty: &LlType,
+    lane: &LlType,
+    lanes: u32,
+) -> Option<Vec<(LlType, Vec<u32>)>> {
+    fn walk(ty: &LlType, bits: u32, want: usize, path: &mut Vec<u32>, out: &mut Vec<(LlType, Vec<u32>)>) -> Option<()> {
+        match ty {
+            LlType::Struct(fields) => {
+                for (index, field) in fields.iter().enumerate() {
+                    path.push(index as u32);
+                    walk(field, bits, want, path, out)?;
+                    path.pop();
+                }
+                Some(())
+            }
+            LlType::Array(element, count) => {
+                // every element has the same shape: past the lanes wanted, one more is enough to check its width
+                for index in 0..(*count).min(want as u32 + 1) {
+                    path.push(index);
+                    walk(element, bits, want, path, out)?;
+                    path.pop();
+                }
+                Some(())
+            }
+            LlType::Float | LlType::Half | LlType::BFloat | LlType::Int(8 | 16 | 32 | 64) if bitcast_width(ty) == Some(bits) => {
+                if out.len() < want {
+                    out.push((ty.clone(), path.clone()));
+                }
+                Some(())
+            }
+            _ => None,
+        }
+    }
+    if !matches!(lane, LlType::Float | LlType::Half | LlType::BFloat | LlType::Int(8 | 16 | 32 | 64)) {
+        return None;
+    }
+    let mut out = Vec::new();
+    walk(ty, bitcast_width(lane)?, lanes as usize, &mut Vec::new(), &mut out)?;
+    (out.len() == lanes as usize).then_some(out)
+}
+
 pub(super) fn llvm_pointer_storage(addrspace: u32) -> Result<StorageClass, String> {
     match addrspace {
         0 => Ok(StorageClass::Private),

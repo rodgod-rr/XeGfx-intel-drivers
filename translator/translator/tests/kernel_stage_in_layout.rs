@@ -117,3 +117,21 @@ fn the_same_float3_in_a_16_byte_stride_steps_four_words_and_is_a_different_modul
     assert!(asm.contains("OpIMul") && asm.contains("  4\n"), "a 16-byte stride steps four words per element:\n{asm}");
     spirv_val(&padded);
 }
+
+// VFX (the Memoji renderer) blends with a half3 attribute in an 8-byte stride. The format was missing from the table, the
+// pipeline failed, and VFX divided by its zero threadgroup size: SecurityAgent and loginwindow crashed at an animated avatar.
+#[test]
+fn a_half3_in_an_8_byte_stride_reads_two_words_and_keeps_three_lanes() {
+    let mut s = KernelStageIn::default();
+    s.attributes[0] = Some(StageInAttribute { attribute: 0, buffer_index: 1, offset: 0, format: StageInFormat::Half3 });
+    s.layouts[0] = Some(StageInLayout { buffer_index: 1, stride: 8, step: StageInStep::GridX, rate: 1 });
+    let spv = translate_native_no_retry_constructed_with_options(
+        ONE_FLOAT3,
+        Stage::Kernel,
+        TransformOptions { kernel_stage_in: s, ..TransformOptions::default() },
+    )
+    .unwrap_or_else(|e| panic!("the layout must translate: {e}"));
+    let asm = disassemble(&spv).expect("disassemble");
+    assert_eq!(asm.matches("UnpackHalf2x16").count(), 2, "{asm}");
+    spirv_val(&spv);
+}

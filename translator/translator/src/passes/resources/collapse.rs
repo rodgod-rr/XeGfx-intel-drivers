@@ -2471,7 +2471,8 @@ fn load_stage_in_attribute(
     let offset_words = ctx.const_uint(attribute.offset / 4);
     let first = emit(ctx, loads, Op::IAdd, uint_ty, vec![Operand::IdRef(scaled), Operand::IdRef(offset_words)]);
 
-    let word_count = attribute.format.bytes() / 4;
+    // Half and Half3 end in the middle of a word: the whole word is read and the lane after the format's last is dropped
+    let word_count = attribute.format.bytes().div_ceil(4);
     let ptr_ty = ctx.ty_ptr(StorageClass::StorageBuffer, uint_ty);
     let zero = ctx.const_uint(0);
     let mut words = Vec::new();
@@ -2523,7 +2524,7 @@ fn load_stage_in_attribute(
                 }
             }
         }
-        F::Half2 | F::Half4 => {
+        F::Half | F::Half2 | F::Half3 | F::Half4 => {
             let v2 = ctx.ty_vecf(2);
             let ext = ctx.glsl();
             for w in &words {
@@ -2536,6 +2537,7 @@ fn load_stage_in_attribute(
                     components.push(emit(ctx, loads, Op::CompositeExtract, float_ty, vec![Operand::IdRef(pair), Operand::LiteralBit32(lane)]));
                 }
             }
+            components.truncate(attribute.format.bytes() as usize / 2);
         }
         F::UChar4Normalized => {
             let v4 = ctx.ty_vecf(4);
