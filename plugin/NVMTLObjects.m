@@ -1101,15 +1101,43 @@ static NVMTLTexture *nvmtl_texbuf_make(NVMTLBuffer *b, MTLTextureDescriptor *d, 
     if (!d) return nil;
     if (d.textureType == MTLTextureTypeTextureBuffer) return nvmtl_texbuf_make(self, d, offset);
     size_t w = d.width, h = d.height;
-    if (d.textureType != MTLTextureType2D || d.mipmapLevelCount > 1 || d.sampleCount > 1 || d.arrayLength > 1 || d.depth > 1
-        || !w || !h || w > UINT32_MAX || h > UINT32_MAX) {
-        nvlog("buffer newTextureWithDescriptor:offset:%lu bytesPerRow:%lu: type %lu %zux%zu (mips %lu, samples %lu, array %lu, depth %lu) "
+    // <wtl> WindowServer's icon and blur pyramids (54x54 mips 6, 144x144 mips 8) are mipmapped 2D views of a buffer, which
+    // a buffer alias cannot be. Read-only ones get a stand-in instead (WTLIntelGfx#31): see below.
+    const BOOL mipRO = d.textureType == MTLTextureType2D && d.mipmapLevelCount > 1 && d.sampleCount <= 1 && d.arrayLength <= 1 && d.depth <= 1
+        && w && h && w <= UINT32_MAX && h <= UINT32_MAX && !(d.usage & (MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget))
+        && offset < _b.size && !getenv("NVMTL_NO_MIP_STANDIN");
+    if (!mipRO && (d.textureType != MTLTextureType2D || d.mipmapLevelCount > 1 || d.sampleCount > 1 || d.arrayLength > 1 || d.depth > 1
+        || !w || !h || w > UINT32_MAX || h > UINT32_MAX)) {
+        nvlog("buffer newTextureWithDescriptor:offset:%lu bytesPerRow:%lu: type %lu %zux%zu (mips %lu, samples %lu, array %lu, depth %lu, usage 0x%lx) "
               "is not built - only a 2D single-level linear view -> nil (REFUSED)", (unsigned long)offset, (unsigned long)bpr, (unsigned long)d.textureType,
-              w, h, (unsigned long)d.mipmapLevelCount, (unsigned long)d.sampleCount, (unsigned long)d.arrayLength, (unsigned long)d.depth);
+              w, h, (unsigned long)d.mipmapLevelCount, (unsigned long)d.sampleCount, (unsigned long)d.arrayLength, (unsigned long)d.depth, (unsigned long)d.usage);
         return nil; }
     uint32_t vkf = 0, bpp = 0; int a8 = 0;
     if (nvmtl_pixfmt_public(d.pixelFormat, &vkf, &bpp, &a8)) {
         nvlog("buffer newTextureWithDescriptor: pixelFormat %lu has no VkFormat -> nil (REFUSED)", (unsigned long)d.pixelFormat); return nil; }
+    if (mipRO) {
+        // a buffer of our own as long as the caller's bytes from offset (or level 0, if that runs past them: the rest stays
+        // zeroed), filled now and again at every submission it is used in, viewed as level 0 only. Levels 1+ are not
+        // there: sampling clamps to level 0. Unaligned pitches are still refused by the view below.
+        void *base = [self contents];
+        const size_t have = _b.size - offset, need = (size_t)bpr * (h - 1) + w * bpp, n = (MAX(have, need) + 4095) & ~(size_t)4095;
+        NVMTLBuffer *sb = base && bpr >= w * bpp ? [NVMTLBuffer new] : nil;
+        id<MTLTexture> v = nil;
+        if (sb && !nvmtl_vk_buffer_create(n, 1, &sb->_b) && sb->_b.map) {
+            sb->_storage = MTLStorageModeShared;
+            sb->_hostPtr = (char *)base + offset; sb->_hostLen = have; sb->_hostKind = 3; sb->_hostRO = _hostRO;   // <wtl> I-122
+            memcpy(sb->_b.map, sb->_hostPtr, have);
+            memset((char *)sb->_b.map + have, 0, n - have);
+            NVMTLBuffer *src = self;   // the caller's bytes live as long as the stand-in does
+            sb->_hostDealloc = ^(void *p, NSUInteger l) { (void)p; (void)l; (void)src; };
+            MTLTextureDescriptor *sd = [d copy]; sd.mipmapLevelCount = 1;
+            v = [sb newTextureWithDescriptor:sd offset:0 bytesPerRow:bpr];
+        }
+        { static int said; if (said++ < 8) nvlog("buffer texture: %zux%zu mips %lu pitch %lu off %lu (buffer %lu B, usage 0x%lx) read-only -> %s", w, h,
+              (unsigned long)d.mipmapLevelCount, (unsigned long)bpr, (unsigned long)offset, (unsigned long)_b.size, (unsigned long)d.usage,
+              v ? "level-0 view of a stand-in resynced at every submission" : "stand-in view also REFUSED -> nil"); }
+        return v; }
+    // </wtl>
     NVMTLTexture *t = [NVMTLTexture new];
     static int noRecycle = -1; if (noRecycle < 0) { noRecycle = getenv("NVMTL_NO_BUFTEX_RECYCLE") != NULL;
         nvlog("buffer texture: dres R3 recycle %s", noRecycle ? "OFF (NVMTL_NO_BUFTEX_RECYCLE)" : "ON"); }
