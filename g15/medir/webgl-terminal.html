@@ -1,0 +1,26 @@
+<canvas id=c width=400 height=600></canvas><script>
+const out=[];const c=document.getElementById('c');
+c.addEventListener('webglcontextlost',e=>{console.log('XT LOST')});
+const g=c.getContext('webgl2',{antialias:false,depth:false,preserveDrawingBuffer:false});
+if(!g){console.log('XT no webgl2')}else{
+const d=g.getExtension('WEBGL_debug_renderer_info');console.log('XT '+g.getParameter(d.UNMASKED_RENDERER_WEBGL));
+const sh=(t,s)=>{const o=g.createShader(t);g.shaderSource(o,s);g.compileShader(o);if(!g.getShaderParameter(o,g.COMPILE_STATUS))console.log('XT '+g.getShaderInfoLog(o));return o};
+const n=g.getParameter(g.MAX_TEXTURE_IMAGE_UNITS);console.log('XT units '+n);
+let br='';for(let i=0;i<n;i++)br+=(i?'else ':'')+`if(v_p==${i}){o=texture(u[${i}],v_t);}`;
+const p=g.createProgram();
+g.attachShader(p,sh(g.VERTEX_SHADER,`#version 300 es
+layout(location=0) in vec2 q;layout(location=1) in vec2 off;layout(location=2) in float pg;flat out int v_p;out vec2 v_t;
+void main(){v_p=int(pg);v_t=q;gl_Position=vec4((q*0.04+off)*2.-1.,0.,1.);}`));
+g.attachShader(p,sh(g.FRAGMENT_SHADER,`#version 300 es
+precision lowp float;flat in int v_p;in vec2 v_t;uniform sampler2D u[${n}];out vec4 o;void main(){${br}}`));
+g.linkProgram(p);console.log('XT link '+g.getProgramParameter(p,g.LINK_STATUS));g.useProgram(p);
+g.uniform1iv(g.getUniformLocation(p,'u'),new Int32Array(n).map((_,i)=>i));
+for(let i=0;i<n;i++){g.activeTexture(g.TEXTURE0+i);g.bindTexture(g.TEXTURE_2D,g.createTexture());g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_S,g.CLAMP_TO_EDGE);g.texParameteri(g.TEXTURE_2D,g.TEXTURE_WRAP_T,g.CLAMP_TO_EDGE);g.texImage2D(g.TEXTURE_2D,0,g.RGBA,1,1,0,g.RGBA,g.UNSIGNED_BYTE,new Uint8Array([255,0,0,255]));}
+const a=document.createElement('canvas');a.width=a.height=512;a.getContext('2d').fillText('abc',9,9);g.activeTexture(g.TEXTURE0);g.texImage2D(g.TEXTURE_2D,0,g.RGBA,g.RGBA,g.UNSIGNED_BYTE,a);g.generateMipmap(g.TEXTURE_2D);
+g.enable(g.BLEND);g.blendFunc(g.SRC_ALPHA,g.ONE_MINUS_SRC_ALPHA);
+g.bindBuffer(g.ARRAY_BUFFER,g.createBuffer());g.bufferData(g.ARRAY_BUFFER,new Float32Array([0,0,1,0,0,1,1,1]),g.STATIC_DRAW);g.enableVertexAttribArray(0);g.vertexAttribPointer(0,2,g.FLOAT,false,0,0);
+g.bindBuffer(g.ELEMENT_ARRAY_BUFFER,g.createBuffer());g.bufferData(g.ELEMENT_ARRAY_BUFFER,new Uint8Array([0,1,2,3]),g.STATIC_DRAW);
+const I=new Float32Array(3*2000);for(let i=0;i<2000;i++){I[3*i]=(i%50)/50;I[3*i+1]=(i/50|0)/40}
+const ib=g.createBuffer();let k=0;(function f(){g.bindBuffer(g.ARRAY_BUFFER,ib);g.bufferData(g.ARRAY_BUFFER,I,g.STREAM_DRAW);for(const[l,z,o]of[[1,2,0],[2,1,8]]){g.enableVertexAttribArray(l);g.vertexAttribPointer(l,z,g.FLOAT,false,12,o);g.vertexAttribDivisor(l,1)}
+g.drawElementsInstanced(g.TRIANGLE_STRIP,4,g.UNSIGNED_BYTE,0,2000);if(++k<60)requestAnimationFrame(f);else console.log('XT done err '+g.getError()+' lost '+g.isContextLost())})()}
+</script>
