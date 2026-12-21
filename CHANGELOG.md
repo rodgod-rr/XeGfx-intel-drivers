@@ -15,7 +15,10 @@ Booted on the G15 on 2026-12-21 in hybrid mode, in discrete-only mode, and back 
 - DisplayID timings (type I and VII) are read as well, the panel size in mm comes from the detailed timing, and the hardware
   cursor is claimed even when the plane is only free later (ideas from WTLIntelGfx PRs #38, #41 and #25).
 - The boot logo no longer shows for a moment when the refresh rate changes: the firmware's surface is cleared first.
+- Cursor: large images (shake to locate) alternate between two halves of a memory twice the size, and wait for the display to
+  leave the one they take; with one, the zooming cursor showed parts of two images (issue #1). Built, not booted yet.
 - `g15/compilar/fontes.sh` fetches everything by itself, firmware included.
+- `g15/compilar/ferramentas.sh` builds the tools Mesa needs (LLVM, mesa_clc, meson) without Homebrew.
 
 ## rodgod-rr 0.1.4 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
 

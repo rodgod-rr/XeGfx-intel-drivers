@@ -1,7 +1,7 @@
 #!/bin/bash
-# libdrm + Mesa ANV do XeGfx, com as ferramentas do i915-port (mesa_clc/vtn_bindgen2 ja prontas)
+# libdrm + Mesa ANV do XeGfx, com as ferramentas do g15/compilar/ferramentas.sh (meson, mesa_clc, vtn_bindgen2)
 set -euo pipefail
-R=$(cd "$(dirname "$0")/../.." && pwd); . "$R/g15/compilar/env.sh"; . "$XB/../i915-port/ferramentas/env.sh"
+R=$(cd "$(dirname "$0")/../.." && pwd); . "$R/g15/compilar/env.sh"; . "$XB/ferramentas/env.sh"
 W=$XEGFX_SRC/../xe-userland; W=$(cd $W && pwd); P=$XB/userland; MIN=15.0
 export CC=/usr/bin/clang CXX=/usr/bin/clang++ OBJC=/usr/bin/clang OBJCXX=/usr/bin/clang++ MACOSX_DEPLOYMENT_TARGET=$MIN
 for o in drm mesa; do [ ! -d "${XB:?}/obj/$o" ] || mv "$XB/obj/$o" "$XB/obj/$o.$(date +%s)"; done

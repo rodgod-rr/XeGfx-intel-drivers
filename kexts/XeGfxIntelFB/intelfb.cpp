@@ -277,10 +277,12 @@ static bool xifbTimingFromPipe(uint32_t meas, uint32_t *t)
 // Hardware cursor on pipe A's cursor plane. Without one IOFramebuffer draws a software cursor, every move damages a
 // rect around it, and WindowServer recomposites blurred window backdrops there (the I-119 square).
 // The GOP maps a GGTT block for its framebuffer (0xff000000 on the Legion, 0xff600000 on another laptop's firmware, so
-// the address is read from PLANE_SURF, not assumed). Our 64 pages at XIFB_CUR_GGTT lie in i915's reserved top of GGTT, so
+// the address is read from PLANE_SURF, not assumed). Our 128 pages at XIFB_CUR_GGTT lie in i915's reserved top of GGTT, so
 // pointing them at our own pages leaves everything else alone as long as the GOP block ends below them (curArm checks).
 #define XIFB_CUR_DIM   256u
-#define XIFB_CUR_GGTT  0xfffa0000u
+#define XIFB_CUR_GGTT  0xfff60000u
+#define XIFB_CUR_BYTES (2u * XIFB_CUR_DIM * XIFB_CUR_DIM * 4u)   // two 256x256 images, or eight of 128x128
+#define XIFB_CUR_LIVE  0x700acu                       // CUR_SURFLIVE: the address the display is reading
 #define XIFB_CUR_SMALL 128u
 #define XIFB_CUR_SLOT  (XIFB_CUR_SMALL * XIFB_CUR_SMALL * 4u)
 #define XIFB_GSM       0x800000u                     // GGTT PTEs in BAR0
@@ -466,7 +468,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     uint8_t fEdid[256]; int fEdidLen = 0; uint32_t fHz16 = 0, fMmW = 0, fMmH = 0;
     IOMemoryMap *fMmio = nullptr; volatile uint32_t *fR = nullptr;
     IOBufferMemoryDescriptor *fCurMem = nullptr; IOMemoryMap *fCurMap = nullptr; uint32_t *fCurKva = nullptr;
-    uint64_t fCurPte[XIFB_CUR_DIM * XIFB_CUR_DIM * 4 / 4096] = {};
+    uint64_t fCurPte[XIFB_CUR_BYTES / 4096] = {};
     IOSimpleLock *fCurLock = nullptr; bool fCurReady = false, fCurDdb = false, fCurOn = false;
     bool fCurWanted = false; uint32_t fCurWhy = 1;   // pages and lock are there; the PLANE_SURF last logged while waiting
     uint16_t fDevice = 0; uint32_t fDdbStart = 0, fDdbLast = 0;
@@ -490,13 +492,13 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         if (chg) { wr(0x101008, 1); (void)rd(0x101008); }
     }
     // Two steps (upstream PR #25). IOFramebuffer asks for the hardware cursor once, in open(). Where the firmware's
-    // framebuffer still covers our 64 pages at start (it is moved away seconds later), one check at start left a software
+    // framebuffer still covers our 128 pages at start (it is moved away seconds later), one check at start left a software
     // cursor for the whole boot. So the capability is claimed once the pages exist, and images are declined, which
     // IOFramebuffer then draws itself, until the plane is as needed.
     bool curAlloc() {
         int off = 0;
         if (PE_parse_boot_argn("-xeintelfbnohwc", &off, sizeof off) || !fR) return false;
-        const size_t bytes = XIFB_CUR_DIM * XIFB_CUR_DIM * 4;
+        const size_t bytes = XIFB_CUR_BYTES;
         fCurMem = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, kIODirectionInOut, bytes, 0x7ffffff000ull);
         if (!fCurMem || fCurMem->prepare() != kIOReturnSuccess) { XIFBLOG("hw cursor off: no memory"); return false; }
         fCurMap = fCurMem->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapWriteCombineCache);
@@ -526,7 +528,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         const uint64_t fbBytes = ((uint64_t)(rd(XIFB_P1_STRIDE) & 0x7ffu) * 64u) * (((rd(XIFB_P1_SIZE) >> 16) & 0xffffu) + 1u);
         const uint64_t fbEnd = (uint64_t)surf + ((fbBytes + 0xfffu) & ~0xfffull);
         const bool tiled = (pctl & (7u << 10)) != 0;                       // PLANE_CTL_TILED bits 12:10, 0 is linear
-        const bool overlap = !fbBytes || fbEnd > XIFB_CUR_GGTT;      // the block must end at or below our 64 pages (also refuses one above)
+        const bool overlap = !fbBytes || fbEnd > XIFB_CUR_GGTT;      // the block must end at or below our 128 pages (also refuses one above)
         const uint32_t ddb = rd(XIFB_P1_BUF);
         fDdbStart = ddb & 0xfffu; fDdbLast = (ddb >> 16) & 0xfffu;
         if (rd(XIFB_CUR_CTL) || (surf & 0xfffu) || tiled || overlap || fDdbLast < fDdbStart + 255u) {
@@ -563,9 +565,9 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         wr(XIFB_CUR_CTL, on ? (1u << 14) | (fCurDim == XIFB_CUR_DIM ? 0x23u : 0x22u) : 0);  // trickle feed off, ARGB 256x256 or 128x128
         wr(XIFB_CUR_BASE, XIFB_CUR_GGTT + fCurSlot * XIFB_CUR_SLOT);   // arms CTL, POS, WM and BUF_CFG
     }
-    // An image up to 128x128 goes to the next of four slots in the same 256 KB and is shown from the next vblank on. The
-    // one image there was got rewritten while the display read it, so a changing cursor (the wait cursor, 30 images a
-    // second) showed parts of two. A larger image still uses all of the memory. Written by setCursorImage under fCurLock.
+    // The registers change at a vblank, the memory at once, so an image is never written where the display reads. The memory
+    // is eight slots of 128x128: a small image takes the next slot, a large one (shake to locate) the half that is not in
+    // use. With one half only, a zooming cursor showed parts of two images (issue #1). Written under fCurLock.
     unsigned fCurSlot = 0, fCurDim = XIFB_CUR_DIM;
     SInt32 fCurX = 0, fCurY = 0; bool fCurVis = false, fCurImg = false;
     uint32_t fBlCtl = XIFB_BL_CTL, fBlPeriod = 0, fBlMin = 0;                          // 0: no backlight control, the display stays an external one
@@ -1698,8 +1700,12 @@ public:
                   ci.cursorWidth <= XIFB_CUR_DIM && ci.cursorHeight <= XIFB_CUR_DIM;
         if (ok && !curArm()) { IOFree(st, bytes); return kIOReturnUnsupported; }   // the format is recorded; the plane is not free yet
         const unsigned dim = ok && ci.cursorWidth <= XIFB_CUR_SMALL && ci.cursorHeight <= XIFB_CUR_SMALL ? XIFB_CUR_SMALL : XIFB_CUR_DIM;
-        const unsigned slot = dim == XIFB_CUR_SMALL && fCurDim == XIFB_CUR_SMALL ? (fCurSlot + 1) & 3 : 0;
+        const unsigned slot = dim == XIFB_CUR_SMALL && fCurDim == XIFB_CUR_SMALL ? (fCurSlot + 1) & 7 : (fCurSlot & 4) ^ 4;
         if (ok) {
+            // two large images within a frame: the half chosen may still be on screen, wait for the vblank that leaves it
+            const uint32_t half = XIFB_CUR_GGTT + (slot & 4) * XIFB_CUR_SLOT;
+            if (dim == XIFB_CUR_DIM || fCurDim == XIFB_CUR_DIM)
+                for (int i = 0; i < 25 && fCurVis && !fBlank && (rd(XIFB_CUR_LIVE) & ~0xfffu) - half < 4 * XIFB_CUR_SLOT; i++) IOSleep(1);
             // premultiplied ARGB, rows of dim pixels
             uint32_t *to = fCurKva + slot * (XIFB_CUR_SLOT / 4);
             for (unsigned y = 0; y < dim; y++)
