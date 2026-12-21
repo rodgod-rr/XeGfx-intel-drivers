@@ -1853,33 +1853,43 @@ xg_vm_vunmap(void *va)
 	return (0);
 }
 
-/* stage 1 runs this before any GPU work: 0, or the negative step that failed (no panic) */
+/*
+ * stage 1 runs this before any GPU work: 0, or the negative step that failed (no panic). Nine pages of one block mapped
+ * as 3 + 1 + 5 (pages 0-2, 9, 4-8): three physical segments, one of them longer than a page, the layout where IOKit
+ * leaves pages without a page table entry (WTLIntelGfx#26). Every page must be entered before anything touches it.
+ */
 int
 xg_vm_vmap_selftest(void)
 {
-	unsigned long long pa[2];
+	static const int pg[9] = { 0, 1, 2, 9, 4, 5, 6, 7, 8 };
+	unsigned long long pa[9];
 	volatile uint32_t *a, *b;
+	char bits[2 * 9];
+	unsigned int ent = 0;
 	int rc = 0, i;
 
-	a = contigmalloc(2 * PAGE_SIZE, M_XGVM, M_WAITOK | M_ZERO, 0, ~(vm_paddr_t)0, PAGE_SIZE, 0);
+	bits[0] = '\0';
+	a = contigmalloc(10 * PAGE_SIZE, M_XGVM, M_WAITOK | M_ZERO, 0, ~(vm_paddr_t)0, PAGE_SIZE, 0);
 	if (a == NULL)
 		return (-1);
-	for (i = 0; i < 2; i++)
-		pa[i] = pmap_kextract((vm_offset_t)a + ptoa(i));
-	if (pa[0] == 0 || pa[1] == 0)
-		rc = -2;
-	else if ((b = xg_vm_vmap_pa(pa, 2, VM_MEMATTR_WRITE_BACK)) == NULL)
+	for (i = 0; i < 9; i++)
+		if ((pa[i] = pmap_kextract((vm_offset_t)a + ptoa(pg[i]))) == 0)
+			rc = -2;
+	if (rc == 0 && (b = xg_vm_vmap_pa(pa, 9, VM_MEMATTR_WRITE_BACK)) == NULL)
 		rc = -3;
-	else {
-		b[0] = 0x58670001;
-		b[PAGE_SIZE / 4 + 5] = 0x58670002;
-		if (a[0] != 0x58670001 || a[PAGE_SIZE / 4 + 5] != 0x58670002)
-			rc = -4;
+	else if (rc == 0) {
+		if ((ent = xg_vm_x_entered((const void *)(uintptr_t)b, 9, bits)) != 9)
+			rc = -6;
+		for (i = 0; i < 9; i++)
+			b[i * PAGE_SIZE / 4 + i] = 0x58670000 + i;
+		for (i = 0; i < 9; i++)
+			if (a[pg[i] * PAGE_SIZE / 4 + i] != 0x58670000 + (uint32_t)i)
+				rc = rc ? rc : -4;
 		if (xg_vm_vunmap((void *)(uintptr_t)b) != 0)
 			rc = rc ? rc : -5;
 	}
-	contigfree((void *)(uintptr_t)a, 2 * PAGE_SIZE, M_XGVM);
-	printf("xegfx: vm: vmap selftest %d\n", rc);
+	contigfree((void *)(uintptr_t)a, 10 * PAGE_SIZE, M_XGVM);
+	printf("xegfx: vm: vmap selftest %d (3+1+5 pages, entered %u/9: %s)\n", rc, ent, bits);
 	return (rc);
 }
 

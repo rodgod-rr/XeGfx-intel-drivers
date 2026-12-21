@@ -18,6 +18,9 @@ extern "C" int xg_printf(const char *, ...) __attribute__((__format__(__printf__
 static SInt32 xg_vm_hold_logs;
 static SInt32 xg_vm_ro_logs;
 extern "C" vm_map_t get_task_map(task_t);	/* com.apple.kpi.unsupported */
+extern "C" ppnum_t pmap_find_phys(struct pmap *, addr64_t);	/* com.apple.kpi.unsupported */
+extern "C" struct pmap *kernel_pmap;
+static SInt32 xg_vm_enter_logs;
 
 /* osfmk/i386/pmap.h: the bounds of XNU's direct map; exported by the kernel but not declared in the SDK */
 
@@ -108,6 +111,32 @@ static xg_vm_xmem_t
 xg_vm_map_ranges(task_t task, const unsigned long long *pa, const unsigned long long *len, unsigned int n, int cache,
     int writable, unsigned long long *addr);
 
+/*
+ * IOKit's populateDevicePager enters only the first page of each physical segment of a kernel mapping; the rest wait
+ * for a fault, and vm_fault gives up at once with preemption off, so a first touch under a spin lock panics (upstream
+ * WTLIntelGfx#26: the GuC CT buffer). Wiring and unwiring the range enters every page without writing to them. The
+ * fallback reads each page through inline asm: a plain C access (or __sync_fetch_and_or(p, 0)) is folded away.
+ */
+static void
+xg_vm_enter_all(IOMemoryMap *map, mach_vm_size_t len)
+{
+	mach_vm_address_t a = map->getAddress();
+	IOReturn r;
+
+	r = map->wireRange(kIODirectionOutIn, 0, len);
+	if (r == kIOReturnSuccess) {
+		map->wireRange(kIODirectionNone, 0, len);
+		return;
+	}
+	for (mach_vm_size_t o = 0; o < len; o += PAGE_SIZE) {
+		uint32_t v;
+
+		__asm__ volatile("movl (%1), %0" : "=r"(v) : "r"(a + o) : "memory");
+	}
+	if (OSIncrementAtomic(&xg_vm_enter_logs) < 4)
+		IOLog("XeGfx: vm: wireRange 0x%x on %llu bytes, pages entered by reading them\n", r, (unsigned long long)len);
+}
+
 extern "C" xg_vm_xmem_t
 xg_vm_x_map_user(const unsigned long long *pa, const unsigned long long *len, unsigned int n, int cache, int writable,
     unsigned long long *uaddr)
@@ -155,6 +184,8 @@ xg_vm_map_ranges(task_t task, const unsigned long long *pa, const unsigned long 
 		md->release();
 		return nullptr;
 	}
+	if (task == kernel_task && n > 1)
+		xg_vm_enter_all(map, size);
 	*addr = map->getAddress();
 	return xg_vm_xnew(md, map);
 }
@@ -214,6 +245,8 @@ xg_vm_x_map_at(xg_vm_xmem_t resv, void *va, const unsigned long long *pa, unsign
 		md->release();
 		return nullptr;
 	}
+	if (nr > 1)
+		xg_vm_enter_all(map, ptoa_64(n));
 	return xg_vm_xnew(md, map);
 }
 
@@ -392,6 +425,23 @@ xg_vm_x_kextract(const void *va)
 	}
 	md->release();
 	return pa != 0 ? pa + (a & PAGE_MASK) : 0;
+}
+
+extern "C" unsigned int
+xg_vm_x_entered(const void *va, unsigned int n, char *bits)
+{
+	unsigned int c = 0;
+
+	for (unsigned int i = 0; i < n; i++) {
+		bool e = pmap_find_phys(kernel_pmap, (addr64_t)va + ptoa_64(i)) != 0;
+
+		c += e;
+		if (bits) {
+			bits[2 * i] = e ? '1' : '0';
+			bits[2 * i + 1] = i + 1 < n ? ' ' : '\0';
+		}
+	}
+	return c;
 }
 
 extern "C" unsigned long long

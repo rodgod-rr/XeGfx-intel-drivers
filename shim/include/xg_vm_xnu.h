@@ -48,6 +48,9 @@ xg_vm_xmem_t xg_vm_x_map_kernel(const unsigned long long *pa, const unsigned lon
 xg_vm_xmem_t xg_vm_x_map_user(const unsigned long long *pa, const unsigned long long *len, unsigned int n, int cache,
     int writable, unsigned long long *uaddr);
 
+/* kernel pages of [va, va + n pages) that have a page table entry now (the lookup faults nothing in); when bits is not
+ * NULL it gets "1 0 1 ..." (2 * n bytes) */
+unsigned int xg_vm_x_entered(const void *va, unsigned int n, char *bits);
 /* physical address behind a wired kernel VA, 0 when none; may block (it wires the page for the lookup) */
 unsigned long long xg_vm_x_kextract(const void *va);
 unsigned long long xg_vm_x_memsize(void);
