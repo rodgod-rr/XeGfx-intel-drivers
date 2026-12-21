@@ -2,6 +2,31 @@
 
 Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the test laptop (Legion 5 15IAX10, Arrow Lake iGPU `8086:7D67`); "built" means it compiled and has not been run. Prereleases with a binary: v0.0.27, v0.0.35, v0.0.36, v0.0.38, v0.0.45, v0.0.46 and v0.0.47.
 
+## rodgod-rr 0.1.4 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
+
+Video decoding on the Intel GPU, now also HEVC and AV1:
+- HEVC (Main and Main 10) is decoded on the Intel video engine through Vulkan Video in ANV (`VK_KHR_video_decode_h265`).
+  VideoToolbox gets it as `hvc1` and `hev1`. The output matches Apple's software decoder frame by frame, and 7 JCT-VC
+  conformance streams (TILES, SLIST, LTRPSPS) by the MD5 of the whole file. `XEVT_NO_HEVC=1` in a process turns it off.
+- AV1 (Main profile, 8 and 10 bit) is decoded the same way (`VK_KHR_video_decode_av1`), as `av01` in VideoToolbox. It
+  matches the libaom test vectors bit for bit (sizes, temporal and spatial layers), except film grain: ANV applies the
+  grain only from Xe2 on, so those videos play without it. A video with spatial layers shows one frame per temporal unit.
+- Mesa patch `mesa-av1-reference-scaling.patch`: each AV1 reference keeps its own size, so a reference of another size is
+  scaled (spatial layers, resolution changes without a key frame). Motion field projection also needs the same height.
+- HDR10 metadata (mastering display and content light level) is attached to the pictures of every codec.
+- The Vulkan Video session code is shared by HEVC and AV1. It reserved at most 32 memory blocks per session; an AV1
+  session needs more, which failed the first decode. It now takes up to 64 and frees them all when the session closes.
+- Booted: QuickTime Player plays HEVC 1080p and AV1 2560x1440, Safari plays a local HEVC `.mov`, and YouTube AV1 1080p
+  in Safari dropped 0 of 10266 frames. YouTube offers AV1 only for part of its videos; the others stay on VP9.
+
+From the upstream issues (watchthelight-labs/WTLIntelGfx):
+- #26: a kernel mapping of several physical ranges had only the first page of each range entered by IOKit. A first
+  touch of another page with a spinlock held could not fault it in and panicked. Every page is now entered right after
+  the mapping (`wireRange` and unwire), in `xg_vm_map_ranges` and `xg_vm_x_map_at`. The stage 1 self test maps 3+1+5
+  pages and checks all nine.
+- #31: read-only mipmapped 2D views of a buffer (WindowServer's icons and blur) were refused, and the caller took its
+  slow path. They now get a stand-in refreshed at every submission, showing level 0. `NVMTL_NO_MIP_STANDIN=1` goes back.
+
 ## rodgod-rr 0.1.3 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
 
 Booted on the G15 on 2026-12-18 and 19, with NullMoth's NVIDIA driver loaded beside it. Problems still open are in the
