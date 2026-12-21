@@ -126,6 +126,7 @@ Seen on the G15 with 0.1.3 and 0.1.4.
 | Boot | At the end of the Apple logo, the progress bar jumps back to half for about half a second before the desktop. |
 | Sleep | Sleep and wake work (menu, lid, keyboard, trackpad), but the chipset does not reach its lowest sleep state (SLP_S0), so sleep uses more battery than on Windows. |
 | Dual GPU | Chromium-based (Electron) apps, Core ML and Vision still choose the NVIDIA GPU and keep it awake. On the G15 they are listed as denied in NullMoth's `nvmtl-allow.txt`. Cause not found. |
+| NVIDIA only (iGPU off for the display) | The panel is then driven by NullMoth, not by XeGfx: System Settings offers only 3 resolutions, only 120 and 60 Hz (XeGfx has 5 sizes and also 90 and 48 Hz), and there is no brightness control. |
 | Vision | Text recognition on the GPU is sometimes wrong. Cause not found. |
 | First start | The first time an app or web page draws something new, its shaders are translated and compiled, so it can take a few seconds and heat the CPU. After that they come from the disk caches. |
 | Signing | Release binaries are signed ad hoc. With AMFI fully on, the Metal plugin does not load and the screen may stay black. |
