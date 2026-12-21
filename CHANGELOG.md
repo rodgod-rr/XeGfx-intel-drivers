@@ -2,6 +2,20 @@
 
 Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the test laptop (Legion 5 15IAX10, Arrow Lake iGPU `8086:7D67`); "built" means it compiled and has not been run. Prereleases with a binary: v0.0.27, v0.0.35, v0.0.36, v0.0.38, v0.0.45, v0.0.46 and v0.0.47.
 
+## rodgod-rr, after 0.1.4 (test build)
+
+Built, not booted yet.
+- Boot counter: with the iGPU as display-other (`0380`, panel on the discrete GPU) XeGfx declines before counting a start, and a
+  start whose stages end in an error is uncounted after three more minutes of uptime. Either one used to make the next
+  boot on the Intel panel come up without Metal. A hang or a panic is still counted.
+- GuC firmware for ADL-P/RPL-P and MTL/ARL is in the kext, beside TGL's (which ADL-S and RPL-S use).
+- Refresh rate label (issue #1: 58 Hz on a 60 Hz panel): the boot measurement could end between two frames, and an EDID
+  timing with the totals the transcoder runs is now accepted up to 5 % from the measured rate.
+- DisplayID timings (type I and VII) are read as well, the panel size in mm comes from the detailed timing, and the hardware
+  cursor is claimed even when the plane is only free later (ideas from WTLIntelGfx PRs #38, #41 and #25).
+- The boot logo no longer shows for a moment when the refresh rate changes: the firmware's surface is cleared first.
+- `g15/compilar/fontes.sh` fetches everything by itself, firmware included.
+
 ## rodgod-rr 0.1.4 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
 
 Booted on the G15 on 2026-12-21, with NullMoth's NVIDIA driver loaded beside it: the stage 1 self test entered 9 of 9

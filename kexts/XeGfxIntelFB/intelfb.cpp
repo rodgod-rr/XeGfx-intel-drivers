@@ -162,44 +162,96 @@ static uint32_t xifbMeasureHz()
     for (int i = 0; i < 100 && (b = xr(fc)) == a; i++) IODelay(500);
     if (b == a) return 0;
     uint64_t t0 = mach_absolute_time(); IOSleep(500);
-    uint32_t c = xr(fc); for (int i = 0; i < 100 && xr(fc) == c; i++) IODelay(100);
+    // up to 50 ms for the next frame: 10 ms ended between two frames below 100 Hz and read up to 3 % low (issue #1: 58.48 on 60)
+    uint32_t c = xr(fc); for (int i = 0; i < 500 && xr(fc) == c; i++) IODelay(100);
     uint64_t t1 = mach_absolute_time(), ns; absolutetime_to_nanoseconds(t1 - t0, &ns);
     uint32_t frames = xr(fc) - b;
     return ns ? (uint32_t)(((uint64_t)frames << 16) * 1000000000ull / ns) : 0;
 }
-// the EDID detailed timing nearest the measured rate, so the reported refresh is the panel's exact one
-static uint32_t xifbSnapHz(const uint8_t *e, int len, uint32_t meas, const uint8_t **pick = nullptr)
-{
-    uint32_t best = meas, bd = ~0u;
-    const uint8_t *bp = nullptr;
-    auto dtd = [&](const uint8_t *d) {
-        uint32_t clk = (d[0] | d[1] << 8) * 10000u; if (!clk) return;
-        uint32_t ht = d[2] | (d[4] & 0xf0) << 4, hb = d[3] | (d[4] & 0x0f) << 8;
-        uint32_t vt = d[5] | (d[7] & 0xf0) << 4, vb = d[6] | (d[7] & 0x0f) << 8;
-        uint64_t tot = (uint64_t)(ht + hb) * (vt + vb); if (!tot) return;
-        uint32_t hz = (uint32_t)(((uint64_t)clk << 16) / tot), d0 = hz > meas ? hz - meas : meas - hz;
-        if (d0 < bd) { bd = d0; best = hz; bp = d; }
-    };
-    for (int i = 0; i < 4; i++) dtd(e + 54 + 18 * i);
-    if (len >= 256 && e[128] == 0x02) for (int o = e[130]; o >= 4 && o + 18 <= 127; o += 18) dtd(e + 128 + o);
-    const bool off = meas && bd > meas / 50;
-    if (pick) *pick = off ? nullptr : bp;
-    return off ? meas : best;    // more than 2 % off: keep the measurement
-}
 // the chosen detailed timing as the record AGDC answers kAGDCLinkConfig from: what this panel says about itself
-static void xifbTimingRecord(const uint8_t *d, uint32_t *t)
+static bool xifbTimingRecord(const uint8_t *d, uint32_t *t)
 {
     uint32_t clk = (d[0] | d[1] << 8) * 10000u;
+    if (!clk) return false;                                                // a text or range descriptor
     uint32_t ha = d[2] | (d[4] & 0xf0) << 4, hb = d[3] | (d[4] & 0x0f) << 8;
     uint32_t va = d[5] | (d[7] & 0xf0) << 4, vb = d[6] | (d[7] & 0x0f) << 8;
     uint32_t hso = d[8] | (d[11] & 0xc0) << 2, hsw = d[9] | (d[11] & 0x30) << 4;
     uint32_t vso = d[10] >> 4 | (d[11] & 0x0c) << 2, vsw = (d[10] & 0x0f) | (d[11] & 0x03) << 4;
+    if (!(ha + hb) || !(va + vb)) return false;
     const bool separate = (d[17] & 0x18) == 0x18;
     t[NVK5_T_TAG] = NVK5_TIMING_TAG; t[NVK5_T_PCLK] = clk;
     t[NVK5_T_HVIS] = ha; t[NVK5_T_HSS] = ha + hso; t[NVK5_T_HSE] = ha + hso + hsw; t[NVK5_T_HTOT] = ha + hb;
     t[NVK5_T_VVIS] = va; t[NVK5_T_VSS] = va + vso; t[NVK5_T_VSE] = va + vso + vsw; t[NVK5_T_VTOT] = va + vb;
     t[NVK5_T_REFRESH_MHZ] = (uint32_t)((uint64_t)clk * 1000 / ((uint64_t)(ha + hb) * (va + vb)));
     t[NVK5_T_HSYNCPOS] = separate && (d[17] & 0x02); t[NVK5_T_VSYNCPOS] = separate && (d[17] & 0x04);
+    return true;
+}
+// The same record from a DisplayID detailed timing: type I (clock in 10 kHz) or type VII (1 kHz), 20 bytes, every field
+// stored minus one (drm_edid.c, drm_mode_displayid_detailed). Reading these is upstream PR #38's idea.
+static bool xifbDidRecord(const uint8_t *d, uint32_t unit, uint32_t *t)
+{
+    auto w = [&](int o) { return (uint32_t)(d[o] | (d[o + 1] & 0x7f) << 8) + 1; };
+    const uint64_t clk = (uint64_t)((d[0] | d[1] << 8 | d[2] << 16) + 1) * unit;
+    const uint32_t ha = w(4), hb = w(6), hso = w(8), hsw = w(10), va = w(12), vb = w(14), vso = w(16), vsw = w(18);
+    if (clk > 0xffffffffull) return false;
+    t[NVK5_T_TAG] = NVK5_TIMING_TAG; t[NVK5_T_PCLK] = (uint32_t)clk;
+    t[NVK5_T_HVIS] = ha; t[NVK5_T_HSS] = ha + hso; t[NVK5_T_HSE] = ha + hso + hsw; t[NVK5_T_HTOT] = ha + hb;
+    t[NVK5_T_VVIS] = va; t[NVK5_T_VSS] = va + vso; t[NVK5_T_VSE] = va + vso + vsw; t[NVK5_T_VTOT] = va + vb;
+    t[NVK5_T_REFRESH_MHZ] = (uint32_t)(clk * 1000 / ((uint64_t)(ha + hb) * (va + vb)));
+    t[NVK5_T_HSYNCPOS] = d[9] >> 7; t[NVK5_T_VSYNCPOS] = d[17] >> 7;
+    return true;
+}
+// The panel's own timing for the mode that is running, and its exact refresh in 16.16. Best first: the totals transcoder A
+// counts (then the measured rate may be 5 % off), the same visible size, any other size; the last two within 2 %.
+// Without one, false, and the measured rate stays.
+static uint32_t xifbSnapHz(const uint8_t *e, int len, uint32_t meas, uint32_t *t, bool *found)
+{
+    const bool on = (xr(0x70008) & (1u << 31)) != 0;
+    const uint32_t h = on ? xr(0x60000) : 0, v = on ? xr(0x6000c) : 0;
+    const uint32_t pha = (h & 0x1fff) + 1, pht = (h >> 16 & 0x1fff) + 1, pva = (v & 0x1fff) + 1, pvt = (v >> 16 & 0x1fff) + 1;
+    uint32_t best = meas, bd = ~0u; int bc = 3;
+    auto take = [&](const uint32_t *r) {
+        if (nvk5_timing_bad(r, NVK5_TIMING_WORDS * sizeof(uint32_t))) return;
+        const uint32_t hz = (uint32_t)(((uint64_t)r[NVK5_T_PCLK] << 16) / ((uint64_t)r[NVK5_T_HTOT] * r[NVK5_T_VTOT]));
+        const uint32_t d = hz > meas ? hz - meas : meas - hz;
+        const bool size = on && r[NVK5_T_HVIS] == pha && r[NVK5_T_VVIS] == pva;
+        const int c = size && r[NVK5_T_HTOT] == pht && r[NVK5_T_VTOT] == pvt ? 0 : size ? 1 : 2;
+        if (meas && d > meas / (c ? 50 : 20)) return;
+        if (c > bc || (c == bc && d >= bd)) return;
+        bc = c; bd = d; best = hz; bcopy(r, t, NVK5_TIMING_WORDS * sizeof(uint32_t));
+    };
+    uint32_t r[NVK5_TIMING_WORDS] = {};
+    for (int i = 0; i < 4; i++) if (xifbTimingRecord(e + 54 + 18 * i, r)) take(r);
+    if (len >= 256 && e[128] == 0x02)
+        for (int o = e[130]; o >= 4 && o + 18 <= 127; o += 18) if (xifbTimingRecord(e + 128 + o, r)) take(r);
+    if (len >= 256 && e[128] == 0x70) {
+        const uint8_t *b = e + 128;                                        // section header at 1, data blocks from 5
+        const int last = 5 + b[2] < 127 ? 5 + b[2] : 127;
+        for (int p = 5; p + 3 <= last; p += 3 + b[p + 2]) {
+            if (b[p] != 0x03 && b[p] != 0x22) continue;
+            const int end = p + 3 + b[p + 2] < last ? p + 3 + b[p + 2] : last;
+            for (int q = p + 3; q + 20 <= end; q += 20) if (xifbDidRecord(b + q, b[p] == 0x03 ? 10000u : 1000u, r)) take(r);
+        }
+    }
+    *found = bc < 3;
+    return best;
+}
+// The panel's size in mm: a detailed timing carries it exactly, the basic block only in whole cm. A detailed size more than
+// 20 mm away from the basic one is not in mm and is ignored (upstream PR #41).
+static bool xifbSizeMm(const uint8_t *e, int len, uint32_t *w, uint32_t *h)
+{
+    if (len < 128) return false;
+    const uint32_t bw = e[21] * 10u, bh = e[22] * 10u;
+    auto far = [](uint32_t a, uint32_t b) { return (a > b ? a - b : b - a) > 20; };
+    for (int i = 0; i < 4; i++) {
+        const uint8_t *d = e + 54 + 18 * i;
+        if (!(d[0] | d[1])) continue;
+        const uint32_t mw = d[12] | (d[14] & 0xf0u) << 4, mh = d[13] | (d[14] & 0x0fu) << 8;
+        if (mw < 60 || mh < 60 || (bw && bh && (far(mw, bw) || far(mh, bh)))) continue;
+        *w = mw; *h = mh; return true;
+    }
+    *w = bw; *h = bh;
+    return bw && bh;
 }
 // The same record from what transcoder A is running, for a panel whose EDID has no detailed timing within 2 % of the
 // measured rate (an ADL-P panel measured 58.48 Hz with no match, issue #1): without a record XeGfxAGDC cannot answer
@@ -225,7 +277,7 @@ static bool xifbTimingFromPipe(uint32_t meas, uint32_t *t)
 // rect around it, and WindowServer recomposites blurred window backdrops there (the I-119 square).
 // The GOP maps a GGTT block for its framebuffer (0xff000000 on the Legion, 0xff600000 on another laptop's firmware, so
 // the address is read from PLANE_SURF, not assumed). Our 64 pages at XIFB_CUR_GGTT lie in i915's reserved top of GGTT, so
-// pointing them at our own pages leaves everything else alone as long as the GOP block ends below them (curSetup checks).
+// pointing them at our own pages leaves everything else alone as long as the GOP block ends below them (curArm checks).
 #define XIFB_CUR_DIM   256u
 #define XIFB_CUR_GGTT  0xfffa0000u
 #define XIFB_CUR_SMALL 128u
@@ -410,11 +462,12 @@ static const struct { uint32_t off; const char *name; } kXifbSleepRegs[] = {
 
 class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     OSDeclareDefaultStructors(XeGfxIntelFramebuffer)
-    uint8_t fEdid[256]; int fEdidLen = 0; uint32_t fHz16 = 0;
+    uint8_t fEdid[256]; int fEdidLen = 0; uint32_t fHz16 = 0, fMmW = 0, fMmH = 0;
     IOMemoryMap *fMmio = nullptr; volatile uint32_t *fR = nullptr;
     IOBufferMemoryDescriptor *fCurMem = nullptr; IOMemoryMap *fCurMap = nullptr; uint32_t *fCurKva = nullptr;
     uint64_t fCurPte[XIFB_CUR_DIM * XIFB_CUR_DIM * 4 / 4096] = {};
     IOSimpleLock *fCurLock = nullptr; bool fCurReady = false, fCurDdb = false, fCurOn = false;
+    bool fCurWanted = false; uint32_t fCurWhy = 1;   // pages and lock are there; the PLANE_SURF last logged while waiting
     uint16_t fDevice = 0; uint32_t fDdbStart = 0, fDdbLast = 0;
     // what differs between display engines, as i915 does it. Meteor/Arrow Lake (0x7dxx) put a PAT index in GGTT
     // PTEs (mtl_ggtt_pte_encode; everything older sets only "present", gen8_ggtt_pte_encode)
@@ -435,9 +488,31 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         for (unsigned i = 0; i < sizeof fCurPte / sizeof fCurPte[0]; i++) if (g[i] != fCurPte[i]) { g[i] = fCurPte[i]; chg = true; }
         if (chg) { wr(0x101008, 1); (void)rd(0x101008); }
     }
-    bool curSetup() {
+    // Two steps (upstream PR #25). IOFramebuffer asks for the hardware cursor once, in open(). Where the firmware's
+    // framebuffer still covers our 64 pages at start (it is moved away seconds later), one check at start left a software
+    // cursor for the whole boot. So the capability is claimed once the pages exist, and images are declined, which
+    // IOFramebuffer then draws itself, until the plane is as needed.
+    bool curAlloc() {
         int off = 0;
         if (PE_parse_boot_argn("-xeintelfbnohwc", &off, sizeof off) || !fR) return false;
+        const size_t bytes = XIFB_CUR_DIM * XIFB_CUR_DIM * 4;
+        fCurMem = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, kIODirectionInOut, bytes, 0x7ffffff000ull);
+        if (!fCurMem || fCurMem->prepare() != kIOReturnSuccess) { XIFBLOG("hw cursor off: no memory"); return false; }
+        fCurMap = fCurMem->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapWriteCombineCache);
+        if (!fCurMap) { XIFBLOG("hw cursor off: no mapping"); return false; }
+        fCurKva = (uint32_t *)fCurMap->getVirtualAddress();
+        for (unsigned i = 0; i < sizeof fCurPte / sizeof fCurPte[0]; i++) {
+            IOByteCount len = 0; addr64_t pa = fCurMem->getPhysicalSegment((IOByteCount)i * 4096, &len, kIOMemoryMapperNone);
+            if (!pa || (pa & 0xfff)) { XIFBLOG("hw cursor off: page %u at %llx", i, (unsigned long long)pa); return false; }
+            fCurPte[i] = pa | 1 | (isMtl() ? (1ull << 53) : 0);
+        }
+        bzero(fCurKva, bytes); __asm__ __volatile__("sfence" ::: "memory");
+        fCurLock = IOSimpleLockAlloc();
+        return fCurLock != nullptr;
+    }
+    bool curArm() {
+        if (fCurReady) return true;
+        if (!fCurWanted) return false;
         // Accept the GOP's framebuffer wherever the firmware put it, as long as it ends below our cursor pages. The block
         // is PLANE_SURF (page aligned base) for PLANE_STRIDE (64 byte units, linear) times PLANE_SIZE height (field is
         // height - 1, bits 31:16) bytes, the same arithmetic as fbr_target_scanned() in xg_fbreloc.h. A tiled plane has
@@ -454,27 +529,17 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         const uint32_t ddb = rd(XIFB_P1_BUF);
         fDdbStart = ddb & 0xfffu; fDdbLast = (ddb >> 16) & 0xfffu;
         if (rd(XIFB_CUR_CTL) || (surf & 0xfffu) || tiled || overlap || fDdbLast < fDdbStart + 255u) {
-            XIFBLOG("hw cursor off: display not as the GOP left it (cur %08x surf %08x end %llx buf %08x ctl %08x)", rd(XIFB_CUR_CTL),
-                    surf, (unsigned long long)fbEnd, ddb, pctl);
+            if (surf != fCurWhy) {                                       // one line per address, not one per image
+                fCurWhy = surf;
+                XIFBLOG("hw cursor waiting: display not as needed (cur %08x surf %08x end %llx buf %08x ctl %08x)", rd(XIFB_CUR_CTL),
+                        surf, (unsigned long long)fbEnd, ddb, pctl);
+            }
             return false;
         }
-        const size_t bytes = XIFB_CUR_DIM * XIFB_CUR_DIM * 4;
-        fCurMem = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, kIODirectionInOut, bytes, 0x7ffffff000ull);
-        if (!fCurMem || fCurMem->prepare() != kIOReturnSuccess) { XIFBLOG("hw cursor off: no memory"); return false; }
-        fCurMap = fCurMem->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapWriteCombineCache);
-        if (!fCurMap) { XIFBLOG("hw cursor off: no mapping"); return false; }
-        fCurKva = (uint32_t *)fCurMap->getVirtualAddress();
-        for (unsigned i = 0; i < sizeof fCurPte / sizeof fCurPte[0]; i++) {
-            IOByteCount len = 0; addr64_t pa = fCurMem->getPhysicalSegment((IOByteCount)i * 4096, &len, kIOMemoryMapperNone);
-            if (!pa || (pa & 0xfff)) { XIFBLOG("hw cursor off: page %u at %llx", i, (unsigned long long)pa); return false; }
-            fCurPte[i] = pa | 1 | (isMtl() ? (1ull << 53) : 0);
-        }
-        bzero(fCurKva, bytes); __asm__ __volatile__("sfence" ::: "memory");
-        fCurLock = IOSimpleLockAlloc();
-        fCurReady = fCurLock != nullptr;
         XIFBLOG("hw cursor ready: %ux%u ARGB at GGTT %08x, firmware framebuffer %08x-%llx, DBUF %u-%u", XIFB_CUR_DIM,
                 XIFB_CUR_DIM, XIFB_CUR_GGTT, surf, (unsigned long long)fbEnd, fDdbStart, fDdbLast);
-        return fCurReady;
+        __atomic_store_n(&fCurReady, true, __ATOMIC_RELEASE);
+        return true;
     }
     // the cursor takes the last blocks of plane 1's allocation: 32, i915's single-pipe cursor share, or what its highest
     // watermark level needs
@@ -554,7 +619,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         xifbWmLatency(fLat, n, isMtl() ? 6 : 3);
         fWmLevels = n;
     }
-    // after curSetup() and before the cursor's first image, so that curDdb() gives the cursor its share
+    // after curArm() and before the cursor's first image, so that curDdb() gives the cursor its share
     void wmSetup() {
         const uint32_t ctl = rd(XIFB_P1_CTL), max = isDisplay12() ? 31 : 255, size = (fDdbLast & 0xfffu) + 1u - fDdbStart;
         const uint32_t w = (rd(XIFB_P1_SIZE) & 0x1fffu) + 1u;
@@ -1343,6 +1408,15 @@ private:
         note("XeFBModes", "%u sizes, %u rates; EDID range %u-%u Hz, DPCD 007 %s%02x%s", fSizes, fRates, lo, hi, dpcd ? "" : "unread ", cap,
              busy ? ", VRR or PSR left on by the firmware" : "");
     }
+    // the GOP's surface as the CPU writes it, for scanoutHold(); nothing depends on it
+    IOMemoryMap *fGopMap = nullptr;
+    void gopMap() {
+        if (fGopMap) return;
+        IODeviceMemory *mem = IONDRVFramebuffer::getApertureRange(kIOFBSystemAperture);
+        if (!mem) return;
+        if (mem->getLength() >= (uint64_t)fBasePi.bytesPerRow * fBasePi.activeHeight) fGopMap = mem->map(kIOMapWriteCombineCache);
+        mem->release();
+    }
     // the boot driver's answers, kept: later calls come from any thread and must not enter it
     bool modesOn() {
         if (fSizes && !fBase && !fAsking) {
@@ -1351,7 +1425,7 @@ private:
             if (IONDRVFramebuffer::getCurrentDisplayMode(&m, &d) == kIOReturnSuccess && m > 0 && (uint32_t)m < XIFB_MODE_ID &&
                 IONDRVFramebuffer::getPixelInformation(m, d, kIOFBSystemAperture, &pi) == kIOReturnSuccess) {
                 if (pi.activeWidth == fSize[0].w && pi.activeHeight == fSize[0].h && pi.bytesPerRow >= pi.activeWidth * 4 &&
-                    pi.bitsPerPixel == 32 && (rd(XIFB_P1_STRIDE) & 0x7ffu) * 64 == pi.bytesPerRow) { fBasePi = pi; fBase = m; }
+                    pi.bitsPerPixel == 32 && (rd(XIFB_P1_STRIDE) & 0x7ffu) * 64 == pi.bytesPerRow) { fBasePi = pi; gopMap(); fBase = m; }
                 else { fSizes = 0; note("XeFBModes", "firmware mode only: boot driver says %ux%u pitch %u", pi.activeWidth, pi.activeHeight, pi.bytesPerRow); }
             }
             fAsking = false;
@@ -1572,6 +1646,12 @@ public:
         IOLockLock(l);
         fFlipHold = on;
         const bool back = on && fFlipped;
+        // With flips nobody has written there since boot, so it still held the boot logo with its bar half way. Black
+        // instead; a copied frame that follows comes after this, since the flip it replaces is refused under this lock.
+        if (back && fGopMap) {
+            bzero((void *)fGopMap->getVirtualAddress(), (size_t)fBasePi.bytesPerRow * fBasePi.activeHeight);
+            __asm__ __volatile__("sfence" ::: "memory");
+        }
         if (back) scanoutArm(0, 0);
         const uint32_t surf = fArmedSurf;
         IOLockUnlock(l);
@@ -1595,7 +1675,7 @@ public:
         return IONDRVFramebuffer::setAttribute(attr, value);
     }
     IOReturn getAttribute(IOSelect attr, uintptr_t *value) override {
-        if (attr == kIOHardwareCursorAttribute) { if (value) *value = fCurReady; return kIOReturnSuccess; }
+        if (attr == kIOHardwareCursorAttribute) { if (value) *value = fCurWanted; return kIOReturnSuccess; }
         if (fBlPeriod && attr == XIFB_ATTR_BKSV && value) {
             *value = blLevel(rd(fBlCtl + 8));
             return kIOReturnSuccess;
@@ -1603,7 +1683,7 @@ public:
         return IONDRVFramebuffer::getAttribute(attr, value);
     }
     IOReturn setCursorImage(void *img) override {
-        if (!fCurReady) return IONDRVFramebuffer::setCursorImage(img);
+        if (!fCurWanted) return IONDRVFramebuffer::setCursorImage(img);
         const size_t bytes = XIFB_CUR_DIM * XIFB_CUR_DIM * 4;
         uint32_t *st = (uint32_t *)IOMalloc(bytes); if (!st) return kIOReturnNoMemory;
         bzero(st, bytes);
@@ -1615,6 +1695,7 @@ public:
         ci.hardwareCursorData = (UInt8 *)st;
         bool ok = convertCursorImage(img, &d, &ci) && ci.cursorWidth && ci.cursorHeight &&
                   ci.cursorWidth <= XIFB_CUR_DIM && ci.cursorHeight <= XIFB_CUR_DIM;
+        if (ok && !curArm()) { IOFree(st, bytes); return kIOReturnUnsupported; }   // the format is recorded; the plane is not free yet
         const unsigned dim = ok && ci.cursorWidth <= XIFB_CUR_SMALL && ci.cursorHeight <= XIFB_CUR_SMALL ? XIFB_CUR_SMALL : XIFB_CUR_DIM;
         const unsigned slot = dim == XIFB_CUR_SMALL && fCurDim == XIFB_CUR_SMALL ? (fCurSlot + 1) & 3 : 0;
         if (ok) {
@@ -1685,20 +1766,21 @@ public:
                 if (IOMemoryMap *m = pci->mapDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0)) {
                     gRegs = fR = (volatile uint32_t *)m->getVirtualAddress();
                     wmLatency();
-                    if (xifbReadEdid(fEdid, &fEdidLen))
+                    if (xifbReadEdid(fEdid, &fEdidLen)) {
+                        xifbSizeMm(fEdid, fEdidLen, &fMmW, &fMmH);
                         XIFBLOG("EDID %d B, maker %02x%02x product %02x%02x, %ux%u mm", fEdidLen, fEdid[8], fEdid[9], fEdid[11],
-                                fEdid[10], fEdid[21] * 10, fEdid[22] * 10);
+                                fEdid[10], fMmW, fMmH);
+                    }
                     else { fEdidLen = 0; XIFBLOG("EDID: AUX A read failed, the display stays unnamed"); }
                     uint32_t meas = xifbMeasureHz();
-                    const uint8_t *dtd = nullptr;
-                    fHz16 = fEdidLen ? xifbSnapHz(fEdid, fEdidLen, meas, &dtd) : meas;
+                    bool dtd = false;
                     uint32_t t[NVK5_TIMING_WORDS] = {};
+                    fHz16 = fEdidLen ? xifbSnapHz(fEdid, fEdidLen, meas, t, &dtd) : meas;
                     int nopipe = 0;
                     const bool pipe = !dtd && !PE_parse_boot_argn("-xeintelfbnopipetiming", &nopipe, sizeof nopipe) &&
                                       xifbTimingFromPipe(meas, t);
-                    if (pipe) XIFBLOG("no EDID timing within 2 %% of the measured rate: timing from transcoder A");
+                    if (pipe) XIFBLOG("no EDID timing fits the running mode: timing from transcoder A");
                     if (dtd || pipe) {
-                        if (dtd) xifbTimingRecord(dtd, t);
                         bcopy(t, fT, sizeof fT);
                         int novbl = 0;
                         fTimingOk = !PE_parse_boot_argn("-xeintelfbnovbl", &novbl, sizeof novbl) && t[NVK5_T_PCLK] != 0;
@@ -1711,7 +1793,7 @@ public:
                     fMmio = m;
                 }
         }
-        if (!curSetup()) fCurReady = false;
+        fCurWanted = curAlloc(); curArm();
         blSetup(OSDynamicCast(IOPCIDevice, provider));
         modeSetup();
         if (fR) wmSetup();
@@ -1827,7 +1909,7 @@ public:
             info->maxDepthIndex = 0;
             if (m) info->flags &= ~kDisplayModeDefaultFlag;
         }
-        if (fEdidLen && fEdid[21] && fEdid[22]) { info->imageWidth = fEdid[21] * 10; info->imageHeight = fEdid[22] * 10; }
+        if (fEdidLen && fMmW && fMmH) { info->imageWidth = (UInt16)fMmW; info->imageHeight = (UInt16)fMmH; }
         if (!(m >> 4)) info->flags |= kDisplayModeValidForHiResFlag;
         return r;
     }
