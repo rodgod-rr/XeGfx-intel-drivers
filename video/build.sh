@@ -13,4 +13,7 @@ xcrun clang $CF -o "$O/xevttest" tools/xevttest.c vt/xevt.c src/xeh264dec.c src/
 xcrun clang $CF -o "$O/xevtvp9test" tools/xevtvp9test.c vt/xevt.c src/xeh264dec.c src/h264parse.c src/xevp9dec.c src/vp9parse.c $FW
 xcrun clang $CF -o "$O/xevp9test" tools/xevp9test.c src/xevp9dec.c src/vp9parse.c
 xcrun swiftc -O -o "$O/h264ref" tools/h264ref.swift
+HEVC="src/xehevcdec.c src/hevcparse.c src/xevk.c"
+xcrun clang $CF -o "$O/xehevctest" tools/xehevctest.c $HEVC
+xcrun swiftc -O -o "$O/hevcref" tools/hevcref.swift
 echo "built: $O/xeh264test $O/xevp9test $O/h264ref $O/libnmxvt.dylib $O/xevttest"

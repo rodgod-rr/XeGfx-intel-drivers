@@ -49,3 +49,6 @@ management in src/xeh264dec.c (reference marking, picture order count, field pai
 its NVDEC submission is replaced by Vulkan Video (vkCmdDecodeVideoKHR) on Mesa ANV.
 vt/xevt.c (the VideoToolbox decoder object) is cut down from vendor/nvenc/vt/nvencvt_dec.c: H.264 only, synchronous output.
 third_party/webkit-spi/CMBaseObjectSPI.h is WebKit's (Apple, BSD 2-clause, license text in the file).
+src/hevcparse.c, src/hevcparse.h, src/av1parse.c and src/av1parse.h are copied unchanged from NullMoth's vendor/nvenc/src
+(the G15 fork, bfc309d3). The picture management in src/xehevcdec.c (picture order count, reference picture set, RASL
+handling) is vendor/nvenc/src/hevcdec.c, with Vulkan Video (VK_KHR_video_decode_h265 on Mesa ANV) in place of NVDEC.
