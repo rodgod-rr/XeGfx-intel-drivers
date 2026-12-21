@@ -23,7 +23,7 @@ in [`g15/`](g15/). It continues [gupaixao/xegfx-g15-5530](https://github.com/gup
 | macOS | 26 Tahoe, x86_64 (built and tested on 26.7.3, 25G342) |
 | GPUs | Intel Xe (gfx 12) iGPUs from Tiger Lake on; tested only on Raptor Lake-HX `a78b` |
 | Metal | through ANV (Mesa's Vulkan driver), with NullMoth's Metal plugin and translator |
-| Video | H.264, HEVC (Main, Main 10), VP9 and AV1 (Main, 8 and 10 bit) decoding on the Intel video engine, through VideoToolbox (no encoding yet) |
+| Video | H.264, HEVC (Main, Main 10), VP9 and AV1 (Main, 8 and 10 bit) decoding on the Intel video engine, through VideoToolbox (no encoding yet). AV1 film grain is not added: this GPU generation's video engine has no film grain synthesis. In Safari it needs XeGfxWebKit |
 | Display | built-in panel with every refresh rate, vblank and brightness; screen power saving (PSR1, DC5/DC6) |
 | Also | dual GPU next to [NullMoth's NVIDIA driver](https://github.com/nullmoth/nvidia-macos-driver); sleep and wake |
 
@@ -46,7 +46,7 @@ WindowServer ─► XeGfxAccel (composited frames, zero-copy scan-out) ─► Xe
 | Vulkan driver (ANV) and libdrm | `/Library/GPUBundles/nvmtl-xe/` | `userland/` (patches on Mesa and libdrm) |
 | VideoToolbox decoder | `/Library/GPUBundles/nvmtl-xe/libnmxvt.dylib` | `video/` |
 | GuC and HuC firmware | inside `XeGfx.kext` | Intel, unmodified (linux-firmware `i915/`) |
-| Safari's GPU process (optional) | `XeGfxWebKit.kext`, loaded by OpenCore after Lilu | `kexts/XeGfxWebKit` |
+| Safari's GPU process (video in Safari) | `XeGfxWebKit.kext`, loaded by OpenCore after Lilu | `kexts/XeGfxWebKit` |
 
 The kexts are separate from the NVIDIA driver's: they have their own names, sysctls and Metal device class, and their own
 plugin folder and app list (`/Library/GPUBundles/nvmtl-xe-allow.txt`). With NullMoth installed, its files stay as they are.
@@ -127,7 +127,6 @@ Seen on the G15 with 0.1.3 and 0.1.4.
 | Sleep | Sleep and wake work (menu, lid, keyboard, trackpad), but the chipset does not reach its lowest sleep state (SLP_S0), so sleep uses more battery than on Windows. |
 | Dual GPU | Chromium-based (Electron) apps, Core ML and Vision still choose the NVIDIA GPU and keep it awake. On the G15 they are listed as denied in NullMoth's `nvmtl-allow.txt`. Cause not found. |
 | Vision | Text recognition on the GPU is sometimes wrong. Cause not found. |
-| Video | Decoding only, no encoding. AV1 film grain is not applied (ANV does it only from Xe2 on), so grainy AV1 videos play without the grain. In Safari, decoding on the Intel GPU needs the optional XeGfxWebKit kext (Lilu). Without it, Safari decodes on the CPU. |
 | First start | The first time an app or web page draws something new, its shaders are translated and compiled, so it can take a few seconds and heat the CPU. After that they come from the disk caches. |
 | Signing | Release binaries are signed ad hoc. With AMFI fully on, the Metal plugin does not load and the screen may stay black. |
 | Testing | Only one machine has run this driver. |

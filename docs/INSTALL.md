@@ -40,7 +40,7 @@ It backs up the auxiliary kernel collection, copies four kexts and the Metal plu
 
 The first minutes are slow while shaders are translated. If the screen stays black, hold the power button and start without the stick.
 
-## Optional: video in Safari
+## Video in Safari
 
 Safari's GPU process refuses to map the Metal plugin, so there Safari decodes video on the CPU. `optional/XeGfxWebKit.kext`
 in the zip lets that process map our files, and no others. It needs Lilu. Add it to the stick's EFI only
