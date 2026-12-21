@@ -4,7 +4,7 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 ## rodgod-rr, after 0.1.4 (test build)
 
-Booted on the G15 on 2026-12-21 (hybrid mode); the discrete-only boot is still to be tried.
+Booted on the G15 on 2026-12-21 in hybrid mode, in discrete-only mode, and back in hybrid with Metal on the first boot.
 - Boot counter: with the iGPU as display-other (`0380`, panel on the discrete GPU) XeGfx declines before counting a start, and a
   start whose stages end in an error is uncounted after three more minutes of uptime. Either one used to make the next
   boot on the Intel panel come up without Metal. A hang or a panic is still counted.
