@@ -15,8 +15,9 @@ Booted on the G15 on 2026-12-21 in hybrid mode, in discrete-only mode, and back 
 - DisplayID timings (type I and VII) are read as well, the panel size in mm comes from the detailed timing, and the hardware
   cursor is claimed even when the plane is only free later (ideas from WTLIntelGfx PRs #38, #41 and #25).
 - The boot logo no longer shows for a moment when the refresh rate changes: the firmware's surface is cleared first.
-- Cursor: large images (shake to locate) alternate between two halves of a memory twice the size, and wait for the display to
-  leave the one they take; with one, the zooming cursor showed parts of two images (issue #1). Built, not booted yet.
+- Cursor: every image is 256x256 and takes the half of the memory that is not on screen, after the frame that leaves it, and
+  is flushed from the CPU cache before it is shown. A cursor changing size (shake to locate) showed parts of old images
+  (issue #1). Built, not booted yet.
 - Shader translator, three refusals fixed:
   - WebGL terminals (Claude and other Electron apps with xterm.js): the first of 16 textures kept in a local array was lost,
     the shader was refused, and the window went grey and the terminal white.
