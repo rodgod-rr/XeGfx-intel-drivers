@@ -17,7 +17,7 @@ Booted on the G15 on 2026-12-21 in hybrid mode, in discrete-only mode, and back 
 - The boot logo no longer shows for a moment when the refresh rate changes: the firmware's surface is cleared first.
 - Cursor: every image is 256x256 and takes the half of the memory that is not on screen, after the frame that leaves it, and
   is flushed from the CPU cache before it is shown. A cursor changing size (shake to locate) showed parts of old images
-  (issue #1). Built, not booted yet.
+  (issue #1). Booted on the G15.
 - Shader translator, three refusals fixed:
   - WebGL terminals (Claude and other Electron apps with xterm.js): the first of 16 textures kept in a local array was lost,
     the shader was refused, and the window went grey and the terminal white.
