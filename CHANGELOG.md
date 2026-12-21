@@ -4,6 +4,9 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 ## rodgod-rr 0.1.4 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
 
+Booted on the G15 on 2026-12-21, with NullMoth's NVIDIA driver loaded beside it: the stage 1 self test entered 9 of 9
+pages, WindowServer's mipmapped views got their stand-ins (no mipmap refusals left), and no GPU hang.
+
 Video decoding on the Intel GPU, now also HEVC and AV1:
 - HEVC (Main and Main 10) is decoded on the Intel video engine through Vulkan Video in ANV (`VK_KHR_video_decode_h265`).
   VideoToolbox gets it as `hvc1` and `hev1`. The output matches Apple's software decoder frame by frame, and 7 JCT-VC
