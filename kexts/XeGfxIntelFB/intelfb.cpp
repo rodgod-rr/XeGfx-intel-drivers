@@ -281,10 +281,9 @@ static bool xifbTimingFromPipe(uint32_t meas, uint32_t *t)
 // pointing them at our own pages leaves everything else alone as long as the GOP block ends below them (curArm checks).
 #define XIFB_CUR_DIM   256u
 #define XIFB_CUR_GGTT  0xfff60000u
-#define XIFB_CUR_BYTES (2u * XIFB_CUR_DIM * XIFB_CUR_DIM * 4u)   // two 256x256 images, or eight of 128x128
+#define XIFB_CUR_BYTES (2u * XIFB_CUR_DIM * XIFB_CUR_DIM * 4u)   // two 256x256 images
 #define XIFB_CUR_LIVE  0x700acu                       // CUR_SURFLIVE: the address the display is reading
-#define XIFB_CUR_SMALL 128u
-#define XIFB_CUR_SLOT  (XIFB_CUR_SMALL * XIFB_CUR_SMALL * 4u)
+#define XIFB_CUR_SLOT  (XIFB_CUR_DIM * XIFB_CUR_DIM * 4u)
 #define XIFB_GSM       0x800000u                     // GGTT PTEs in BAR0
 #define XIFB_CUR_CTL   0x70080
 #define XIFB_CUR_BASE  0x70084
@@ -509,7 +508,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
             if (!pa || (pa & 0xfff)) { XIFBLOG("hw cursor off: page %u at %llx", i, (unsigned long long)pa); return false; }
             fCurPte[i] = pa | 1 | (isMtl() ? (1ull << 53) : 0);
         }
-        bzero(fCurKva, bytes); __asm__ __volatile__("sfence" ::: "memory");
+        bzero(fCurKva, bytes); curFlush(fCurKva, bytes);
         fCurLock = IOSimpleLockAlloc();
         return fCurLock != nullptr;
     }
@@ -562,13 +561,29 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         uint32_t pos = (x < 0 ? (1u << 15) | (uint32_t)(-x & 0xfff) : (uint32_t)(x & 0xfff)) |
                        (y < 0 ? (1u << 31) | ((uint32_t)(-y & 0xfff) << 16) : ((uint32_t)(y & 0xfff) << 16));
         wr(XIFB_CUR_POS, pos);
-        wr(XIFB_CUR_CTL, on ? (1u << 14) | (fCurDim == XIFB_CUR_DIM ? 0x23u : 0x22u) : 0);  // trickle feed off, ARGB 256x256 or 128x128
+        wr(XIFB_CUR_CTL, on ? (1u << 14) | 0x23u : 0);  // trickle feed off, ARGB 256x256
         wr(XIFB_CUR_BASE, XIFB_CUR_GGTT + fCurSlot * XIFB_CUR_SLOT);   // arms CTL, POS, WM and BUF_CFG
     }
-    // The registers change at a vblank, the memory at once, so an image is never written where the display reads. The memory
-    // is eight slots of 128x128: a small image takes the next slot, a large one (shake to locate) the half that is not in
-    // use. With one half only, a zooming cursor showed parts of two images (issue #1). Written under fCurLock.
-    unsigned fCurSlot = 0, fCurDim = XIFB_CUR_DIM;
+    // The registers change at a vblank, the memory at once, so an image is never written where the display reads: the two
+    // halves take turns, and curFree() waits for the vblank that leaves the one to be written. Every image is 256x256:
+    // with 128x128 slots as well, a cursor changing size (shake to locate) could show a grid of old small images.
+    unsigned fCurSlot = 0; uint32_t fCurFrame = 0;                      // the half in the registers; the frame it was armed or hidden in
+    void curFree(unsigned slot) {
+        const uint32_t base = XIFB_CUR_GGTT + slot * XIFB_CUR_SLOT;
+        for (int i = 0; i < 25 && fCurImg && !fBlank; i++) {
+            // hidden: the address no longer tells, one new frame does
+            if (fCurVis ? (rd(XIFB_CUR_LIVE) & ~0xfffu) != base : rd(0x70040) != fCurFrame) return;
+            IOSleep(1);
+        }
+    }
+    // The display reads memory around the CPU's cache, so what was written must leave it before the address is armed
+    // (i915: drm_clflush_virt_range before scanout). A write-combined mapping does not guarantee it: the same pages also
+    // have the allocation's own cached mapping.
+    static void curFlush(const void *p, size_t n) {
+        __asm__ __volatile__("mfence" ::: "memory");
+        for (uintptr_t a = (uintptr_t)p, e = a + n; a < e; a += 64) __asm__ __volatile__("clflush (%0)" :: "r"(a) : "memory");
+        __asm__ __volatile__("mfence" ::: "memory");
+    }
     SInt32 fCurX = 0, fCurY = 0; bool fCurVis = false, fCurImg = false;
     uint32_t fBlCtl = XIFB_BL_CTL, fBlPeriod = 0, fBlMin = 0;                          // 0: no backlight control, the display stays an external one
     uint32_t fT[NVK5_TIMING_WORDS] = {};             // the panel's detailed timing from its EDID
@@ -1699,35 +1714,32 @@ public:
         bool ok = convertCursorImage(img, &d, &ci) && ci.cursorWidth && ci.cursorHeight &&
                   ci.cursorWidth <= XIFB_CUR_DIM && ci.cursorHeight <= XIFB_CUR_DIM;
         if (ok && !curArm()) { IOFree(st, bytes); return kIOReturnUnsupported; }   // the format is recorded; the plane is not free yet
-        const unsigned dim = ok && ci.cursorWidth <= XIFB_CUR_SMALL && ci.cursorHeight <= XIFB_CUR_SMALL ? XIFB_CUR_SMALL : XIFB_CUR_DIM;
-        const unsigned slot = dim == XIFB_CUR_SMALL && fCurDim == XIFB_CUR_SMALL ? (fCurSlot + 1) & 7 : (fCurSlot & 4) ^ 4;
+        const unsigned slot = fCurSlot ^ 1u;
         if (ok) {
-            // two large images within a frame: the half chosen may still be on screen, wait for the vblank that leaves it
-            const uint32_t half = XIFB_CUR_GGTT + (slot & 4) * XIFB_CUR_SLOT;
-            if (dim == XIFB_CUR_DIM || fCurDim == XIFB_CUR_DIM)
-                for (int i = 0; i < 25 && fCurVis && !fBlank && (rd(XIFB_CUR_LIVE) & ~0xfffu) - half < 4 * XIFB_CUR_SLOT; i++) IOSleep(1);
-            // premultiplied ARGB, rows of dim pixels
+            curFree(slot);
+            // premultiplied ARGB, rows of XIFB_CUR_DIM pixels
             uint32_t *to = fCurKva + slot * (XIFB_CUR_SLOT / 4);
-            for (unsigned y = 0; y < dim; y++)
-                for (unsigned x = 0; x < dim; x++) {
+            for (unsigned y = 0; y < XIFB_CUR_DIM; y++)
+                for (unsigned x = 0; x < XIFB_CUR_DIM; x++) {
                     uint32_t p = (y < ci.cursorHeight && x < ci.cursorWidth) ? st[y * ci.cursorWidth + x] : 0, a = p >> 24;
                     uint32_t r = (((p >> 16) & 255) * a + 127) / 255, g = (((p >> 8) & 255) * a + 127) / 255, b = ((p & 255) * a + 127) / 255;
-                    to[y * dim + x] = (a << 24) | (r << 16) | (g << 8) | b;
+                    to[y * XIFB_CUR_DIM + x] = (a << 24) | (r << 16) | (g << 8) | b;
                 }
-            __asm__ __volatile__("sfence" ::: "memory");
+            curFlush(to, XIFB_CUR_SLOT);
         }
         IOFree(st, bytes);
         static unsigned n; if (++n <= 4) XIFBLOG("hw cursor image %u: %s %ux%u", n, ok ? "ok" : "declined", (unsigned)ci.cursorWidth, (unsigned)ci.cursorHeight);
         if (!ok) return kIOReturnUnsupported;
         curDdb();   // once: waits two frames, so here (thread context) and not in setCursorState
         IOInterruptState is = IOSimpleLockLockDisableInterrupt(fCurLock);
-        curPtes(); fCurSlot = slot; fCurDim = dim; fCurImg = true; if (fCurDdb) curRegs(fCurX, fCurY, fCurVis);
+        curPtes(); fCurSlot = slot; fCurImg = true; fCurFrame = rd(0x70040); if (fCurDdb) curRegs(fCurX, fCurY, fCurVis);
         IOSimpleLockUnlockEnableInterrupt(fCurLock, is);
         return kIOReturnSuccess;
     }
     IOReturn setCursorState(SInt32 x, SInt32 y, bool visible) override {
         if (!fCurReady) return IONDRVFramebuffer::setCursorState(x, y, visible);
         IOInterruptState is = IOSimpleLockLockDisableInterrupt(fCurLock);
+        if (fCurVis != visible) fCurFrame = rd(0x70040);
         fCurX = x; fCurY = y; fCurVis = visible;
         if (fCurDdb) curRegs(x, y, visible && fCurImg);
         IOSimpleLockUnlockEnableInterrupt(fCurLock, is);
