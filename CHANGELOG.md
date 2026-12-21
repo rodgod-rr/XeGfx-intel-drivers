@@ -10,7 +10,8 @@ Built, not booted yet.
   boot on the Intel panel come up without Metal. A hang or a panic is still counted.
 - GuC firmware for ADL-P/RPL-P and MTL/ARL is in the kext, beside TGL's (which ADL-S and RPL-S use).
 - Refresh rate label (issue #1: 58 Hz on a 60 Hz panel): the boot measurement could end between two frames, and an EDID
-  timing with the totals the transcoder runs is now accepted up to 5 % from the measured rate.
+  timing with the totals the transcoder runs is now accepted up to 5 % from the measured rate. One with other totals
+  gives only the rate, and the timing record comes from the pipe.
 - DisplayID timings (type I and VII) are read as well, the panel size in mm comes from the detailed timing, and the hardware
   cursor is claimed even when the plane is only free later (ideas from WTLIntelGfx PRs #38, #41 and #25).
 - The boot logo no longer shows for a moment when the refresh rate changes: the firmware's surface is cleared first.

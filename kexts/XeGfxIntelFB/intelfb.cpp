@@ -202,8 +202,8 @@ static bool xifbDidRecord(const uint8_t *d, uint32_t unit, uint32_t *t)
     return true;
 }
 // The panel's own timing for the mode that is running, and its exact refresh in 16.16. Best first: the totals transcoder A
-// counts (then the measured rate may be 5 % off), the same visible size, any other size; the last two within 2 %.
-// Without one, false, and the measured rate stays.
+// counts (then the measured rate may be 5 % off), the same visible size, any other size; the last two within 2 %, and with
+// the pipe running they give only the rate: *found is false and the record comes from the pipe. Without any, the measured rate.
 static uint32_t xifbSnapHz(const uint8_t *e, int len, uint32_t meas, uint32_t *t, bool *found)
 {
     const bool on = (xr(0x70008) & (1u << 31)) != 0;
@@ -233,7 +233,8 @@ static uint32_t xifbSnapHz(const uint8_t *e, int len, uint32_t meas, uint32_t *t
             for (int q = p + 3; q + 20 <= end; q += 20) if (xifbDidRecord(b + q, b[p] == 0x03 ? 10000u : 1000u, r)) take(r);
         }
     }
-    *found = bc < 3;
+    // the record must be what the pipe runs: the G15 lists 60 Hz with 1144 lines and reaches it with 2288 at the 120 Hz clock
+    *found = bc == 0 || (!on && bc < 3);
     return best;
 }
 // The panel's size in mm: a detailed timing carries it exactly, the basic block only in whole cm. A detailed size more than
