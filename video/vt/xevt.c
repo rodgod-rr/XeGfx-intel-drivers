@@ -1,12 +1,13 @@
-// xevt.c: the XeGfx H.264, HEVC and VP9 decoders (src/xeh264dec.c, xehevcdec.c, xevp9dec.c; Vulkan Video on the Intel video engine)
+// xevt.c: the XeGfx H.264, HEVC, VP9 and AV1 decoders (src/xeh264dec.c, xehevcdec.c, xevp9dec.c, xeav1dec.c; Vulkan Video on the Intel video engine)
 // as VideoToolbox decoders.
 // The decoder object, the session start and the output are NullMoth's vendor/nvenc/vt/nvencvt_dec.c (mickys/nvenc, MIT,
 // third_party/LICENSE.nvenc), cut down to H.264 with synchronous output. Apple's SPI declarations come from WebKit
 // (third_party/webkit-spi, BSD).
 // Loaded by the XeGfx Metal plugin's libnmxvt hook (plugin/NVMTLDevice.m, nvmtl_nmxvt_register) through NMXVT_Register.
-// Environment: XEVT_LOG=1 logs to stderr; XEVT_NO_H264=1 / XEVT_NO_HEVC=1 / XEVT_NO_VP9=1 leave that codec out.
+// Environment: XEVT_LOG=1 logs to stderr; XEVT_NO_H264=1 / XEVT_NO_HEVC=1 / XEVT_NO_VP9=1 / XEVT_NO_AV1=1 leave that codec out.
 #include "../src/xeh264dec.h"
 #include "../src/xehevcdec.h"
+#include "../src/xeav1dec.h"
 #include "../src/xevp9dec.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreMedia/CoreMedia.h>
@@ -50,6 +51,7 @@ typedef struct { CMBaseVTable base; const DecoderClass *decoderClass; } DecoderV
 #define DECODER_ID "org.xegfx.videodecoder.avc"
 #define DECODER_ID_VP9 "org.xegfx.videodecoder.vp9"
 #define DECODER_ID_HEVC "org.xegfx.videodecoder.hevc"
+#define DECODER_ID_AV1 "org.xegfx.videodecoder.av1"
 // LOG: every session's start, end and errors go to the unified log (subsystem org.xegfx.video), the first frames too
 // with XEVT_LOG=1, which also copies everything to stderr
 static bool gLog;
@@ -63,7 +65,7 @@ typedef struct {
     pthread_mutex_t lock;
     VTVideoDecoderSession session;
     FourCharCode codec; OSType pf;
-    XeH264Dec dec; XeVp9Dec v9; XeHevcDec *hv; bool opened;
+    XeH264Dec dec; XeVp9Dec v9; XeHevcDec *hv; XeAv1Dec *av; bool opened;
     int nalLen, w, h;
     CFDictionaryRef colour;
     unsigned frames, errors;
@@ -72,6 +74,7 @@ typedef struct {
 } DState;
 static DState *dstate(VTVideoDecoderRef o) { return *(DState **)CMBaseObjectGetDerivedStorage(o); }
 static bool is_hevc(FourCharCode c) { return c == kCMVideoCodecType_HEVC || c == 'hev1'; }
+static bool is_av1(FourCharCode c) { return c == 'av01'; }
 
 // ---- base object ----
 static OSStatus b_invalidate(CMBaseObjectRef o)
@@ -81,6 +84,7 @@ static OSStatus b_invalidate(CMBaseObjectRef o)
     if (s->opened) {
         if (s->codec == kCMVideoCodecType_VP9) xevp9dec_close(&s->v9);
         else if (is_hevc(s->codec)) xehevcdec_close(s->hv);
+        else if (is_av1(s->codec)) xeav1dec_close(s->av);
         else xeh264dec_close(&s->dec);
         s->opened = false;
     }
@@ -93,7 +97,7 @@ static OSStatus b_invalidate(CMBaseObjectRef o)
 static void b_finalize(CMBaseObjectRef o)
 {
     DState *s = dstate(o); if (!s) return;
-    b_invalidate(o); pthread_mutex_destroy(&s->lock); free(s->tmp); free(s->hv); free(s);
+    b_invalidate(o); pthread_mutex_destroy(&s->lock); free(s->tmp); free(s->hv); free(s->av); free(s);
     *(DState **)CMBaseObjectGetDerivedStorage(o) = NULL;
 }
 static CFStringRef b_desc(CMBaseObjectRef o)
@@ -101,6 +105,7 @@ static CFStringRef b_desc(CMBaseObjectRef o)
     DState *s = dstate(o);
     return s && s->codec == kCMVideoCodecType_VP9 ? CFSTR("XeGfx VP9 decoder (Intel video engine, Vulkan Video)")
          : s && is_hevc(s->codec) ? CFSTR("XeGfx HEVC decoder (Intel video engine, Vulkan Video)")
+         : s && is_av1(s->codec) ? CFSTR("XeGfx AV1 decoder (Intel video engine, Vulkan Video)")
                                   : CFSTR("XeGfx H.264 decoder (Intel video engine, Vulkan Video)");
 }
 static OSStatus b_copyProperty(CMBaseObjectRef o, CFStringRef key, CFAllocatorRef al, void *out)
@@ -299,11 +304,91 @@ static OSStatus hv_decodeFrame(DState *s, const uint8_t *p, size_t len, CVPixelB
     return res;
 }
 
+// AV1: Main profile (4:2:0, 8 and 10 bits), up to 4096x4096 (ANV's limit on gen12). The av1C box: four bytes, then the
+// configuration OBUs (the sequence header), which go to the decoder first; a sample is a temporal unit
+static OSStatus av_startSession(DState *s, VTVideoDecoderSession session, CMVideoFormatDescriptionRef fmt)
+{
+    pthread_mutex_lock(&s->lock);
+    s->session = session;
+    CFDictionaryRef atoms = CMFormatDescriptionGetExtension(fmt, kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms);
+    CFDataRef c = atoms && CFGetTypeID(atoms) == CFDictionaryGetTypeID() ? CFDictionaryGetValue(atoms, CFSTR("av1C")) : NULL;
+    if (!c || CFGetTypeID(c) != CFDataGetTypeID() || CFDataGetLength(c) < 4) {
+        LOG("startSession: no av1C"); pthread_mutex_unlock(&s->lock); return kVTVideoDecoderBadDataErr;
+    }
+    const uint8_t *a = CFDataGetBytePtr(c); const size_t an = (size_t)CFDataGetLength(c);
+    Av1Seq sq; bool have = false;
+    for (size_t p = 4; p < an && !have; ) {
+        Av1Obu ob; if (av1_obu(a + p, an - p, &ob)) break;
+        if (ob.type == AV1_OBU_SEQUENCE_HEADER && !av1_parse_sequence_header(&sq, a + p + ob.header_len, ob.payload_len)) have = true;
+        p += ob.header_len + ob.payload_len;
+    }
+    const CMVideoDimensions dim = CMVideoFormatDescriptionGetDimensions(fmt);
+    // without a sequence header in av1C: the profile and depth from its first bytes, the size from the description
+    const int prof = have ? sq.profile : a[1] >> 5, depth = have ? sq.bit_depth : (a[2] & 0x40) ? ((a[2] & 0x20) ? 12 : 10) : 8;
+    const bool mono = have ? sq.mono_chrome : (a[2] >> 4) & 1, sub = have ? sq.subsampling_x && sq.subsampling_y : (a[2] & 0x0c) == 0x0c;
+    unsigned W = have ? (unsigned)sq.max_frame_width_minus_1 + 1 : (unsigned)dim.width, H = have ? (unsigned)sq.max_frame_height_minus_1 + 1 : (unsigned)dim.height;
+    if (W < (unsigned)dim.width) W = (unsigned)dim.width;
+    if (H < (unsigned)dim.height) H = (unsigned)dim.height;
+    const bool ok = prof == 0 && !mono && sub && (depth == 8 || depth == 10) && W <= 4096 && H <= 4096;
+    const bool full = have && sq.color_range;
+    s->w = dim.width; s->h = dim.height;
+    LOG("startSession: AV1 %dx%d (largest %ux%u) profile %d, %d-bit, %s range%s%s", s->w, s->h, W, H, prof, depth,
+        full ? "full" : "video", have ? "" : " (no sequence header in av1C)", ok ? "" : " - NOT SUPPORTED");
+    if (!ok) { pthread_mutex_unlock(&s->lock); return kVTVideoDecoderUnsupportedDataFormatErr; }
+    if (!s->av && !(s->av = calloc(1, sizeof *s->av))) { pthread_mutex_unlock(&s->lock); return kVTVideoDecoderMalfunctionErr; }
+    if (xeav1dec_open(s->av, depth, W < 64 ? 64 : W, H < 64 ? 64 : H)) {
+        LOG("startSession: Vulkan Video session failed"); pthread_mutex_unlock(&s->lock); return kVTVideoDecoderMalfunctionErr;
+    }
+    s->opened = true;
+    if (an > 4 && xeav1dec_tu(s->av, a + 4, an - 4) < 0) LOG("startSession: av1C configuration OBUs rejected");
+    const OSType pf = depth == 10 ? (full ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
+                                  : (full ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
+    s->pf = pf;
+    const OSStatus st = set_pb_attrs(s, pf);
+    keep_colour(s, fmt);
+    LOG("startSession: pixel buffer attributes -> %d", (int)st);
+    pthread_mutex_unlock(&s->lock);
+    return noErr;
+}
+
+// one AV1 sample: a temporal unit; the newest frame it shows is emitted
+static OSStatus av_decodeFrame(DState *s, const uint8_t *p, size_t len, CVPixelBufferRef *pbOut, int *gotOut)
+{
+    OSStatus res = noErr; int got = 0;
+    XeAv1Dec *d = s->av;
+    if (xeav1dec_tu(d, p, len) < 0) res = kVTVideoDecoderBadDataErr;
+    s->tEngine += d->engine_ms;
+    int gw = 0, gh = 0;
+    while (xeav1dec_pop(d)) { if (got) xeav1dec_release(d, got - 1); got = d->cur_surf + 1; gw = d->cur_w; gh = d->cur_h; }
+    if (!res && got) {
+        CVPixelBufferRef pb = NULL;
+        CVPixelBufferPoolRef pool = VTDecoderSessionGetPixelBufferPool(s->session);
+        if (!pool || CVPixelBufferPoolCreatePixelBuffer(NULL, pool, &pb) || !pb) res = kVTVideoDecoderMalfunctionErr;
+        else {
+            const double tc = nowms();
+            CVPixelBufferLockBaseAddress(pb, 0);
+            const unsigned w = (unsigned)CVPixelBufferGetWidth(pb), h = (unsigned)CVPixelBufferGetHeight(pb);
+            if (xeav1dec_read(d, got - 1, CVPixelBufferGetBaseAddressOfPlane(pb, 0), CVPixelBufferGetBytesPerRowOfPlane(pb, 0),
+                              CVPixelBufferGetBaseAddressOfPlane(pb, 1), CVPixelBufferGetBytesPerRowOfPlane(pb, 1),
+                              w < (unsigned)gw ? w : (unsigned)gw, h < (unsigned)gh ? h : (unsigned)gh))
+                res = kVTVideoDecoderMalfunctionErr;
+            CVPixelBufferUnlockBaseAddress(pb, 0);
+            if (s->colour) CVBufferSetAttachments(pb, s->colour, kCVAttachmentMode_ShouldPropagate);
+            s->tCopy += nowms() - tc;
+        }
+        *pbOut = pb;
+    }
+    if (got) xeav1dec_release(d, got - 1);
+    *gotOut = got;
+    return res;
+}
+
 static OSStatus d_startSession(VTVideoDecoderRef o, VTVideoDecoderSession session, CMVideoFormatDescriptionRef fmt)
 {
     DState *s = dstate(o);
     if (s->codec == kCMVideoCodecType_VP9) return v9_startSession(s, session, fmt);
     if (is_hevc(s->codec)) return hv_startSession(s, session, fmt);
+    if (is_av1(s->codec)) return av_startSession(s, session, fmt);
     pthread_mutex_lock(&s->lock);
     s->session = session;
     size_t count = 0; int nalLen = 4;
@@ -379,8 +464,9 @@ static OSStatus d_decodeFrame(VTVideoDecoderRef o, VTVideoDecoderFrame frame, CM
         if (!s->tmp || CMBlockBufferCopyDataBytes(bb, 0, len, s->tmp)) res = kVTVideoDecoderBadDataErr; else p = (char *)s->tmp;
     }
     int r = 0, got = 0;
-    if (!res && (s->codec == kCMVideoCodecType_VP9 || is_hevc(s->codec))) {
+    if (!res && (s->codec == kCMVideoCodecType_VP9 || is_hevc(s->codec) || is_av1(s->codec))) {
         if (s->codec == kCMVideoCodecType_VP9) res = v9_decodeFrame(s, frame, (const uint8_t *)p, len, &pb, &got);
+        else if (is_av1(s->codec)) res = av_decodeFrame(s, (const uint8_t *)p, len, &pb, &got);
         else res = hv_decodeFrame(s, (const uint8_t *)p, len, &pb, &got);
         if (got) s->frames++;
         if (!res && got) VTDecoderSessionEmitDecodedFrame(s->session, frame, res, 0, pb);
@@ -388,8 +474,9 @@ static OSStatus d_decodeFrame(VTVideoDecoderRef o, VTVideoDecoderFrame frame, CM
         if (pb) CVPixelBufferRelease(pb);
         if (res) s->errors++;
         if ((gLog && s->frames <= 3) || res) LOG("decodeFrame %p: %s %zu bytes -> %d, picture %d, engine %.2f ms", frame,
-                                                 s->codec == kCMVideoCodecType_VP9 ? "VP9" : "HEVC", len, (int)res, got - 1,
-                                                 s->codec == kCMVideoCodecType_VP9 ? s->v9.engine_ms : s->hv->engine_ms);
+                                                 s->codec == kCMVideoCodecType_VP9 ? "VP9" : is_av1(s->codec) ? "AV1" : "HEVC", len, (int)res,
+                                                 got - 1, s->codec == kCMVideoCodecType_VP9 ? s->v9.engine_ms
+                                                          : is_av1(s->codec) ? s->av->engine_ms : s->hv->engine_ms);
         s->tIn += nowms() - tA;
         pthread_mutex_unlock(&s->lock);
         return res;
@@ -465,7 +552,7 @@ static const DecoderVTable gDVT = { .base = { NULL, &gDBaseHeld.c }, .decoderCla
 
 static OSStatus create_instance(FourCharCode codec, CFAllocatorRef al, VTVideoDecoderRef *out)
 {
-    if (codec != kCMVideoCodecType_H264 && codec != kCMVideoCodecType_VP9 && !is_hevc(codec)) return kVTCouldNotFindVideoDecoderErr;
+    if (codec != kCMVideoCodecType_H264 && codec != kCMVideoCodecType_VP9 && !is_hevc(codec) && !is_av1(codec)) return kVTCouldNotFindVideoDecoderErr;
     CMBaseObjectRef obj = NULL;
     OSStatus st = CMDerivedObjectCreate(al, &gDVT.base, VTVideoDecoderGetClassID(), &obj);
     if (st) return st;
@@ -482,7 +569,7 @@ static OSStatus create_instance(FourCharCode codec, CFAllocatorRef al, VTVideoDe
 __attribute__((visibility("default"))) int32_t NMXVT_Register(int rating)
 {
     gLog = getenv("XEVT_LOG") != NULL;
-    xeh264dec_log = xevt_err; xevp9dec_log = xevt_err; xehevcdec_log = xevt_err;
+    xeh264dec_log = xevt_err; xevp9dec_log = xevt_err; xehevcdec_log = xevt_err; xeav1dec_log = xevt_err;
     typedef OSStatus (*RegFn)(FourCharCode, CFDictionaryRef, void *);
     RegFn reg = (RegFn)dlsym(RTLD_DEFAULT, "VTRegisterVideoDecoderWithInfo");
     if (!reg) { LOG("VTRegisterVideoDecoderWithInfo not found"); return kVTCouldNotFindVideoDecoderErr; }
@@ -492,7 +579,8 @@ __attribute__((visibility("default"))) int32_t NMXVT_Register(int rating)
         { kCMVideoCodecType_H264, CFSTR(DECODER_ID), CFSTR("XeGfx - H.264 - Intel video engine"), DECODER_ID, "XEVT_NO_H264" },
         { kCMVideoCodecType_VP9, CFSTR(DECODER_ID_VP9), CFSTR("XeGfx - VP9 - Intel video engine"), DECODER_ID_VP9, "XEVT_NO_VP9" },
         { kCMVideoCodecType_HEVC, CFSTR(DECODER_ID_HEVC), CFSTR("XeGfx - HEVC - Intel video engine"), DECODER_ID_HEVC, "XEVT_NO_HEVC" },
-        { 'hev1', CFSTR(DECODER_ID_HEVC), CFSTR("XeGfx - HEVC - Intel video engine"), DECODER_ID_HEVC, "XEVT_NO_HEVC" } };
+        { 'hev1', CFSTR(DECODER_ID_HEVC), CFSTR("XeGfx - HEVC - Intel video engine"), DECODER_ID_HEVC, "XEVT_NO_HEVC" },
+        { 'av01', CFSTR(DECODER_ID_AV1), CFSTR("XeGfx - AV1 - Intel video engine"), DECODER_ID_AV1, "XEVT_NO_AV1" } };
     // VideoToolbox takes vp09 (and VTIsHardwareDecodeSupported(vp09) answers yes) only once this was called in the process;
     // it also registers Apple's software VP9 decoder, rated below ours
     if (!getenv("XEVT_NO_VP9")) VTRegisterSupplementalVideoDecoderIfAvailable(kCMVideoCodecType_VP9);

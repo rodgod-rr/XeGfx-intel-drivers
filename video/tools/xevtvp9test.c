@@ -1,5 +1,5 @@
-// xevtvp9test: a VP9 .ivf through VideoToolbox with the XeGfx decoder registered (vt/xevt.c), every output picture
-// checked against libvpx's .md5 (I420 at the frame's size; 10-bit as 16-bit little-endian samples).
+// xevtvp9test: a VP9 or AV1 .ivf through VideoToolbox with the XeGfx decoder registered (vt/xevt.c), every output picture
+// checked against libvpx's / libaom's .md5 (I420 at the frame's size; 10-bit as 16-bit little-endian samples).
 //   xevtvp9test <file.ivf> <file.md5> [apple]     apple: do not register ours (Apple's decoder, if any)
 #include <CommonCrypto/CommonDigest.h>
 #include <CoreMedia/CoreMedia.h>
@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../src/av1parse.h"
 
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 int32_t NMXVT_Register(int rating);
@@ -55,7 +56,8 @@ int main(int argc, char **argv)
     if (argc < 3) { fprintf(stderr, "usage: xevtvp9test file.ivf file.md5 [apple]\n"); return 2; }
     const bool apple = argc > 3 && !strcmp(argv[3], "apple");
     size_t n; uint8_t *ivf = slurp(argv[1], &n);
-    if (!ivf || n < 44 || memcmp(ivf, "DKIF", 4) || memcmp(ivf + 8, "VP90", 4)) { fprintf(stderr, "not a VP9 .ivf\n"); return 2; }
+    if (!ivf || n < 44 || memcmp(ivf, "DKIF", 4) || (memcmp(ivf + 8, "VP90", 4) && memcmp(ivf + 8, "AV01", 4))) { fprintf(stderr, "not a VP9 or AV1 .ivf\n"); return 2; }
+    const bool av1 = !memcmp(ivf + 8, "AV01", 4);
     FILE *f = fopen(argv[2], "r"); char line[512];
     if (!f) { fprintf(stderr, "no %s\n", argv[2]); return 2; }
     while (fgets(line, sizeof line, f)) { WANT = realloc(WANT, sizeof *WANT * (size_t)(NWANT + 1)); memcpy(WANT[NWANT], line, 32); WANT[NWANT++][32] = 0; }
@@ -67,12 +69,28 @@ int main(int argc, char **argv)
     // primaries/transfer/matrix 2 (unspecified), codec init data size 0
     const uint8_t vpcc[12] = { 1, 0, 0, 0, (uint8_t)profile, 0, (uint8_t)(depth << 4 | 1 << 1), 2, 2, 2, 0, 0 };
     CFDataRef d = CFDataCreate(NULL, vpcc, sizeof vpcc);
-    const void *ak[] = { CFSTR("vpcC") }, *av[] = { d };
+    if (av1) {   // av1C: marker and version, then profile / level / tier / depth / chroma as in the sequence header, then that OBU
+        const uint8_t *t = ivf + 44; const size_t tn = rd32(ivf + 32); Av1Seq sq; int found = 0;
+        for (size_t p = 0; p < tn && !found; ) {
+            Av1Obu ob; if (av1_obu(t + p, tn - p, &ob)) break;
+            if (ob.type == AV1_OBU_SEQUENCE_HEADER && !av1_parse_sequence_header(&sq, t + p + ob.header_len, ob.payload_len)) {
+                uint8_t *c = malloc(4 + ob.header_len + ob.payload_len);
+                c[0] = 0x81; c[1] = (uint8_t)(sq.profile << 5 | (sq.seq_level_idx[0] & 31));
+                c[2] = (uint8_t)((sq.bit_depth > 8) << 6 | (sq.bit_depth == 12) << 5 | sq.mono_chrome << 4 | sq.subsampling_x << 3 |
+                                 sq.subsampling_y << 2 | sq.chroma_sample_position);
+                c[3] = 0; memcpy(c + 4, t + p, ob.header_len + ob.payload_len);
+                CFRelease(d); d = CFDataCreate(NULL, c, (CFIndex)(4 + ob.header_len + ob.payload_len)); free(c); found = 1;
+            }
+            p += ob.header_len + ob.payload_len;
+        }
+        if (!found) { fprintf(stderr, "no sequence header in the first temporal unit\n"); return 2; }
+    }
+    const void *ak[] = { av1 ? CFSTR("av1C") : CFSTR("vpcC") }, *av[] = { d };
     CFDictionaryRef atoms = CFDictionaryCreate(NULL, ak, av, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
     const void *ek[] = { kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms }, *ev[] = { atoms };
     CFDictionaryRef ext = CFDictionaryCreate(NULL, ek, ev, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
     CMVideoFormatDescriptionRef fmt = NULL;
-    if (CMVideoFormatDescriptionCreate(NULL, kCMVideoCodecType_VP9, W, H, ext, &fmt)) { fprintf(stderr, "no format description\n"); return 1; }
+    if (CMVideoFormatDescriptionCreate(NULL, av1 ? (CMVideoCodecType)'av01' : kCMVideoCodecType_VP9, W, H, ext, &fmt)) { fprintf(stderr, "no format description\n"); return 1; }
     VTRegisterSupplementalVideoDecoderIfAvailable(kCMVideoCodecType_VP9);   // as Safari does: VT takes vp09 only after this
     if (!apple && NMXVT_Register(5000)) { fprintf(stderr, "register failed\n"); return 1; }
     const void *sk[] = { kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder }, *sv[] = { kCFBooleanTrue };
