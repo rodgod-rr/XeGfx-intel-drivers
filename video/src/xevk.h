@@ -18,12 +18,12 @@ enum { XEVK_MAX_SURFACES = 18 };
 #define XEVK_DFUNCS(X) \
     X(vkGetDeviceQueue) X(vkCreateCommandPool) X(vkAllocateCommandBuffers) X(vkBeginCommandBuffer) X(vkEndCommandBuffer) \
     X(vkQueueSubmit) X(vkCreateFence) X(vkWaitForFences) X(vkResetFences) X(vkCreateBuffer) \
-    X(vkGetBufferMemoryRequirements) X(vkAllocateMemory) X(vkBindBufferMemory) X(vkMapMemory) X(vkCreateImage) \
+    X(vkGetBufferMemoryRequirements) X(vkAllocateMemory) X(vkFreeMemory) X(vkBindBufferMemory) X(vkMapMemory) X(vkCreateImage) \
     X(vkGetImageMemoryRequirements) X(vkBindImageMemory) X(vkCreateImageView) X(vkCreateVideoSessionKHR) \
     X(vkGetVideoSessionMemoryRequirementsKHR) X(vkBindVideoSessionMemoryKHR) X(vkCreateVideoSessionParametersKHR) \
     X(vkDestroyVideoSessionParametersKHR) X(vkCmdBeginVideoCodingKHR) X(vkCmdEndVideoCodingKHR) \
     X(vkCmdControlVideoCodingKHR) X(vkCmdDecodeVideoKHR) X(vkCmdPipelineBarrier2) X(vkCmdCopyImageToBuffer) \
-    X(vkDeviceWaitIdle) X(vkDestroyDevice)
+    X(vkDeviceWaitIdle) X(vkDestroyDevice) X(vkDestroyVideoSessionKHR)
 
 typedef struct {
     void *lib;
@@ -40,6 +40,7 @@ typedef struct {
     VkFormat fmt; VkExtent2D maxExt; unsigned bps;   // bytes per sample: 1 (NV12) or 2 (P010)
     int nsurf;
     VkDeviceSize bsAlign, bsSizeAlign, bsRange;
+    VkDeviceMemory mem[96]; int nmem;   // every allocation, freed at close
     VkBuffer bs; VkDeviceMemory bsMem; uint8_t *bsCpu; VkDeviceSize bsSize;
     VkImage img[XEVK_MAX_SURFACES]; VkImageView view[XEVK_MAX_SURFACES]; VkImageLayout layout[XEVK_MAX_SURFACES];
     VkExtent2D coded[XEVK_MAX_SURFACES];

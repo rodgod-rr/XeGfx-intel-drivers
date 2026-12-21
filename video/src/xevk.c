@@ -24,7 +24,7 @@ static int alloc_bind_buffer(XeVkVid *v, VkBuffer b, VkDeviceMemory *m, uint8_t 
     int t = mem_type(v, r.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     if (t < 0) { XERR("no host-visible memory"); return -1; }
     VkMemoryAllocateInfo ai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, r.size, (uint32_t)t };
-    VKCHK(v->vkAllocateMemory(v->dev, &ai, NULL, m));
+    VKCHK(v->vkAllocateMemory(v->dev, &ai, NULL, m)); if (v->nmem < 96) v->mem[v->nmem++] = *m;
     VKCHK(v->vkBindBufferMemory(v->dev, b, *m, 0));
     VKCHK(v->vkMapMemory(v->dev, *m, 0, VK_WHOLE_SIZE, 0, (void **)cpu));
     return 0;
@@ -140,14 +140,14 @@ int xevk_open(XeVkVid *v, const XeVkCfg *c)
         v->fmt, v->maxExt, v->fmt, (uint32_t)c->nsurf, (uint32_t)c->maxRefs, &v->stdHeader };
     VKCHK(v->vkCreateVideoSessionKHR(v->dev, &sci, NULL, &v->session));
     uint32_t mn = 0; v->vkGetVideoSessionMemoryRequirementsKHR(v->dev, v->session, &mn, NULL);
-    VkVideoSessionMemoryRequirementsKHR mr[32]; if (mn > 32) mn = 32;
+    VkVideoSessionMemoryRequirementsKHR mr[64]; if (mn > 64) { XERR("%u session memory bindings", mn); return -1; }
     for (uint32_t i = 0; i < mn; i++) mr[i] = (VkVideoSessionMemoryRequirementsKHR){ VK_STRUCTURE_TYPE_VIDEO_SESSION_MEMORY_REQUIREMENTS_KHR };
     v->vkGetVideoSessionMemoryRequirementsKHR(v->dev, v->session, &mn, mr);
-    VkBindVideoSessionMemoryInfoKHR bi[32];
+    VkBindVideoSessionMemoryInfoKHR bi[64];
     for (uint32_t i = 0; i < mn; i++) {
         int t = mem_type(v, mr[i].memoryRequirements.memoryTypeBits, 0);
         VkMemoryAllocateInfo mai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, mr[i].memoryRequirements.size, (uint32_t)t };
-        VkDeviceMemory m; VKCHK(v->vkAllocateMemory(v->dev, &mai, NULL, &m));
+        VkDeviceMemory m; VKCHK(v->vkAllocateMemory(v->dev, &mai, NULL, &m)); if (v->nmem < 96) v->mem[v->nmem++] = m;
         bi[i] = (VkBindVideoSessionMemoryInfoKHR){ VK_STRUCTURE_TYPE_BIND_VIDEO_SESSION_MEMORY_INFO_KHR, NULL, mr[i].memoryBindIndex, m, 0, mr[i].memoryRequirements.size };
     }
     if (mn) VKCHK(v->vkBindVideoSessionMemoryKHR(v->dev, v->session, mn, bi));
@@ -164,7 +164,7 @@ int xevk_open(XeVkVid *v, const XeVkCfg *c)
         int t = mem_type(v, r.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         if (t < 0) t = mem_type(v, r.memoryTypeBits, 0);
         VkMemoryAllocateInfo mai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, r.size, (uint32_t)t };
-        VkDeviceMemory m; VKCHK(v->vkAllocateMemory(v->dev, &mai, NULL, &m));
+        VkDeviceMemory m; VKCHK(v->vkAllocateMemory(v->dev, &mai, NULL, &m)); if (v->nmem < 96) v->mem[v->nmem++] = m;
         VKCHK(v->vkBindImageMemory(v->dev, v->img[i], m, 0));
         VkImageViewCreateInfo vci = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, v->img[i], VK_IMAGE_VIEW_TYPE_2D, v->fmt,
             { 0 }, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
@@ -187,7 +187,13 @@ int xevk_open(XeVkVid *v, const XeVkCfg *c)
 
 void xevk_close(XeVkVid *v)
 {
-    if (v->dev) { v->vkDeviceWaitIdle(v->dev); v->vkDestroyDevice(v->dev, NULL); }
+    if (v->dev) {
+        v->vkDeviceWaitIdle(v->dev);
+        if (v->params) v->vkDestroyVideoSessionParametersKHR(v->dev, v->params, NULL);
+        if (v->session) v->vkDestroyVideoSessionKHR(v->dev, v->session, NULL);
+        for (int i = 0; i < v->nmem; i++) v->vkFreeMemory(v->dev, v->mem[i], NULL);
+        v->vkDestroyDevice(v->dev, NULL);
+    }
     if (v->inst && v->vkDestroyInstance) v->vkDestroyInstance(v->inst, NULL);
     memset(v, 0, sizeof *v);
 }
