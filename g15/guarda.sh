@@ -1,7 +1,7 @@
 #!/bin/bash
-# Servico do boot pelo pendrive do XeGfx (boot-arg -g15xegfx ou -xegfxteste). No boot normal sai logo, sem fazer nada.
+# Servico do boot com o XeGfx, pelo SSD ou pendrive (boot-arg -g15xegfx ou -xegfxteste). Sem esses boot-args sai logo, sem fazer nada.
 # Guarda os logs em /Library/XeGfx-G15/logs e, no boot nativo, confirma o boot quando ha quadros na tela por 3 min.
-# Nunca reinicia a maquina: para voltar ao normal, basta ligar sem o pendrive.
+# Nunca reinicia a maquina: para voltar ao normal, use uma EFI sem o XeGfx.
 # Com /Library/XeGfx-G15/sem-sonda (modo medida) a guarda sai logo depois do CONFIRMADO.
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 BA=" $(sysctl -n kern.bootargs) "

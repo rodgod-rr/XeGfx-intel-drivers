@@ -1,13 +1,13 @@
 #!/bin/bash
-# XeGfx no G15 5530 ao lado dos drivers do dia a dia. So funciona no boot pelo pendrive G15XEGFX: os kexts casam apenas com
-# o device-id falso (ffff) que a EFI do pendrive poe na UHD; no boot normal nada do XeGfx e carregado.
+# XeGfx no G15 5530, driver da UHD. Os kexts casam apenas com o device-id falso (ffff) que a EFI do XeGfx poe na UHD, no SSD
+# (uso diario desde 21/12/2026) ou num pendrive de teste; numa EFI sem o id falso nada do XeGfx e carregado.
 #   bash g15/instalar.sh estado             (sem sudo)
 #   sudo bash g15/instalar.sh ensaio        monta a colecao nova numa pasta temporaria; nao troca nada
 #   sudo bash g15/instalar.sh instalar      backup, copia, assina (com ASSINA=<script>, ou ad hoc se nao houver) e refaz a colecao auxiliar
-#   sudo PENDRIVE=1 bash g15/instalar.sh instalar   o mesmo, no boot do pendrive (sem ele, so no boot normal)
 #   sudo bash g15/instalar.sh plugin        so troca o plugin Metal e as bibliotecas (nao mexe nos kexts); vale em qualquer boot
-#   sudo bash g15/instalar.sh voltar        tira tudo e repoe o que havia
-# No Recovery (se o boot normal nao subir):
+#   sudo bash g15/instalar.sh voltar        tira tudo e repoe o que havia antes do XeGfx (com a EFI do XeGfx, a UHD fica sem aceleracao)
+#   sudo PACOTE=<pasta de um pacote anterior> bash g15/instalar.sh instalar   volta so a versao
+# No Recovery (se o Mac nao subir):
 #   bash "/Volumes/<disco de dados>/Library/XeGfx-G15/instalar.sh" voltar "/Volumes/<disco de dados>"
 # Nada e apagado: o que sai vai para /Library/XeGfx-G15/retirados.
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -65,7 +65,7 @@ voltar() {
   else cp -p "$BK/AuxiliaryKernelExtensions.kc" "$KC.g15-new" && mv -f "$KC.g15-new" "$KC" && echo "colecao do backup reposta" || { echo "ERRO ao repor a colecao"; exit 1; }; fi
   mkdir -p "$FORA"; mv "$BK" "$FORA/backup-usado"; sync
   [ -z "$RAIZ" ] && { nvram -d xegfx-boot-starts; nvram -d 7C436110-AB2A-4BBB-A880-FE41995C9F82:xeintelfb-starts; } 2>/dev/null
-  echo "pronto: reinicie sem o pendrive"
+  echo "pronto: reinicie. Com a EFI do XeGfx a UHD fica sem aceleracao; reinstale um pacote ou use uma EFI sem o id falso"
 }
 assina_itens() {
   for i in "$@"; do xattr -cr "$i"; chown -R root:wheel "$i"; chmod -R go-w,a+rX "$i"; done
@@ -92,9 +92,8 @@ case "$ACAO" in
     raiz; [ -z "$RAIZ" ] || { echo "instalar so no sistema rodando"; exit 1; }
     confere_pacote; confere_assina
     NOPD=; case "$(sysctl -n kern.bootargs)" in *-g15xegfx*|*-xegfxteste*) NOPD=1;; esac
-    if [ -n "$NOPD" ]; then   # a colecao auxiliar e a mesma do boot diario: uma falha so aparece no proximo boot normal
-      [ "${PENDRIVE:-}" = 1 ] || { echo "instale no boot normal, sem o pendrive (ou, neste boot: sudo PENDRIVE=1 bash g15/instalar.sh instalar)"; exit 1; }
-      echo "AVISO: instalando no boot do pendrive. A colecao auxiliar tambem e a do boot diario; se ele nao subir: instalar.sh voltar (tambem pelo Recovery)."
+    if [ -n "$NOPD" ]; then
+      echo "atualizando o XeGfx em uso: a versao nova entra no proximo boot"
     fi
     mkdir -p "$BASE"
     if [ ! -f "$BK/AuxiliaryKernelExtensions.kc" ]; then
@@ -113,8 +112,8 @@ case "$ACAO" in
     install -m 644 -o root -g wheel "$A/g15.xegfx.plist" "$LD" || falha "servico"
     monta "$EXT" com "$KC.g15-new" || falha "colecao"
     mv -f "$KC.g15-new" "$KC" || falha "troca da colecao"; sync; estado
-    if [ -n "$NOPD" ]; then echo; echo "Instalado. Reinicie pelo pendrive para testar; no proximo boot normal, confira o uso normal."
-    else echo; echo "Instalado e desligado. Agora reinicie SEM o pendrive e confira o uso normal antes de testar."; fi;;
+    if [ -n "$NOPD" ]; then echo; echo "Instalado. Reinicie para usar a versao nova."
+    else echo; echo "Instalado e desligado: so entra com a EFI do XeGfx. Reinicie com a EFI de agora e confira o uso normal antes de testar."; fi;;
   plugin)
     raiz; confere_pacote; confere_assina
     [ -d "$EXT/XeGfx.kext" ] || { echo "o XeGfx nao esta instalado: use instalar"; exit 1; }
