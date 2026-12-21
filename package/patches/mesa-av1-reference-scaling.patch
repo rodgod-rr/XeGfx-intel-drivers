@@ -1,0 +1,31 @@
+diff --git a/src/intel/vulkan/genX_cmd_video.c b/src/intel/vulkan/genX_cmd_video.c
+index feeabe9feb2..3e6c3252b14 100644
+--- a/src/intel/vulkan/genX_cmd_video.c
++++ b/src/intel/vulkan/genX_cmd_video.c
+@@ -1617,9 +1617,12 @@ anv_av1_decode_video_tile(struct anv_cmd_buffer *cmd_buffer,
+ 
+             ref_info[i + 1].idx = idx;
+             ref_info[i + 1].frame_type = std_ref_info->frame_type;
+-            ref_info[i + 1].frame_width = frameExtent.width;
+-            ref_info[i + 1].frame_height = frameExtent.height;
+-            ref_info[i + 1].coded_width = frameExtent.width;
++            /* The reference's own size (its picture resource's coded extent, the upscaled width): a reference of
++             * another size (spatial layers, a resolution change without a key frame) is scaled (7.11.3.3) */
++            const VkExtent2D ref_extent = frame_info->pReferenceSlots[j].pPictureResource->codedExtent;
++            ref_info[i + 1].frame_width = ref_extent.width;
++            ref_info[i + 1].frame_height = ref_extent.height;
++            ref_info[i + 1].coded_width = ref_extent.width;
+             /* Recover this reference's coded width from prev_refs */
+             if (vid->prev_refs[idx].coded_width)
+                ref_info[i + 1].coded_width = vid->prev_refs[idx].coded_width;
+@@ -2015,7 +2018,9 @@ anv_av1_decode_video_tile(struct anv_cmd_buffer *cmd_buffer,
+          seq_hdr->order_hint_bits_minus_1 + 1) {
+ 
+       const uint32_t cur_cw = ref_info[AV1_INTRA_FRAME].coded_width;
+-#define MFMV_SIZE_OK(R) (ref_info[(R)].coded_width == cur_cw)
++/* motion field projection only from a reference of the same size (7.9.2: MiRows and MiCols) */
++#define MFMV_SIZE_OK(R) (ref_info[(R)].coded_width == cur_cw && \
++                         ref_info[(R)].frame_height == ref_info[AV1_INTRA_FRAME].frame_height)
+ 
+       assert (seq_hdr->flags.enable_order_hint);
+ 

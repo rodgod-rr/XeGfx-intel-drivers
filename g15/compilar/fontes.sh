@@ -29,4 +29,6 @@ git -C "$S/xe-userland/drm" apply "$R/package/patches/libdrm-on-b97cbde.patch"
 # sandbox de app (QuickTime, Safari): libdrm acha os nos sem listar /dev/dri e, se abrir o no for negado, abre pelo XGDR (seletor 5); a Mesa fecha pelo libdrm
 git -C "$S/xe-userland/drm" apply "$R/package/patches/libdrm-dri-sandbox.patch"
 git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-drm-close-sandbox.patch"
+# AV1: cada referencia com o proprio tamanho (escala entre camadas espaciais / troca de resolucao sem quadro-chave)
+git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-av1-reference-scaling.patch"
 echo FIM
