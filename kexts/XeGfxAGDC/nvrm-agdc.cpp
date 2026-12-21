@@ -111,8 +111,8 @@ static int    gAgdcClientAck = 0;
 #endif
 static SInt64 gAgdcClientSet = 0;
 #ifdef NMX_XEGFX
-// <wtl> Switch for the extra 0x711 answers below (xegfxagdc_fbcapex=1 or debug.xegfx_agdc_fbcapex=1); off, the replies are
-// the plane-scaler one alone. The masks show which types WindowServer asked for (bit t = type t) and which we served. </wtl>
+// <wtl> Colour stages announced below, as a mask: 1 matrix, 2 gamma, 4 linearization (xegfxagdc_fbcapex=7 for all, or
+// debug.xegfx_agdc_fbcapex before WindowServer starts); 0, the replies are the plane-scaler one alone. The masks show which types WindowServer asked for (bit t = type t) and which we served. </wtl>
 static int    gAgdcFbcapex = 0;
 static int    gAgdcFbcapexAsked = 0, gAgdcFbcapexServed = 0;
 #endif
@@ -189,33 +189,28 @@ static void nvdaAgdcRescanForReply(IOService *pci)
 
 #ifdef NMX_XEGFX
 // <wtl>
-// 0x711 types 1 (colour matrix), 2 (gamma), 4 (linearization) and 8 (pipeline scaler) for framebuffer 0, entries as in
-// jwx29's meteor-lake-local fork of this driver (9721b2fd82, 49051fa92b). Needs K5 and the switch; the scaler caps
-// only advertise, XeGfxAccel does no scaling. Anything else goes on to nvdaK5Answer.
+// 0x711 types 1 (colour matrix), 2 (gamma) and 4 (linearization) for framebuffer 0, with the values Apple's Ice Lake
+// built-in panel answers. A stage is announced only when its bit is in the switch, because XeGfxAccel and XeGfxIntelFB
+// then have to apply it (nvXeColour, colourSet). Anything else goes on to nvdaK5Answer.
 // </wtl>
 static bool xegfxFbcapexAnswer(unsigned long *in, unsigned long inSize, unsigned long *out, unsigned long *outSize)
 {
     if (!in || !out || !outSize || inSize != sizeof(NVAGDCFBExtCap) || *outSize != sizeof(NVAGDCFBExtCap)) return false;
     const uint32_t idx = ((const NVAGDCFBExtCap *)in)->fbIndex, type = ((const NVAGDCFBExtCap *)in)->type;
     if (type < 32) OSBitOrAtomic(1u << type, (volatile UInt32 *)&gAgdcFbcapexAsked);
-    if (!gAgdcK5 || !gAgdcFbcapex || idx != 0 || (type != 1 && type != 2 && type != 4 && type != 8)) return false;
+    if (!gAgdcK5 || idx != 0 || (type != 1 && type != 2 && type != 4) || !(gAgdcFbcapex & type)) return false;
     NVAGDCFBExtCap *c = (NVAGDCFBExtCap *)out; nvk5_zero(c, sizeof *c);   // in may be out: idx and type are read already
     c->fbIndex = idx; c->type = type; c->count = 1;
     uint8_t *e = c->entry[0];
-    nvk5_put32(e, 0x000, 0x80004); nvk5_put32(e, 0x004, 1);   // plane 0
     if (type == 1) {
-        nvk5_put32(e, 0x010, 1); nvk5_put32(e, 0x024, 0xc0000000); nvk5_put32(e, 0x028, 0x40000000);   // floats -2.0 and 2.0
-    } else if (type == 2) {
-        nvk5_put32(e, 0x010, 0x200); nvk5_put32(e, 0x024, 0x3f800000); nvk5_put32(e, 0x028, 1024);   // 1024 entries, max 1.0
-    } else if (type == 4) {
-        nvk5_put32(e, 0x000, 0x00100000); nvk5_put32(e, 0x00c, 0x41855555);   // non-atomic apply period 16.67 ms
-        nvk5_put32(e, 0x010, 8); nvk5_put32(e, 0x024, 0x3f800000); nvk5_put32(e, 0x028, 1024);   // table type 8, max 1.0, 1024 entries
+        nvk5_put32(e, 0x000, 5); nvk5_put32(e, 0x010, 8); nvk5_put32(e, 0x020, 0x30700);
+        nvk5_put32(e, 0x024, 0xbf800000); nvk5_put32(e, 0x028, 0x3f800000);   // floats -1.0 and 1.0
     } else {
-        nvk5_put32(e, 0x000, 0xc5); nvk5_put32(e, 0x01c, 1);
-        nvk5_put32(e, 0x024, 64); nvk5_put32(e, 0x028, 64); nvk5_put32(e, 0x02c, 4096); nvk5_put32(e, 0x030, 4096);   // 64 and 4096, as he has them
-        nvk5_put32(e, 0x034, 0x301); nvk5_put32(e, 0x038, 2);
-        nvk5_put32(e, 0x1a4, 1); nvk5_put32(e, 0x1ac, 64); nvk5_put32(e, 0x1b0, 64); nvk5_put32(e, 0x1b4, 4096); nvk5_put32(e, 0x1b8, 4096);
-        nvk5_put32(e, 0x1bc, 0x301); nvk5_put32(e, 0x1c0, 2);
+        const bool g = type == 2;
+        nvk5_put32(e, 0x000, g ? 0x101001 : 0x100001); nvk5_put32(e, 0x004, g ? 3 : 2);
+        nvk5_put32(e, 0x00c, g ? 0x41855555 : 0x41055555);   // applied within 16.67 or 8.33 ms
+        nvk5_put32(e, 0x010, g ? 0x10 : 8);
+        nvk5_put32(e, 0x024, 0x3f800000); nvk5_put32(e, 0x028, 1024);         // 0 to 1.0, 1024 entries
     }
     OSBitOrAtomic(1u << type, (volatile UInt32 *)&gAgdcFbcapexServed);
     return true;
@@ -385,7 +380,7 @@ SYSCTL_INT (_debug, OID_AUTO, nvrmfb_agdc_client_ack, CTLFLAG_RW | CTLFLAG_LOCKE
 SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_agdc_client_set, CTLFLAG_RD | CTLFLAG_LOCKED, &gAgdcClientSet, "0x2001 client-set calls accepted");
 #ifdef NMX_XEGFX
 SYSCTL_INT (_debug, OID_AUTO, xegfx_agdc_bgra, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &nvk5_bgra, 0, "1 = the plane-scaler answer says the plane shows BGRA (boot-arg xegfxagdc_bgra sets it at load; asked at login and mode changes)");
-SYSCTL_INT (_debug, OID_AUTO, nvrmfb_agdc_fbcapex, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gAgdcFbcapex, 0, "1 = also answer 0x711 types 1, 2, 4, 8 (needs K5; boot-arg xegfxagdc_fbcapex sets it at load)");
+SYSCTL_INT (_debug, OID_AUTO, nvrmfb_agdc_fbcapex, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gAgdcFbcapex, 0, "colour stages announced: 1 matrix, 2 gamma, 4 linearization (needs K5; boot-arg xegfxagdc_fbcapex sets it at load)");
 SYSCTL_INT (_debug, OID_AUTO, nvrmfb_agdc_fbcapex_asked, CTLFLAG_RD | CTLFLAG_LOCKED, &gAgdcFbcapexAsked, 0, "bit t = a 0x711 request named type t");
 SYSCTL_INT (_debug, OID_AUTO, nvrmfb_agdc_fbcapex_served, CTLFLAG_RD | CTLFLAG_LOCKED, &gAgdcFbcapexServed, 0, "bit t = a 0x711 request for type t answered by the fbcapex switch");
 #endif
@@ -448,7 +443,7 @@ bool NVDAGDCLoader::start(IOService *provider)
     if (!IOService::start(provider)) return false;
 #ifdef NMX_XEGFX
     { int v = 0; if (PE_parse_boot_argn("xegfxagdc_bgra", &v, sizeof v)) nvk5_bgra = v != 0; }
-    { int v = 0; if (PE_parse_boot_argn("xegfxagdc_fbcapex", &v, sizeof v)) gAgdcFbcapex = v != 0; }   // <wtl> A/B switch, off by default </wtl>
+    { int v = 0; if (PE_parse_boot_argn("xegfxagdc_fbcapex", &v, sizeof v)) gAgdcFbcapex = v & 7; }   // <wtl> A/B switch, off by default </wtl>
 #endif
     nvdaAgdcInstallSysctl(); FBLOG("loaded; idle until `sysctl debug.%s=1`", sysctl__debug_nvrmfb_agdc.oid_name); return true;
 }

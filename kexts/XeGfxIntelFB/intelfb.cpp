@@ -16,6 +16,7 @@
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLocks.h>
 
+#include "xefb_colour.h"
 #define XIFBLOG(fmt, ...) IOLog("XeGfxIntelFB: " fmt "\n", ##__VA_ARGS__)
 
 // Boot guard as in NMIntelFB: each start counts in NVRAM, 120 s of uptime after start clears it, and two counted starts
@@ -292,6 +293,12 @@ static bool xifbTimingFromPipe(uint32_t meas, uint32_t *t)
 #define XIFB_CUR_SAGV  0x70158
 #define XIFB_CUR_BUF   0x7017c
 #define XIFB_P1_BUF    0x7027c
+#define XIFB_GAMMA_MODE 0x4a480                      // bit 31 linearization, bit 30 gamma, 1:0 = 1: 1024 entries of 10 bits
+#define XIFB_PAL_INDEX  0x4a400                      // bit 15 auto-increment; data at +4
+#define XIFB_PAL_MAX    0x4a410                      // gamma above 1.0: three groups of r, g, b at +0, +0x10, +0x20
+#define XIFB_PRE_INDEX  0x4a484                      // bit 10 auto-increment; data at +4
+#define XIFB_CSC_COEFF  0x49010                      // six registers, then before-offsets at +0x20 and after-offsets at +0x30
+#define XIFB_CSC_MODE   0x49028                      // bit 31: matrix on
 #define XIFB_P1_SURF   0x7019c
 // PLANE_CTL_1_A, PLANE_STRIDE_1_A and PLANE_SIZE_1_A (i915 intel_display_regs.h; same offsets as REG_PLANE_*_1A in
 // shim/include/xg_fbreloc.h). Used only to find where the firmware framebuffer ends.
@@ -1610,8 +1617,64 @@ public:
         // unless nowait is set: then it only arms, and "xgScanoutLive" (uint32_t *) says whether the last arm is live.
         // Busy: the previous arm has not landed yet. Not ready: a mode change or display sleep holds the GOP's surface.
         if (fn && fn->isEqualTo("xgScanoutFlip")) return scanoutFlip((uint64_t)(uintptr_t)a, (uint32_t)(uintptr_t)b, c == nullptr);
+        // "xgPipeColour" (const xefb_colour *): linearization, matrix and gamma of pipe A, all three replaced
+        if (fn && a && fn->isEqualTo("xgPipeColour")) return colourSet((const xefb_colour *)a);
         if (fn && a && fn->isEqualTo("xgScanoutLive")) { *(uint32_t *)a = fR ? scanoutLive() : 1; return kIOReturnSuccess; }
         return IONDRVFramebuffer::callPlatformFunction(fn, wait, a, b, c, d);
+    }
+    // The pipe's colour stages, as i915 programs them on display 11 to 13 (icl_load_luts, ilk_update_pipe_csc). Nothing
+    // is written until the first table or matrix that does something; from then on the last one is kept and written
+    // again after the pipe has been off. The gamma table has 1024 entries of 10 bits, the linearization 33 of 16 (one
+    // curve for the three colours: the hardware has no more) and two for input above 1.0.
+    xefb_colour *fCol = nullptr; uint32_t fGmBoot = 0, fCscBoot = 0; bool fColOn = false;
+    static int gColSets, gColFlags, gColUs;
+    void colourWrite() {   // flipLock held
+        const xefb_colour *c = fCol; const uint64_t t0 = mach_absolute_time();
+        uint32_t gm = fGmBoot & ~0xc0000003u, cm = fCscBoot & ~(1u << 31);
+        if (c->flags & XEFB_COL_PRE) {
+            wr(XIFB_PRE_INDEX, 0); wr(XIFB_PRE_INDEX, 1u << 10);
+            for (uint32_t i = 0; i < 33; i++) wr(XIFB_PRE_INDEX + 4, xefb_lut_at(c->pre, c->preN, 1, i, 33));
+            wr(XIFB_PRE_INDEX + 4, 1u << 16); wr(XIFB_PRE_INDEX + 4, 1u << 16);
+            wr(XIFB_PRE_INDEX, 0); gm |= 1u << 31;
+        }
+        if (c->flags & XEFB_COL_POST) {
+            wr(XIFB_PAL_INDEX, 0); wr(XIFB_PAL_INDEX, 1u << 15);
+            for (uint32_t i = 0; i < 1024; i++) wr(XIFB_PAL_INDEX + 4, xefb_lut10(c->post, c->postN, i));
+            wr(XIFB_PAL_INDEX, 0);
+            for (uint32_t g = 0; g < 3; g++) for (uint32_t k = 0; k < 3; k++) wr(XIFB_PAL_MAX + g * 0x10 + k * 4, 1u << 16);
+            gm |= 1u << 30 | 1u;
+        }
+        if (c->flags & XEFB_COL_CSC) {
+            for (uint32_t r = 0; r < 3; r++) {
+                const uint32_t *m = c->m + r * 4;
+                wr(XIFB_CSC_COEFF + r * 8, xefb_csc_coeff(m[0]) << 16 | xefb_csc_coeff(m[1]));
+                wr(XIFB_CSC_COEFF + r * 8 + 4, xefb_csc_coeff(m[2]) << 16);
+                wr(XIFB_CSC_COEFF + 0x20 + r * 4, 0); wr(XIFB_CSC_COEFF + 0x30 + r * 4, xefb_csc_off(m[3]));
+            }
+            cm |= 1u << 31;
+        }
+        wr(XIFB_GAMMA_MODE, gm); wr(XIFB_CSC_MODE, cm);
+        wr(XIFB_P1_SURF, rd(XIFB_P1_SURF));   // latches at the next vblank, and makes a panel in self refresh fetch again
+        uint64_t ns = 0; absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns); gColUs = (int)(ns / 1000);
+    }
+    IOReturn colourSet(const xefb_colour *n) {
+        if (!fR || n->preN > XEFB_LUT_MAX || n->postN > XEFB_LUT_MAX) return kIOReturnBadArgument;
+        if (((n->flags & XEFB_COL_PRE) && n->preN < 2) || ((n->flags & XEFB_COL_POST) && n->postN < 2)) return kIOReturnBadArgument;
+        IOLock *l = flipLock(); if (!l) return kIOReturnNoMemory;
+        if (!fCol && !n->flags) return kIOReturnSuccess;
+        xefb_colour *fresh = fCol ? nullptr : (xefb_colour *)IOMalloc(sizeof *fresh);
+        if (!fCol && !fresh) return kIOReturnNoMemory;
+        IOLockLock(l);
+        if (!fCol) { fGmBoot = rd(XIFB_GAMMA_MODE); fCscBoot = rd(XIFB_CSC_MODE); fCol = fresh; fresh = nullptr; }
+        bcopy(n, fCol, sizeof *fCol); fColOn = true; gColFlags = (int)n->flags;
+        const bool now = !fFlipHold && !fWsAsleep && fPwrState >= 2;   // else when the pipe is back
+        if (now) colourWrite();
+        IOLockUnlock(l);
+        if (fresh) IOFree(fresh, sizeof *fresh);
+        if (gColSets++ < 12) XIFBLOG("colour: linearization %u, gamma %u, matrix %s%s, %d us (GAMMA_MODE %08x, CSC_MODE %08x)",
+            n->flags & XEFB_COL_PRE ? n->preN : 0, n->flags & XEFB_COL_POST ? n->postN : 0, n->flags & XEFB_COL_CSC ? "on" : "off",
+            now ? "" : " (kept for when the pipe is back)", gColUs, rd(XIFB_GAMMA_MODE), rd(XIFB_CSC_MODE));
+        return kIOReturnSuccess;
     }
     uint32_t fGopSurf = 0, fGopStride = 0, fArmedSurf = 0; bool fFlipped = false, fFlipHold = false;
     IOLock *fFlipLock = nullptr;
@@ -1663,6 +1726,7 @@ public:
         if (!l) return;
         IOLockLock(l);
         fFlipHold = on;
+        if (!on && fColOn) colourWrite();   // the pipe was off or changed mode
         const bool back = on && fFlipped;
         // With flips nobody has written there since boot, so it still held the boot logo with its bar half way. Black
         // instead; a copied frame that follows comes after this, since the flip it replaces is refused under this lock.
@@ -1937,6 +2001,10 @@ public:
 OSDefineMetaClassAndStructors(XeGfxIntelFramebuffer, IONDRVFramebuffer)
 XeGfxIntelFramebuffer *XeGfxIntelFramebuffer::gFb;
 int XeGfxIntelFramebuffer::gDownWaitMs = 2000;
+int XeGfxIntelFramebuffer::gColSets, XeGfxIntelFramebuffer::gColFlags, XeGfxIntelFramebuffer::gColUs;
+SYSCTL_INT(_debug, OID_AUTO, xefb_colour_sets, CTLFLAG_RD | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gColSets, 0, "times the pipe's colour stages were set");
+SYSCTL_INT(_debug, OID_AUTO, xefb_colour_flags, CTLFLAG_RD | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gColFlags, 0, "in use: 1 linearization, 2 gamma, 4 matrix");
+SYSCTL_INT(_debug, OID_AUTO, xefb_colour_us, CTLFLAG_RD | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gColUs, 0, "last write of the colour stages, us");
 SYSCTL_INT(_debug, OID_AUTO, xefb_down_wait_ms, CTLFLAG_RW | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gDownWaitMs, 0,
            "longest wait, ms, for WindowServer to blank the display before the framebuffer powers down (0: no wait)");
 int XeGfxIntelFramebuffer::powerCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
@@ -2003,6 +2071,7 @@ void XeGfxIntelFramebuffer::powerStart()
     sysctl_register_oid(&sysctl__debug_xefb_power); sysctl_register_oid(&sysctl__debug_xefb_power_info); sysctl_register_oid(&sysctl__debug_xefb_reg);
     sysctl_register_oid(&sysctl__debug_xefb_sleep_info); sysctl_register_oid(&sysctl__debug_xefb_panel_test);
     sysctl_register_oid(&sysctl__debug_xefb_down_wait_ms);
+    sysctl_register_oid(&sysctl__debug_xefb_colour_sets); sysctl_register_oid(&sysctl__debug_xefb_colour_flags); sysctl_register_oid(&sysctl__debug_xefb_colour_us);
     uint32_t v = 0;
     if (PE_parse_boot_argn("xeintelfbpower", &v, sizeof v) && v) { const IOReturn e = powerSet(v); XIFBLOG("power: xeintelfbpower=%x gives 0x%x", v, e); }
 }

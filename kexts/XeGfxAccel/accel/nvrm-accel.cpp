@@ -1524,6 +1524,15 @@ public:
     unsigned int        getPixelFormat() const;
     unsigned int        getSurfaceID() const;
 };
+// a table's floats are read as their bits: no floating point here
+struct IOAccelDisplayPipeColorMatrix { unsigned int m[12]; };        // three rows of r, g, b, offset
+class IOAccelDisplayPipeGammaTable2 {
+public:
+    unsigned int getTableCount() const;
+    void getTableEntry(unsigned int, float *, float *, float *) const;
+};
+class IOAccelDisplayPipePreCSCLinearizationVID;
+class IOAccelDisplayPipePostCSCGammaVID;
 class IOAccelDisplayPipeTransaction2 {
 public:
     IOSurface *getPlaneIOSurface(unsigned int, unsigned int) const;
@@ -1531,6 +1540,12 @@ public:
     unsigned long long getTransactionOptions() const;
     unsigned long long getPlaneTransactionOptions(unsigned int) const;
     unsigned long long getTransactionDirtyBits() const;
+    // what a transaction does not change, the family copies from the pipe's state, so these always answer what is in force
+    IOAccelDisplayPipeColorMatrix  getPipeColorMatrix() const;
+    IOAccelDisplayPipeGammaTable2 *getPipePreGammaTable() const;
+    IOAccelDisplayPipeGammaTable2 *getPipePostGammaTable() const;
+    IOAccelDisplayPipePreCSCLinearizationVID *getPipePreCSCLinearizationVID() const;
+    IOAccelDisplayPipePostCSCGammaVID        *getPipePostCSCGammaVID() const;
 };
 
 static int    gNvIop = 0;
@@ -1912,6 +1927,7 @@ SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_async_slow, CTLFLAG_RD | CTLFLAG_LO
 SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_async_lost, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXeSwapLost, "worker frames that did not reach the panel");
 extern struct sysctl_oid sysctl__debug_xeaccel_flip_test, sysctl__debug_xeaccel_flip_test_ok, sysctl__debug_xeaccel_flip_test_refused;
 extern struct sysctl_oid sysctl__debug_xeaccel_iop_xe_flip, sysctl__debug_xeaccel_iop_xe_flip_ok, sysctl__debug_xeaccel_iop_xe_flip_fallback, sysctl__debug_xeaccel_iop_xe_flip_busy, sysctl__debug_xeaccel_iop_xe_flip_us, sysctl__debug_xeaccel_iop_xe_flip_us_max;
+extern struct sysctl_oid sysctl__debug_xeaccel_colour, sysctl__debug_xeaccel_colour_vid, sysctl__debug_xeaccel_colour_err, sysctl__debug_xeaccel_colour_dirty;
 static void nvXeFlipHome(IOService *fb);
 static int gIopXeFlip = 1;   // on by default since 032xeflip passed (19/12); boot-arg -xegfxnoflip starts with it off
 static void nvXeVblSysctls(void)
@@ -1932,7 +1948,7 @@ static void nvXeVblSysctls(void)
     sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_async); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_async_us); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_async_us_max); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_async_ok); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_async_slow);
     sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_queue_waits); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_queue_timeouts); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_queue_us_max); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_async_stuck); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_async_lost);
     sysctl_register_oid(&sysctl__debug_xeaccel_iop_vbl_spin_us); sysctl_register_oid(&sysctl__debug_xeaccel_iop_vbl_late);
-    sysctl_register_oid(&sysctl__debug_xeaccel_mmio_addr);     sysctl_register_oid(&sysctl__debug_xeaccel_mmio_win); sysctl_register_oid(&sysctl__debug_xeaccel_fb_pat); sysctl_register_oid(&sysctl__debug_xeaccel_flip_test); sysctl_register_oid(&sysctl__debug_xeaccel_flip_test_ok); sysctl_register_oid(&sysctl__debug_xeaccel_flip_test_refused); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_flip); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_flip_ok); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_flip_fallback); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_flip_busy); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_flip_us); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_flip_us_max); sysctl_register_oid(&sysctl__debug_xeaccel_dpcd_addr); sysctl_register_oid(&sysctl__debug_xeaccel_dpcd);
+    sysctl_register_oid(&sysctl__debug_xeaccel_mmio_addr);     sysctl_register_oid(&sysctl__debug_xeaccel_mmio_win); sysctl_register_oid(&sysctl__debug_xeaccel_fb_pat); sysctl_register_oid(&sysctl__debug_xeaccel_flip_test); sysctl_register_oid(&sysctl__debug_xeaccel_flip_test_ok); sysctl_register_oid(&sysctl__debug_xeaccel_flip_test_refused); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_flip); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_flip_ok); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_flip_fallback); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_flip_busy); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_flip_us); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_flip_us_max); sysctl_register_oid(&sysctl__debug_xeaccel_colour); sysctl_register_oid(&sysctl__debug_xeaccel_colour_vid); sysctl_register_oid(&sysctl__debug_xeaccel_colour_err); sysctl_register_oid(&sysctl__debug_xeaccel_colour_dirty); sysctl_register_oid(&sysctl__debug_xeaccel_dpcd_addr); sysctl_register_oid(&sysctl__debug_xeaccel_dpcd);
 }
 static uint64_t nvXeUs(uint64_t t0) { uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns); return ns / 1000; }
 // Waits (at most 25 ms) until the transcoder showing an h-line mode is in vblank. Read-only: TRANSCONF, TRANS_VTOTAL
@@ -2335,6 +2351,46 @@ SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_flip_fallback, CTLFLAG_RD | CTLFLAG
 SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_flip_busy, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gCntXeFlipBusy, "flips not live after 50 ms, or found still landing");
 SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_xe_flip_us, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeFlipUs, 0, "last flip, arm to PLANE_SURFLIVE, us");
 SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_xe_flip_us_max, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeFlipUsMax, 0, "longest flip, us (write 0 to reset)");
+// Colour the display pipe is asked to apply (it is only asked when XeGfxAGDC announces the stages: xegfxagdc_colour).
+// Dirty bits: 0x20 linearization, 0x40 matrix, 0x80 gamma, 0x200 and 0x400 the same two tables in a newer form that is
+// counted, not applied. Runs on the pipe's work loop, before the frame of the same transaction.
+#include "../../XeGfxIntelFB/xefb_colour.h"
+static int gXeColVid = 0, gXeColErr = 0; static SInt64 gCntXeCol; static unsigned gXeColDirty;
+SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_colour, CTLFLAG_RD | CTLFLAG_LOCKED, &gCntXeCol, "transactions that changed the pipe's colour stages");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_colour_vid, CTLFLAG_RD | CTLFLAG_LOCKED, &gXeColVid, 0, "colour tables that came in the form not applied");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_colour_err, CTLFLAG_RD | CTLFLAG_LOCKED, &gXeColErr, 0, "last error setting the colour stages");
+SYSCTL_UINT(_debug, OID_AUTO, xeaccel_colour_dirty, CTLFLAG_RD | CTLFLAG_LOCKED, &gXeColDirty, 0, "colour bits seen in transactions so far");
+static unsigned nvXeColTable(const IOAccelDisplayPipeGammaTable2 *t, uint32_t (*to)[3])
+{
+    const unsigned n = t ? t->getTableCount() : 0;
+    if (n < 2 || n > XEFB_LUT_MAX) return 0;
+    for (unsigned i = 0; i < n; i++) t->getTableEntry(i, (float *)&to[i][0], (float *)&to[i][1], (float *)&to[i][2]);
+    return n;
+}
+static void nvXeColour(IOService *fb, const IOAccelDisplayPipeTransaction2 *txn)
+{
+    const unsigned d = (unsigned)txn->getTransactionDirtyBits() & 0x6e0u;
+    if (!d) return;
+    static xefb_colour *c;      // kept: the pipe's work loop serialises this
+    static const OSSymbol *fn;
+    OSAddAtomic64(1, &gCntXeCol); gXeColDirty |= d;
+    if (d & 0x600) { gXeColVid++; if (gXeColVid <= 4) ALOG("iop: colour table in the newer form (bits %#x), not applied", d); }
+    if (!(d & 0xe0)) return;
+    if (!c) c = (xefb_colour *)IOMalloc(sizeof *c);
+    if (!fn) fn = OSSymbol::withCStringNoCopy("xgPipeColour");
+    if (!c || !fn) { gXeColErr = (int)kIOReturnNoMemory; return; }
+    c->flags = 0;
+    if ((c->preN = nvXeColTable(txn->getPipePreGammaTable(), c->pre))) c->flags |= XEFB_COL_PRE;
+    if ((c->postN = nvXeColTable(txn->getPipePostGammaTable(), c->post))) c->flags |= XEFB_COL_POST;
+    const IOAccelDisplayPipeColorMatrix m = txn->getPipeColorMatrix();
+    bool any = false; for (unsigned i = 0; i < 12; i++) { c->m[i] = m.m[i]; any |= (m.m[i] & 0x7fffffffu) != 0; }
+    if (any && !xefb_csc_identity(c->m)) c->flags |= XEFB_COL_CSC;      // all zero: never set
+    const IOReturn r = fb->callPlatformFunction(fn, false, c, nullptr, nullptr, nullptr);
+    if (r != kIOReturnSuccess) gXeColErr = (int)r;
+    static int logs;
+    if (logs < 12) { logs++; ALOG("iop: colour bits %#x: linearization %u, gamma %u (first %08x last %08x), matrix %08x %08x %08x / %08x %08x %08x / %08x %08x %08x + %08x %08x %08x -> 0x%x", d,
+        c->preN, c->postN, c->postN ? c->post[0][1] : 0, c->postN ? c->post[c->postN - 1][1] : 0, c->m[0], c->m[1], c->m[2], c->m[4], c->m[5], c->m[6], c->m[8], c->m[9], c->m[10], c->m[3], c->m[7], c->m[11], (unsigned)r); }
+}
 static void nvXeSwapRun(void *, void *)
 {
     NVDisplayPipe *pipe = gXeSwap.pipe; IOService *fb = gXeSwap.fb; IOSurface *s = gXeSwap.s;
@@ -2386,6 +2442,9 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
     IOService *fb = a ? a->pipeFramebuffer(this, &head) : nullptr;
     if (!fb) NVIOP_FAIL(kIOReturnNotAttached, "no accelerator, or pipe %p drives a framebuffer that is none of ours", this);
 
+#ifdef NMX_XEGFX
+    if (head == 4) nvXeColour(fb, txn);
+#endif
     IOSurface *s  = txn->getPlaneIOSurface(0, 0);
     OSObject  *ro = txn->getPlaneResource(0, 0);
     if (!s && !ro) { OSAddAtomic64(1, &gCntIopEmpty); return kIOReturnSuccess; }
