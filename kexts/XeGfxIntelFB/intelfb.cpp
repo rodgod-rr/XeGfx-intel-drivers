@@ -201,6 +201,24 @@ static void xifbTimingRecord(const uint8_t *d, uint32_t *t)
     t[NVK5_T_REFRESH_MHZ] = (uint32_t)((uint64_t)clk * 1000 / ((uint64_t)(ha + hb) * (va + vb)));
     t[NVK5_T_HSYNCPOS] = separate && (d[17] & 0x02); t[NVK5_T_VSYNCPOS] = separate && (d[17] & 0x04);
 }
+// The same record from what transcoder A is running, for a panel whose EDID has no detailed timing within 2 % of the
+// measured rate (an ADL-P panel measured 58.48 Hz with no match, issue #1): without a record XeGfxAGDC cannot answer
+// CoreDisplay's link query and WindowServer never presents. The pixel clock comes from the measured rate.
+static bool xifbTimingFromPipe(uint32_t meas, uint32_t *t)
+{
+    if (!meas || !(xr(0x70008) & (1u << 31))) return false;               // TRANSCONF A enabled
+    const uint32_t h = xr(0x60000), hs = xr(0x60008), v = xr(0x6000c), vs = xr(0x60014), func = xr(0x60400);
+    const uint32_t ha = (h & 0x1fff) + 1, ht = (h >> 16 & 0x1fff) + 1, hss = (hs & 0x1fff) + 1, hse = (hs >> 16 & 0x1fff) + 1;
+    const uint32_t va = (v & 0x1fff) + 1, vt = (v >> 16 & 0x1fff) + 1, vss = (vs & 0x1fff) + 1, vse = (vs >> 16 & 0x1fff) + 1;
+    const uint64_t clk = ((uint64_t)meas * ht * vt) >> 16;
+    if (!clk || clk > 0xffffffffull) return false;
+    t[NVK5_T_TAG] = NVK5_TIMING_TAG; t[NVK5_T_PCLK] = (uint32_t)clk;
+    t[NVK5_T_HVIS] = ha; t[NVK5_T_HSS] = hss; t[NVK5_T_HSE] = hse; t[NVK5_T_HTOT] = ht;
+    t[NVK5_T_VVIS] = va; t[NVK5_T_VSS] = vss; t[NVK5_T_VSE] = vse; t[NVK5_T_VTOT] = vt;
+    t[NVK5_T_REFRESH_MHZ] = (uint32_t)(((uint64_t)meas * 1000) >> 16);
+    t[NVK5_T_HSYNCPOS] = (func >> 16) & 1; t[NVK5_T_VSYNCPOS] = (func >> 17) & 1;        // TRANS_DDI_PHSYNC / PVSYNC
+    return nvk5_timing_bad(t, NVK5_TIMING_WORDS * sizeof(uint32_t)) == 0;
+}
 
 
 // Hardware cursor on pipe A's cursor plane. Without one IOFramebuffer draws a software cursor, every move damages a
@@ -1674,14 +1692,18 @@ public:
                     uint32_t meas = xifbMeasureHz();
                     const uint8_t *dtd = nullptr;
                     fHz16 = fEdidLen ? xifbSnapHz(fEdid, fEdidLen, meas, &dtd) : meas;
-                    if (dtd) {
-                        uint32_t t[NVK5_TIMING_WORDS];
-                        xifbTimingRecord(dtd, t);
+                    uint32_t t[NVK5_TIMING_WORDS] = {};
+                    int nopipe = 0;
+                    const bool pipe = !dtd && !PE_parse_boot_argn("-xeintelfbnopipetiming", &nopipe, sizeof nopipe) &&
+                                      xifbTimingFromPipe(meas, t);
+                    if (pipe) XIFBLOG("no EDID timing within 2 %% of the measured rate: timing from transcoder A");
+                    if (dtd || pipe) {
+                        if (dtd) xifbTimingRecord(dtd, t);
                         bcopy(t, fT, sizeof fT);
                         int novbl = 0;
                         fTimingOk = !PE_parse_boot_argn("-xeintelfbnovbl", &novbl, sizeof novbl) && t[NVK5_T_PCLK] != 0;
                         if (OSData *rec = OSData::withBytes(t, sizeof t)) { setProperty("NVRMTiming", rec); rec->release(); }
-                        XIFBLOG("timing from EDID: %ux%u total %ux%u pixel clock %u", t[NVK5_T_HVIS], t[NVK5_T_VVIS],
+                        XIFBLOG("timing from %s: %ux%u total %ux%u pixel clock %u", dtd ? "EDID" : "transcoder A", t[NVK5_T_HVIS], t[NVK5_T_VVIS],
                                 t[NVK5_T_HTOT], t[NVK5_T_VTOT], t[NVK5_T_PCLK]);
                     }
                     XIFBLOG("refresh measured %u.%02u Hz, reported %u.%02u Hz", meas >> 16, ((meas & 0xffff) * 100) >> 16,
