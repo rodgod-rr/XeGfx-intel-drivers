@@ -19,5 +19,7 @@ xcrun swiftc -O -o "$O/h264ref" tools/h264ref.swift
 xcrun clang $CF -o "$O/xehevctest" tools/xehevctest.c $HEVC
 xcrun clang $CF -o "$O/xeav1test" tools/xeav1test.c $AV1 src/xevk.c
 xcrun swiftc -O -o "$O/hevcref" tools/hevcref.swift
+xcrun clang $CF -o "$O/xeenctest" tools/xeenctest.c src/xeenc.c
+xcrun swiftc -O -o "$O/encpsnr" tools/encpsnr.swift
 xcrun clang $CF -fobjc-arc -o "$O/xevtmovtest" tools/xevtmovtest.m $VTSRC $FW -framework AVFoundation -framework Foundation
 echo "built: $O/xeh264test $O/xevp9test $O/h264ref $O/libnmxvt.dylib $O/xevttest"
