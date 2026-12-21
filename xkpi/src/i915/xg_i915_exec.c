@@ -336,6 +336,26 @@ xg_i915_freq(char *buf, unsigned long len)
 	return (0);
 }
 
+/* XeGfxAccel's floor while the desktop's frames are late: mhz 0 only reads. *was = the minimum before, *top = RP0 (MHz) */
+int
+xg_i915_gt_min(unsigned int mhz, unsigned int *was, unsigned int *top)
+{
+	struct drm_i915_private *i915;
+	struct pci_dev *pdev;
+	struct intel_rps *rps;
+	int err = 0;
+
+	if ((i915 = xg_i915_find(&pdev)) == NULL)
+		return (-ENODEV);
+	rps = &to_gt(i915)->rps;
+	*was = intel_rps_get_min_frequency(rps);
+	*top = intel_rps_get_rp0_frequency(rps);
+	if (mhz)
+		err = intel_rps_set_min_frequency(rps, mhz);
+	pci_dev_put(pdev);
+	return (err);
+}
+
 /* which: 0 min, 1 max, 2 boost (MHz), as writing min_freq_mhz, max_freq_mhz, boost_freq_mhz */
 int
 xg_i915_set_freq(int which, unsigned int mhz)

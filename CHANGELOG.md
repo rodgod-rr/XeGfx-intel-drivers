@@ -17,6 +17,9 @@ Booted on the G15 on 2026-12-21 in hybrid mode, in discrete-only mode, and back 
 - The boot logo no longer shows for a moment when the refresh rate changes: the firmware's surface is cleared first.
 - Cursor: large images (shake to locate) alternate between two halves of a memory twice the size, and wait for the display to
   leave the one they take; with one, the zooming cursor showed parts of two images (issue #1). Built, not booted yet.
+- Switches to measure, both off by default: `debug.xeaccel_boost=1` raises the GPU's minimum clock while WindowServer's
+  composites are late (4 ms or more) and lowers it 200 ms after the last one; `debug.xegfx_agdc_bgra=1` (boot-arg
+  `xegfxagdc_bgra=1`) tells CoreDisplay that the plane shows BGRA, which should save a full-screen pass per frame.
 - `g15/compilar/fontes.sh` fetches everything by itself, firmware included.
 - `g15/compilar/ferramentas.sh` builds the tools Mesa needs (LLVM, mesa_clc, meson) without Homebrew.
 

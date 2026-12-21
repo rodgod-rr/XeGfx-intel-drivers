@@ -2701,6 +2701,64 @@ static unsigned nvXeSurfMark(unsigned int id, bool pending)
     return 0;
 }
 #endif
+#ifdef NMX_XEGFX
+// GPU clock floor while the desktop's frames are late. WindowServer's composites are waited for here, not on an i915 fence,
+// so i915's own wait boost never runs and the GuC keeps the clock low for a load that comes in short bursts. A composite
+// that took boost_us or more raises the minimum clock; it goes back boost_hold_ms after the last late one. The thread call
+// is the only one that changes the clock. (Idea seen in the ArrowWhatever and cnkzlyr forks; written from scratch.)
+static int gXeBoostOn = 0, gXeBoostUs = 4000, gXeBoostHoldMs = 200, gXeBoostMhz = 0;
+static volatile int gXeBoostNow;                  // MHz of the floor in force, 0 = none
+static SInt64 gCntXeBoosts, gCntXeBoostLate;
+static struct thread_call *gXeBoostCall;
+static volatile SInt32 gXeBoostBusy;              // the call is scheduled or running
+static volatile uint64_t gXeBoostUntil;
+static int nvXeGtMin(unsigned mhz, unsigned *was, unsigned *top)
+{
+    IOService *res = nvXeResident(); int err = ENXIO;
+    const OSSymbol *sym = OSSymbol::withCStringNoCopy("xgGtMin");
+    if (res && sym && res->callPlatformFunction(sym, false, (void *)(uintptr_t)mhz, was, top, &err) != kIOReturnSuccess) err = ENXIO;
+    if (sym) sym->release();
+    return err;
+}
+static void nvXeBoostRun(void *, void *)
+{
+    static unsigned saved;
+    unsigned was = 0, top = 0;
+    const uint64_t until = __atomic_load_n(&gXeBoostUntil, __ATOMIC_ACQUIRE);
+    if (gXeBoostOn && mach_absolute_time() < until) {
+        if (!gXeBoostNow && !nvXeGtMin(0, &was, &top) && top) {
+            const unsigned want = gXeBoostMhz > 0 && (unsigned)gXeBoostMhz < top ? (unsigned)gXeBoostMhz : top;
+            if (want > was) {
+                saved = was;
+                if (!nvXeGtMin(want, &was, &top)) { gXeBoostNow = (int)want; OSAddAtomic64(1, &gCntXeBoosts); }
+            }
+        }
+        if (gXeBoostNow) { thread_call_enter_delayed(gXeBoostCall, until); return; }
+    } else if (gXeBoostNow) {
+        // back to what it was, unless someone wrote another minimum meanwhile; a refusal is tried again in a second
+        if (!nvXeGtMin(0, &was, &top) && (was != (unsigned)gXeBoostNow || !nvXeGtMin(saved, &was, &top))) gXeBoostNow = 0;
+        else { uint64_t dl; clock_interval_to_deadline(1, kSecondScale, &dl); thread_call_enter_delayed(gXeBoostCall, dl); return; }
+    }
+    __atomic_store_n(&gXeBoostBusy, 0, __ATOMIC_RELEASE);
+}
+static void nvXeBoostNote(uint64_t us)
+{
+    if (!gXeBoostOn || us < (uint64_t)(gXeBoostUs > 500 ? gXeBoostUs : 500)) return;
+    OSAddAtomic64(1, &gCntXeBoostLate);
+    uint64_t until; clock_interval_to_deadline((uint32_t)(gXeBoostHoldMs > 20 ? (gXeBoostHoldMs < 5000 ? gXeBoostHoldMs : 5000) : 20), kMillisecondScale, &until);
+    __atomic_store_n(&gXeBoostUntil, until, __ATOMIC_RELEASE);
+    if (!OSCompareAndSwap(0, 1, &gXeBoostBusy)) return;
+    if (!gXeBoostCall) gXeBoostCall = thread_call_allocate(nvXeBoostRun, nullptr);
+    if (gXeBoostCall) thread_call_enter(gXeBoostCall); else __atomic_store_n(&gXeBoostBusy, 0, __ATOMIC_RELEASE);
+}
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_boost, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeBoostOn, 0, "1 = raise the GPU's minimum clock while composites are late (0 = off, the default)");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_boost_us, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeBoostUs, 0, "a composite waited for this long is late, us");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_boost_hold_ms, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeBoostHoldMs, 0, "the floor stays this long after the last late composite, ms");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_boost_mhz, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeBoostMhz, 0, "the floor, MHz (0 = the GPU's top clock)");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_boost_now, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, (int *)&gXeBoostNow, 0, "the floor in force, MHz (0 = none)");
+NVACCEL_CNT(xeaccel_boosts,     gCntXeBoosts,    "times the floor was raised");
+NVACCEL_CNT(xeaccel_boost_late, gCntXeBoostLate, "composites that were late");
+#endif
 static bool nvSurfWaitReady(unsigned int id, unsigned waitMs)
 {
     IOLock *l = gSurfPendLock;
@@ -2722,6 +2780,9 @@ static bool nvSurfWaitReady(unsigned int id, unsigned waitMs)
         uint64_t ns = 0; absolutetime_to_nanoseconds(mach_absolute_time() - start, &ns);
         if ((int)(ns / 1000) > gSurfWaitMaxUs) gSurfWaitMaxUs = (int)(ns / 1000);
         OSAddAtomic64(1, ready ? &gCntSurfWaits : &gCntSurfTimeouts);
+#ifdef NMX_XEGFX
+        nvXeBoostNote(ns / 1000);
+#endif
     }
     return ready;
 }
@@ -2796,6 +2857,10 @@ static void nvaccelInstallSysctl(void)
     { extern struct sysctl_oid sysctl__debug_xeaccel_svdiag; sysctl_register_oid(&sysctl__debug_xeaccel_svdiag); }
     sysctl_register_oid(&sysctl__debug_xeaccel_surface_gpu);    sysctl_register_oid(&sysctl__debug_xeaccel_surface_gpu_on);
     sysctl_register_oid(&sysctl__debug_xeaccel_surface_gpu_marks); sysctl_register_oid(&sysctl__debug_xeaccel_surface_gpu_waits);
+#ifdef NMX_XEGFX
+    sysctl_register_oid(&sysctl__debug_xeaccel_boost); sysctl_register_oid(&sysctl__debug_xeaccel_boost_us); sysctl_register_oid(&sysctl__debug_xeaccel_boost_hold_ms);
+    sysctl_register_oid(&sysctl__debug_xeaccel_boost_mhz); sysctl_register_oid(&sysctl__debug_xeaccel_boost_now); sysctl_register_oid(&sysctl__debug_xeaccel_boosts); sysctl_register_oid(&sysctl__debug_xeaccel_boost_late);
+#endif
     sysctl_register_oid(&sysctl__debug_xeaccel_surface_gpu_timeouts); sysctl_register_oid(&sysctl__debug_xeaccel_surface_gpu_wait_max_us);
     sysctl_register_oid(&sysctl__debug_xeaccel_iop_async_refused); sysctl_register_oid(&sysctl__debug_xeaccel_iop_async_drop);
     sysctl_register_oid(&sysctl__debug_xeaccel_iop_late);

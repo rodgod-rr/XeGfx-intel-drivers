@@ -87,21 +87,25 @@ static inline void nvk5_fill_link_port(struct NVAGDCLinkConfig *l, const uint32_
     nvk5_fill_link(l, t); l->port = port;
 }
 
+// Bits 0 and 16 with word 1 = 1, and 0x10000 / 2 in the scaler groups, say that the plane shows BGRA, as Apple's Ice Lake
+// panel answers. With 0x80004 CoreDisplay may convert WindowServer's BGRA composite in one more full-screen pass per frame.
+static int nvk5_bgra = 0;
 static inline void nvk5_fill_planescaler(struct NVAGDCFBExtCap *c, const uint32_t *t)
 {
     uint32_t idx = c->fbIndex, type = c->type; nvk5_zero(c, sizeof *c); c->fbIndex = idx; c->type = type;
     c->count = 1;
     uint8_t *e = c->entry[0]; uint32_t w = t[NVK5_T_HVIS], h = t[NVK5_T_VVIS];
-    nvk5_put32(e, 0x000, 0x80004);
-    nvk5_put32(e, 0x004, 0);
+    const uint32_t f = nvk5_bgra ? 0x10000 : 0x70007, g = nvk5_bgra ? 2 : 0;
+    nvk5_put32(e, 0x000, nvk5_bgra ? 0x10001 : 0x80004);
+    nvk5_put32(e, 0x004, nvk5_bgra ? 1 : 0);
     nvk5_put32(e, 0x01c, 1);
     nvk5_put32(e, 0x024, h); nvk5_put32(e, 0x028, w); nvk5_put32(e, 0x02c, h); nvk5_put32(e, 0x030, w);
-    nvk5_put32(e, 0x034, 0x70007);
-    nvk5_put32(e, 0x038, 0);
+    nvk5_put32(e, 0x034, f);
+    nvk5_put32(e, 0x038, g);
     nvk5_put32(e, 0x1a4, 1);
     nvk5_put32(e, 0x1ac, h); nvk5_put32(e, 0x1b0, w); nvk5_put32(e, 0x1b4, h); nvk5_put32(e, 0x1b8, w);
-    nvk5_put32(e, 0x1bc, 0x70007);
-    nvk5_put32(e, 0x1c0, 0);
+    nvk5_put32(e, 0x1bc, f);
+    nvk5_put32(e, 0x1c0, g);
 }
 
 #define NVK5_R_UNSUPPORTED  0

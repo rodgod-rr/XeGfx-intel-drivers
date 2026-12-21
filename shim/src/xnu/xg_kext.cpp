@@ -191,6 +191,12 @@ XeGfxResident::callPlatformFunction(const OSSymbol *name, bool wait, void *p1, v
 		*(int *)p4 = xg_i915_scanout_unmap((unsigned long long)(uintptr_t)p1);
 		return kIOReturnSuccess;
 	}
+	/* "xgGtMin" (mhz or 0 to read, unsigned *was, unsigned *top, int *errno): the GPU's minimum clock (thread context) */
+	if (name && name->isEqualTo("xgGtMin") && p2 && p3 && p4) {
+		*(int *)p4 = (gRunning || gStage < 4) ? ENXIO :
+		    xg_i915_gt_min((unsigned int)(uintptr_t)p1, (unsigned int *)p2, (unsigned int *)p3);
+		return kIOReturnSuccess;
+	}
 	/* "xgVblank" (void (*fn)(void *), void *arg, int on): pipe A's vblank interrupt for XeGfxIntelFB */
 	if (name && name->isEqualTo("xgVblank"))
 		return xg_vblank_set((void (*)(void *))p1, p2, (int)(uintptr_t)p3) == 0 ? kIOReturnSuccess : kIOReturnNotReady;
