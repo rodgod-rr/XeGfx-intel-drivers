@@ -6,14 +6,16 @@ O=${XEVIDEO_OUT:-$PWD/out}; mkdir -p "$O"
 VK=${XEVIDEO_VK_INC:-$HOME/hackintosh-g15/downloads/xegfx-build/src/xe-userland/mesa/include}
 CF="-O2 -Wall -Wno-unused-function -fvisibility=hidden -mmacosx-version-min=11.0 -I$VK"
 xcrun clang $CF -o "$O/xeh264test" tools/xeh264test.c src/xeh264dec.c src/h264parse.c
+HEVC="src/xehevcdec.c src/hevcparse.c src/xevk.c"
+VTSRC="vt/xevt.c src/xeh264dec.c src/h264parse.c src/xevp9dec.c src/vp9parse.c $HEVC"
 FW="-framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework CoreFoundation"
 # the VideoToolbox decoder, loaded by the Metal plugin's libnmxvt hook (NMXVT_Register)
-xcrun clang $CF -dynamiclib -install_name @rpath/libnmxvt.dylib -o "$O/libnmxvt.dylib" vt/xevt.c src/xeh264dec.c src/h264parse.c src/xevp9dec.c src/vp9parse.c $FW
-xcrun clang $CF -o "$O/xevttest" tools/xevttest.c vt/xevt.c src/xeh264dec.c src/h264parse.c src/xevp9dec.c src/vp9parse.c $FW
-xcrun clang $CF -o "$O/xevtvp9test" tools/xevtvp9test.c vt/xevt.c src/xeh264dec.c src/h264parse.c src/xevp9dec.c src/vp9parse.c $FW
+xcrun clang $CF -dynamiclib -install_name @rpath/libnmxvt.dylib -o "$O/libnmxvt.dylib" $VTSRC $FW
+xcrun clang $CF -o "$O/xevttest" tools/xevttest.c $VTSRC $FW
+xcrun clang $CF -o "$O/xevtvp9test" tools/xevtvp9test.c $VTSRC $FW
 xcrun clang $CF -o "$O/xevp9test" tools/xevp9test.c src/xevp9dec.c src/vp9parse.c
 xcrun swiftc -O -o "$O/h264ref" tools/h264ref.swift
-HEVC="src/xehevcdec.c src/hevcparse.c src/xevk.c"
 xcrun clang $CF -o "$O/xehevctest" tools/xehevctest.c $HEVC
 xcrun swiftc -O -o "$O/hevcref" tools/hevcref.swift
+xcrun clang $CF -fobjc-arc -o "$O/xevtmovtest" tools/xevtmovtest.m $VTSRC $FW -framework AVFoundation -framework Foundation
 echo "built: $O/xeh264test $O/xevp9test $O/h264ref $O/libnmxvt.dylib $O/xevttest"
