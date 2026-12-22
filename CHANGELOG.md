@@ -43,7 +43,9 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   (`mesa-submit-list.patch`). Heaps, residency sets, acceleration structures and indirect command buffers still list everything.
   In a bench with 150 surfaces and 150 buffers: 165 to 33 objects a submission, 190 to 84 us in the kernel, no wrong colour in 9000
   reads. Bit 2147483648 (or `NVMTL_USE_LIST=2`) only checks: it lists everything and logs what the short list would have missed.
-  Not run in WindowServer yet.
+  In WindowServer on the G15, with a video playing: the check found nothing missing in 5085 lists; then, two 9 s runs each, the kernel
+  time per submission went from 402 to 275 us with it, and to 179 us with the shared blocks as well (180, 82 and 64 objects), no frame lost.
+  The CPU use of WindowServer varied too much between runs to compare. Longer use has not been tested.
 - **Cheaper locks in the kernel**: finding the current thread, done on every lock, walked a chain of slots that grew with the number of
   threads (7 to 150 steps in a model of it); now 1 or 2. `debug.xegfx_threads` shows it. Not measured on a running system yet.
 - **Decoded video goes straight into the client's surface** (off by default: the file `/Library/GPUBundles/nvmtl-xe/video-direct`, or
