@@ -111,9 +111,9 @@ static int    gAgdcClientAck = 0;
 #endif
 static SInt64 gAgdcClientSet = 0;
 #ifdef NMX_XEGFX
-// <wtl> Colour stages announced below, as a mask: 1 matrix, 2 gamma, 4 linearization (xegfxagdc_fbcapex=7 for all, or
-// debug.xegfx_agdc_fbcapex before WindowServer starts); 0, the replies are the plane-scaler one alone. The masks show which types WindowServer asked for (bit t = type t) and which we served. </wtl>
-static int    gAgdcFbcapex = 0;
+// <wtl> Colour stages announced below, as a mask: 1 matrix, 2 gamma, 4 linearization (xegfxagdc_fbcapex=0 for none, or
+// debug.xegfx_agdc_fbcapex before WindowServer starts); -1, what the framebuffer offers; 0, the replies are the plane-scaler one alone. The masks show which types WindowServer asked for (bit t = type t) and which we served. </wtl>
+static int    gAgdcFbcapex = -1;   // <wtl> -1: what the framebuffer says its pipe can do (XeFBPipeColour) </wtl>
 static int    gAgdcFbcapexAsked = 0, gAgdcFbcapexServed = 0;
 #endif
 // Slot-table rescans done while answering 0x980 (see nvdaAgdcRescanForReply).
@@ -193,12 +193,27 @@ static void nvdaAgdcRescanForReply(IOService *pci)
 // built-in panel answers. A stage is announced only when its bit is in the switch, because XeGfxAccel and XeGfxIntelFB
 // then have to apply it (nvXeColour, colourSet). Anything else goes on to nvdaK5Answer.
 // </wtl>
+static int xegfxColourStages()
+{
+    if (gAgdcFbcapex >= 0) return gAgdcFbcapex;
+    int v = 0;
+    OSDictionary *m = IOService::serviceMatching(AGDC_FB_CLASS);
+    IOService *f = m ? IOService::copyMatchingService(m) : nullptr;
+    if (m) m->release();
+    if (f) {
+        OSObject *o = f->copyProperty("XeFBPipeColour");
+        if (OSNumber *n = OSDynamicCast(OSNumber, o)) v = (int)n->unsigned32BitValue() & 7;
+        if (o) o->release();
+        f->release();
+    }
+    return v;
+}
 static bool xegfxFbcapexAnswer(unsigned long *in, unsigned long inSize, unsigned long *out, unsigned long *outSize)
 {
     if (!in || !out || !outSize || inSize != sizeof(NVAGDCFBExtCap) || *outSize != sizeof(NVAGDCFBExtCap)) return false;
     const uint32_t idx = ((const NVAGDCFBExtCap *)in)->fbIndex, type = ((const NVAGDCFBExtCap *)in)->type;
     if (type < 32) OSBitOrAtomic(1u << type, (volatile UInt32 *)&gAgdcFbcapexAsked);
-    if (!gAgdcK5 || idx != 0 || (type != 1 && type != 2 && type != 4) || !(gAgdcFbcapex & type)) return false;
+    if (!gAgdcK5 || idx != 0 || (type != 1 && type != 2 && type != 4) || !((uint32_t)xegfxColourStages() & type)) return false;
     NVAGDCFBExtCap *c = (NVAGDCFBExtCap *)out; nvk5_zero(c, sizeof *c);   // in may be out: idx and type are read already
     c->fbIndex = idx; c->type = type; c->count = 1;
     uint8_t *e = c->entry[0];
@@ -380,7 +395,7 @@ SYSCTL_INT (_debug, OID_AUTO, nvrmfb_agdc_client_ack, CTLFLAG_RW | CTLFLAG_LOCKE
 SYSCTL_QUAD(_debug, OID_AUTO, nvrmfb_agdc_client_set, CTLFLAG_RD | CTLFLAG_LOCKED, &gAgdcClientSet, "0x2001 client-set calls accepted");
 #ifdef NMX_XEGFX
 SYSCTL_INT (_debug, OID_AUTO, xegfx_agdc_bgra, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &nvk5_bgra, 0, "1 = the plane-scaler answer says the plane shows BGRA (boot-arg xegfxagdc_bgra sets it at load; asked at login and mode changes)");
-SYSCTL_INT (_debug, OID_AUTO, nvrmfb_agdc_fbcapex, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gAgdcFbcapex, 0, "colour stages announced: 1 matrix, 2 gamma, 4 linearization (needs K5; boot-arg xegfxagdc_fbcapex sets it at load)");
+SYSCTL_INT (_debug, OID_AUTO, nvrmfb_agdc_fbcapex, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gAgdcFbcapex, 0, "colour stages announced: 1 matrix, 2 gamma, 4 linearization, -1 what the framebuffer offers (needs K5; boot-arg xegfxagdc_fbcapex sets it at load)");
 SYSCTL_INT (_debug, OID_AUTO, nvrmfb_agdc_fbcapex_asked, CTLFLAG_RD | CTLFLAG_LOCKED, &gAgdcFbcapexAsked, 0, "bit t = a 0x711 request named type t");
 SYSCTL_INT (_debug, OID_AUTO, nvrmfb_agdc_fbcapex_served, CTLFLAG_RD | CTLFLAG_LOCKED, &gAgdcFbcapexServed, 0, "bit t = a 0x711 request for type t answered by the fbcapex switch");
 #endif
@@ -443,7 +458,7 @@ bool NVDAGDCLoader::start(IOService *provider)
     if (!IOService::start(provider)) return false;
 #ifdef NMX_XEGFX
     { int v = 0; if (PE_parse_boot_argn("xegfxagdc_bgra", &v, sizeof v)) nvk5_bgra = v != 0; }
-    { int v = 0; if (PE_parse_boot_argn("xegfxagdc_fbcapex", &v, sizeof v)) gAgdcFbcapex = v & 7; }   // <wtl> A/B switch, off by default </wtl>
+    { int v = 0; if (PE_parse_boot_argn("xegfxagdc_fbcapex", &v, sizeof v)) gAgdcFbcapex = v & 7; }   // <wtl> 0: off </wtl>
 #endif
     nvdaAgdcInstallSysctl(); FBLOG("loaded; idle until `sysctl debug.%s=1`", sysctl__debug_nvrmfb_agdc.oid_name); return true;
 }

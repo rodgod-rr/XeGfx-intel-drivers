@@ -60,7 +60,7 @@ Do not run `spindump` or `stackshot` with the driver loaded: they panicked anoth
 |---|---|
 | `-xeintelfbnomodes` | only the firmware's resolution and refresh rate |
 | `xeintelfbhidpi=1` | experimental: up to five desktops larger than the panel, shrunk to it by the display engine, so macOS can draw at 2x ("looks like 1600x900" on a 1080p panel). Display 12 on eDP only; reserves about 32 MB; the panel goes dark for a second or two when entering or leaving one |
-| `xegfxagdc_fbcapex=7` | experimental: colour profile, Night Shift and gamma applied by the display engine instead of the GPU (1 matrix, 2 gamma, 4 linearization) |
+| `xegfxagdc_fbcapex=0` | colour profile, Night Shift and gamma back on the GPU. By default the display engine applies them on Tiger, Rocket, Alder and Raptor Lake; try this if colours look wrong |
 | `-xeintelfbnobl` | no brightness control |
 | `xeintelfbblmin=<0-64>` | lowest brightness, in 1/255 (13 unless the firmware's table gives another) |
 | `-xeintelfboff` | the panel stays on Apple's basic framebuffer |

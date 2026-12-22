@@ -33,12 +33,12 @@ Booted on the G15 on 2026-12-21 in hybrid mode, in discrete-only mode, and back 
   WindowServer's `open()` the other way round. It needed the arming to fall inside `open()`, so it was rare; the longer
   `open()` with `xeintelfbhidpi=1` hit it. The gate now comes first. Booted on the G15 with the
   arming inside `open()`.
+- Colour profile, Night Shift and gamma are applied by the display engine instead of the GPU, on displays 12 and 13 (Tiger to
+  Raptor Lake; tested on Raptor Lake-S only). About 15 % less WindowServer CPU per frame in one run. `xegfxagdc_fbcapex=0` turns it off.
 - Off by default:
   - `xeintelfbhidpi=1` (off by default): desktops larger than the panel, for HiDPI modes. The pipe's scaler shrinks them; the
     display clock is raised with the panel off, as i915 does, and the watermarks follow the mode. Booted on the G15 at
     up to 3840x2160 and 120 Hz, display sleep included. Drawing that many pixels is heavy for a 16 EU GPU.
-  - `xegfxagdc_fbcapex=7` (off by default): the pipe applies the matrix, gamma and linearization of the display transaction.
-    Booted on the G15: macOS sends the gamma table, Night Shift included, and it survives display sleep.
 - Switches to measure, both off by default: `debug.xeaccel_boost=1` raises the GPU's minimum clock while WindowServer's
   composites are late (4 ms or more) and lowers it 200 ms after the last one; `debug.xegfx_agdc_bgra=1` (boot-arg
   `xegfxagdc_bgra=1`) tells CoreDisplay that the plane shows BGRA, which should save a full-screen pass per frame.

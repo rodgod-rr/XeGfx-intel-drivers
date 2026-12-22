@@ -2083,6 +2083,9 @@ public:
         blSetup(OSDynamicCast(IOPCIDevice, provider));
         modeSetup();
         if (fR) { wmSetup(); hidpiSetup(); }
+        // XeGfxAGDC announces the pipe's colour stages where this says so: displays 12 and 13, whose tables colourWrite()
+        // knows (14 has another linearization table, i915 mtl_degamma_lut)
+        if (fR && (isDisplay12() || (fDevice & 0xff00) == 0x4600 || (fDevice & 0xff00) == 0xa700)) setProperty("XeFBPipeColour", 7, 32);
         powerNote();
         powerStart();
         if (!fVblLock) fVblLock = IOLockAlloc();
