@@ -2,6 +2,12 @@
 
 Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the test laptop (Legion 5 15IAX10, Arrow Lake iGPU `8086:7D67`); "built" means it compiled and has not been run. Prereleases with a binary: v0.0.27, v0.0.35, v0.0.36, v0.0.38, v0.0.45, v0.0.46 and v0.0.47.
 
+## Unreleased
+
+- **Mapping a very large buffer no longer needs contiguous memory.** The two tables that describe the pages were asked from the kernel as
+  physically contiguous blocks (57 pages for a 547 MB buffer) and could be refused when memory was fragmented. The app then got no buffer.
+  Geekbench Metal met this about 45 s before both GPU resets seen on 0.1.6; that it causes the reset is not proven.
+
 ## rodgod-rr 0.1.6 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
 
 **After updating:** the shaders are compiled again, so the first start and the first use of each app can be slow. This is normal.

@@ -71,19 +71,21 @@ xg_map_ranges(struct sg_table *sgt, u64 skip, u64 size, u64 **pap, u64 **lenp, u
 	unsigned int i, n = 0;
 	u64 *pa, *len;
 
-	pa = kcalloc(sgt->orig_nents, sizeof(*pa), GFP_KERNEL);
-	len = kcalloc(sgt->orig_nents, sizeof(*len), GFP_KERNEL);
+	/* kvcalloc: these tables pass a page on big buffers, and LinuxKPI's kmalloc then wants contiguous memory, which
+	 * failed the mapping of 547 MB buffers with little free memory */
+	pa = kvcalloc(sgt->orig_nents, sizeof(*pa), GFP_KERNEL);
+	len = kvcalloc(sgt->orig_nents, sizeof(*len), GFP_KERNEL);
 	if (pa == NULL || len == NULL) {
-		kfree(pa);
-		kfree(len);
+		kvfree(pa);
+		kvfree(len);
 		return -ENOMEM;
 	}
 	for_each_sg(sgt->sgl, sg, sgt->orig_nents, i) {
 		u64 p, l = sg->length;
 
 		if (sg_page(sg) == NULL) {
-			kfree(pa);
-			kfree(len);
+			kvfree(pa);
+			kvfree(len);
 			return -ENODEV;	/* stolen memory has no pages to hand out */
 		}
 		p = page_to_phys(sg_page(sg)) + sg->offset;
@@ -106,8 +108,8 @@ xg_map_ranges(struct sg_table *sgt, u64 skip, u64 size, u64 **pap, u64 **lenp, u
 			break;
 	}
 	if (size != 0) {
-		kfree(pa);
-		kfree(len);
+		kvfree(pa);
+		kvfree(len);
 		return -EINVAL;
 	}
 	*pap = pa;
@@ -189,8 +191,8 @@ xg_map_mmap(struct file *filp, void *key, struct xg_drm_mmap *a)
 		err = -ENOMEM;
 		goto ranges;
 	}
-	kfree(pa);
-	kfree(len);
+	kvfree(pa);
+	kvfree(len);
 	m->key = key;
 	m->size = a->size;
 	m->obj = obj;	/* keeps the reference and the page pin */
@@ -200,8 +202,8 @@ xg_map_mmap(struct file *filp, void *key, struct xg_drm_mmap *a)
 	a->addr = m->addr;
 	return 0;
 ranges:
-	kfree(pa);
-	kfree(len);
+	kvfree(pa);
+	kvfree(len);
 unpin:
 	i915_gem_object_unpin_pages(obj);
 put:
