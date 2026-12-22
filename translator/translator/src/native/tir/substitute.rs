@@ -312,10 +312,18 @@ impl TirBlock {
         if substitutions.is_empty() {
             return;
         }
-        let tokens = token_map(substitutions);
+        self.substitute_values_with(substitutions, &token_map(substitutions), include_phis);
+    }
+
+    fn substitute_values_with(
+        &mut self,
+        substitutions: &Substitutions,
+        tokens: &HashMap<String, String>,
+        include_phis: bool,
+    ) {
         for inst in &mut self.insts {
             if include_phis || !inst.is_phi() {
-                substitute_inst(inst, substitutions, &tokens);
+                substitute_inst(inst, substitutions, tokens);
             }
         }
         match &mut self.terminator {
@@ -341,6 +349,21 @@ impl TirBlock {
         }
         if let Some(switch) = &mut self.switch {
             substitute_switch(switch, substitutions);
+        }
+    }
+
+    /// The same substitution over many blocks. The token map is as long as the substitution list, so it is rendered
+    /// once here and not once per block.
+    pub(in crate::native) fn substitute_values_in<'a>(
+        blocks: impl IntoIterator<Item = &'a mut TirBlock>,
+        substitutions: &Substitutions,
+    ) {
+        if substitutions.is_empty() {
+            return;
+        }
+        let tokens = token_map(substitutions);
+        for block in blocks {
+            block.substitute_values_with(substitutions, &tokens, true);
         }
     }
 

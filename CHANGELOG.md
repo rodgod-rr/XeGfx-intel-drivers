@@ -14,6 +14,14 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   now lives in reserved memory. Checked on the G15 with Chrome 159, sandbox on: compositing, WebGL, WebGPU and video
   are accelerated on the Intel GPU. On this laptop with two GPUs, Chrome used to land on the NVIDIA GPU for the same reason; it now
   takes the Intel one by itself.
+- **`XeGfxWebKit.kext` is injected again** (issue #3). The kext in 0.1.4 and 0.1.5 asked for `___cxa_atexit`, which neither the kernel nor
+  Lilu has, so OpenCore refused it with `Invalid Parameter`, whatever its version; the one in 0.1.3 did not. The build now
+  forbids that symbol and stops if any symbol cannot be found. Not booted yet.
+- **Apps that convert video through VideoToolbox could hang on first use** (issue #3, Discord at about 400 % CPU). VideoToolbox's conversion shader takes
+  seconds to translate, and every thread that needed it translated it again by itself. Now one thread translates and the others wait for
+  the result, and the translator renders its substitution list once per function, not once per block. In a bench with an
+  empty cache and four threads: 86 to 26 s of CPU, 23 to 16 s until the picture is ready. The shaders and the pictures are identical. The first
+  use still takes seconds; later ones come from the cache. Reproduced with VideoToolbox, not in Discord itself.
 - **Freezes when memory is nearly full:** the driver no longer searches for contiguous memory inside a frame when its store of ready
   pages runs out, and refills the store earlier. On by default; it booted and ran on the G15 as a switch, but a long session with
   little free memory has not been tested yet. `-xegfxnovmguard` or `debug.xegfx_vm_guard=0` turns it off; `-xegfxvmguard` also sizes the
@@ -50,12 +58,14 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   `NVMTL_CCS=1` for one process). The plugin made every image viewable in any format, and ANV then leaves it uncompressed; it now names the
   formats. Images with shader write usage and heap images stay uncompressed. On the G15, same pixels in every bench: drawing a 4K R8 mask
   3.2 to 1.8 ms, scaling 4K down to 1080p 1.07 to 0.90 ms, most other scenes within 4 %, and one window-sized blended pass slower
-  (0.23 to 0.27 ms). Not run in WindowServer or in apps yet.
+  (0.23 to 0.27 ms). It is on in WindowServer and in apps on the G15
+  since 2026-12-22, with no lost frame in the first 17 minutes; its effect there has not been measured on its own.
 - **Window layers that a later opaque layer covers are not drawn** (off by default: `xe-live` bit 8192 for WindowServer, `NVMTL_COVERED=1` for one
   process). While a window is animated over a playing video, WindowServer paints the whole window again for each video frame; for Safari, five
   window-sized layers lie under an opaque sixth. Large rectangles are recorded as indirect draws and the covered ones get an instance count of 0
   right before the submission, once the vertices are final. On the bench, that window went from 2.16 to 0.92 ms of GPU time; 600 random scenes gave the
-  same pixels, and a deliberately wrong rule was caught in 201 of them. Not run in WindowServer yet.
+  same pixels, and a deliberately wrong rule was caught in 201 of them. In WindowServer it works, but
+  skipped only 4097 of 117572 large layers in the first 17 minutes; its effect on frame rates has not been measured on its own.
 - **Cheaper locks in the kernel**: finding the current thread, done on every lock, walked a chain of slots that grew with the number of
   threads (7 to 150 steps in a model of it); now 1 or 2. `debug.xegfx_threads` shows it. Not measured on a running system yet.
 - **Decoded video goes straight into the client's surface** (off by default: the file `/Library/GPUBundles/nvmtl-xe/video-direct`, or

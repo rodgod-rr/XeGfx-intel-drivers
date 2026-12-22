@@ -1995,6 +1995,30 @@ static BOOL nvmtl_fcwarm_join(NSString *path) {
     return !timedOut;
 }
 
+// One translation per module at a time. Threads that miss on the same key together (Discord converts video on several
+// VideoToolbox threads, each with its own session) wait for the first one and take its result from the memo; each used to
+// translate the same 128-168 KB module by itself, seconds of CPU on every one of them. YES: the caller translates and
+// calls nvmtl_flight_end. NO: somebody else just finished it (or took over a minute): look in the memo, else translate.
+static os_unfair_lock gFlightLock = OS_UNFAIR_LOCK_INIT;
+static NSMutableDictionary<NSString *, dispatch_group_t> *gFlight;
+static BOOL nvmtl_flight_begin(NSString *key) {
+    if (!key) return NO;
+    os_unfair_lock_lock(&gFlightLock);
+    if (!gFlight) gFlight = [NSMutableDictionary dictionary];
+    dispatch_group_t g = gFlight[key];
+    if (!g) { g = dispatch_group_create(); dispatch_group_enter(g); gFlight[key] = g; os_unfair_lock_unlock(&gFlightLock); return YES; }
+    os_unfair_lock_unlock(&gFlightLock);
+    const long late = dispatch_group_wait(g, dispatch_time(DISPATCH_TIME_NOW, 60 * (int64_t)NSEC_PER_SEC));
+    nvlog("translate: JOINED another thread's translation%s", late ? " - not finished after 60 s, translating here" : "");
+    return NO;
+}
+static void nvmtl_flight_end(NSString *key) {
+    os_unfair_lock_lock(&gFlightLock);
+    dispatch_group_t g = gFlight[key]; [gFlight removeObjectForKey:key];
+    os_unfair_lock_unlock(&gFlightLock);
+    if (g) dispatch_group_leave(g);
+}
+
 NSData *nvmtl_translate_with_fc_cached(NSString *ll, NSString *stage, NSString *name, NSDictionary *constants,
                                        const uint32_t *idx, const uint32_t *sizes,
                                        const uint8_t *const *payloads, size_t n, NSString **err)
@@ -2027,6 +2051,8 @@ NSData *nvmtl_translate_with_fc_cached(NSString *ll, NSString *stage, NSString *
             return hit;
         }
     }
+    const BOOL own = fcCacheOn && nvmtl_flight_begin(memoKey);
+    if (fcCacheOn && !own && (hit = [nvmtl_memo() objectForKey:memoKey])) { gFcHit++; gFcMemoHit++; nvmtl_fc_note_lookup(); return hit; }
     gFcMiss++;
     NSData *result = nvmtl_translate_with_fc(ll, stage, idx, sizes, payloads, n, err);
     if (result && fcCacheOn && path && nvmtl_fcwarm_on() &&
@@ -2042,6 +2068,7 @@ NSData *nvmtl_translate_with_fc_cached(NSString *ll, NSString *stage, NSString *
               (unsigned long)result.length, (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - t0) / 1e6,
               gFcHit, gFcMiss, gFcStored);
     }
+    if (own) nvmtl_flight_end(memoKey);
     nvmtl_fc_note_lookup();
     return result;
 }
@@ -2691,9 +2718,12 @@ NSData *nvmtl_translate_variant(NVMTLFunction *fn, NSDictionary *states, NSDicti
     if(mem){nvmtl_cache_touch(path);return mem;}
     NSData *hit=nvmtl_cache_read(path);uint32_t magic=0;
     if(hit.length>=20 && hit.length%4==0){memcpy(&magic,hit.bytes,4);if(magic==0x07230203){[nvmtl_memo() setObject:hit forKey:memoKey cost:hit.length];nvlog("variant cache: hit %s",fn->_fname.UTF8String);return hit;}}
+    const BOOL own=nvmtl_flight_begin(memoKey);
+    if(!own&&(mem=[nvmtl_memo() objectForKey:memoKey]))return mem;
     NSData *result=nvmtl_translate_variant_uncached(fn,states,tgLen,err);
     if(result){if(nvmtl_is_spirv(result))[nvmtl_memo() setObject:result forKey:memoKey cost:result.length];NSData *keep=[result copy];NSString *file=[path copy],*entry=[fn->_fname copy];
         nvmtl_cache_io(^{BOOL stored=file&&nvmtl_cache_write(file,keep)==0;nvlog("variant cache: miss %s stored=%d",entry.UTF8String,stored);});}
+    if(own)nvmtl_flight_end(memoKey);
     return result;
 }
 

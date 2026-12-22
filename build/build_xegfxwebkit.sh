@@ -22,12 +22,19 @@ __private_extern__ kmod_stop_func_t *_antimain = 0;
 __private_extern__ int _kext_apple_cc = __APPLE_CC__;
 EOC
 clang "${FLAGS[@]}" -c info.c -o info.o
-CXX=(-std=gnu++17 -nostdinc++ -fno-exceptions -fno-rtti -fapple-kext -Wall -Wextra -Werror -Wno-deprecated-declarations -Wno-unused-parameter)
+CXX=(-std=gnu++17 -nostdinc++ -fno-exceptions -fno-rtti -fapple-kext -fno-register-global-dtors-with-atexit -Wall -Wextra -Werror -Wno-deprecated-declarations -Wno-unused-parameter)
 clang++ "${FLAGS[@]}" "${CXX[@]}" -c kern_start.cpp -o kern_start.o
-clang++ "${FLAGS[@]}" -std=gnu++17 -nostdinc++ -fno-exceptions -fno-rtti -fapple-kext -w -c $LILU/Library/plugin_start.cpp -o plugin_start.o
+clang++ "${FLAGS[@]}" -std=gnu++17 -nostdinc++ -fno-exceptions -fno-rtti -fapple-kext -fno-register-global-dtors-with-atexit -w -c $LILU/Library/plugin_start.cpp -o plugin_start.o
 K=$NAME.kext; mkdir -p $K/Contents/MacOS; cp Info.plist $K/Contents/
 clang++ -arch x86_64 -mkernel -nostdlib -static -Xlinker -kext -Xlinker -export_dynamic -mmacosx-version-min=11.0 \
   info.o kern_start.o plugin_start.o $SDK/Library/x86_64/libkmod.a -lcc_kext -o $K/Contents/MacOS/$NAME
+# The bootloader links this kext by itself: one symbol that neither Lilu nor the kernel has and it is refused
+# (___cxa_atexit in 0.1.4 and 0.1.5: "Prelinked injection ... Invalid Parameter").
+KERNEL=${KERNEL:-/System/Library/Kernels/kernel}
+if [ -f "$KERNEL" ]; then
+  MISSING=$(comm -23 <(nm -u $K/Contents/MacOS/$NAME | sort -u) <(nm -gU "$KERNEL" "$DEPS/Lilu.kext/Contents/MacOS/Lilu" | awk 'NF==3{print $3}' | sort -u))
+  [ -z "$MISSING" ] || { echo "$NAME needs symbols that neither the kernel nor Lilu has: $MISSING"; exit 1; }
+fi
 codesign -f -s - $K >/dev/null 2>&1 || true
 plutil -lint $K/Contents/Info.plist >/dev/null
 mkdir -p "$OUT"; rm -rf "$OUT/$K"; cp -R $K "$OUT/"
