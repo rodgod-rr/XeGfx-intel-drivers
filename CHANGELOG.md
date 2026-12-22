@@ -23,8 +23,8 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   empty cache and four threads: 86 to 26 s of CPU, 23 to 16 s until the picture is ready. The shaders and the pictures are identical. The first
   use still takes seconds; later ones come from the cache. Reproduced with VideoToolbox, not in Discord itself.
 - **Freezes when memory is nearly full:** the driver no longer searches for contiguous memory inside a frame when its store of ready
-  pages runs out, and refills the store earlier. On by default; it booted and ran on the G15 as a switch, but a long session with
-  little free memory has not been tested yet. `-xegfxnovmguard` or `debug.xegfx_vm_guard=0` turns it off; `-xegfxvmguard` also sizes the
+  pages runs out, and refills the store earlier. On by default; no freeze since on the G15 in a morning of normal
+  use (2026-12-22); a long session with little free memory was not forced. `-xegfxnovmguard` or `debug.xegfx_vm_guard=0` turns it off; `-xegfxvmguard` also sizes the
   store by the memory (64 to 256 MB). `debug.xegfx_pages` now also counts what was allocated outside the store (`chunk_direct`, `page_single`).
 - **Less GPU work in WindowServer when a window leaves full screen** (three switches, off by default), bits in
   `/Library/GPUBundles/nvmtl-xe/xe-live`, read again every 250 ms. In a bench they give the same pixels in every test scene.
