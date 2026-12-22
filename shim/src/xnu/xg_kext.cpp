@@ -671,7 +671,8 @@ xegfx_stage_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
  * stays unloaded and the manual path still works. -xegfxoff declines always.
  * Two cases leave no count behind: an iGPU that is display-other (0x0380: the BIOS or a MUX gave the panel to the
  * discrete GPU) is declined before counting, and stages that fail with an error are uncounted once the Mac has stayed
- * up for three more minutes. Both used to make the next boot on the Intel panel come up without Metal.
+ * up for three more minutes. So is a start whose framebuffer declined (its own guard, xeintelfb-starts): nothing here
+ * failed, and the count would keep XeGfx off when the framebuffer gets its retry. All used to make the next boot on the Intel panel come up without Metal.
  */
 #define XG_BOOT_VAR "xegfx-boot-starts"
 
@@ -693,7 +694,12 @@ xg_boot_uncount(void)
 
 	if (o == nullptr)
 		return;
-	o->removeProperty(XG_BOOT_VAR);
+	/* a zero, as XeGfxIntelFB writes it: removing the variable did not always reach NVRAM; both read as "no start" */
+	unsigned char z = 0;
+	if (OSData *d = OSData::withBytes(&z, 1)) {
+		o->setProperty(XG_BOOT_VAR, d);
+		d->release();
+	}
 	if (IODTNVRAM *nv = OSDynamicCast(IODTNVRAM, o))
 		nv->sync();
 	o->release();
@@ -884,11 +890,23 @@ XeGfxBoot::run(void *self, wait_result_t)
 	    t0, done, t1, services, t2, t3, armed, xg_uptime_ms());
 	me->setProperty("XeGfxBootTimes", b);
 	IOLog("XeGfx: boot: %s\n", b);
-	if (done < 7) {
+	bool nofb = false;
+	if (done == 7 && !services) {
+		OSDictionary *m = IOService::serviceMatching("XeGfxIntelFramebuffer");
+		OSIterator *it = m ? IOService::getMatchingServices(m) : nullptr;
+
+		nofb = it != nullptr && it->getNextObject() == nullptr;
+		OSSafeReleaseNULL(it);
+		OSSafeReleaseNULL(m);
+	}
+	if (done < 7 || nofb) {
 		/* an error, not a hang: if the Mac is still up in three minutes, the next boot may try again */
 		IOSleep(180 * 1000);
 		xg_boot_uncount();
-		IOLog("XeGfx: boot: stage %d failed cleanly: start uncounted\n", done + 1);
+		if (nofb)
+			IOLog("XeGfx: boot: no XeGfxIntelFramebuffer in this boot: start uncounted\n");
+		else
+			IOLog("XeGfx: boot: stage %d failed cleanly: start uncounted\n", done + 1);
 	}
 	me->release();
 	thread_terminate(current_thread());

@@ -18,10 +18,11 @@
 
 #include "xefb_colour.h"
 #include "xifb_cdclk.h"
+#include "xifb_guard.h"
 #define XIFBLOG(fmt, ...) IOLog("XeGfxIntelFB: " fmt "\n", ##__VA_ARGS__)
 
 // Boot guard as in NMIntelFB: each start counts in NVRAM, 120 s of uptime after start clears it, and two counted starts
-// in a row make probe decline so IONDRVFramebuffer drives the panel again. Boot-arg -xeintelfboff declines always.
+// in a row make probe decline so IONDRVFramebuffer drives the panel again; one retry follows by itself (xifb_guard.h). Boot-arg -xeintelfboff declines always.
 #define XIFB_GUARD_VAR "xeintelfb-starts"
 // About This Mac shows "model" followed by the VRAM size; name the chip generation and graphics architecture
 static const char *xifbModelName(uint16_t dev)
@@ -44,13 +45,22 @@ static unsigned xifbGuardStarts(IORegistryEntry *o)
 static bool xifbGuardTripped()
 {
     IORegistryEntry *o = IORegistryEntry::fromPath("/options", gIODTPlane); if (!o) return false;
-    bool t = xifbGuardStarts(o) >= 2; o->release(); return t;
+    bool t = xifbGuardOff(xifbGuardStarts(o)); o->release(); return t;
+}
+// 120 s after probe declined: the next boot gets the one retry, if it was not used yet
+static void xifbGuardQuiet()
+{
+    IORegistryEntry *o = IORegistryEntry::fromPath("/options", gIODTPlane); if (!o) return;
+    const unsigned n = xifbGuardStarts(o), r = xifbGuardAfterQuietBoot(n); unsigned char v = (unsigned char)r;
+    if (r == n) XIFBLOG("boot guard: the retry failed too, off until " XIFB_GUARD_VAR " is cleared");
+    else if (OSData *d = OSData::withBytes(&v, 1)) { if (o->setProperty(XIFB_GUARD_VAR, d)) XIFBLOG("boot guard: the next boot tries once more"); d->release(); }
+    o->release();
 }
 static void xifbGuardCount()
 {
     IORegistryEntry *o = IORegistryEntry::fromPath("/options", gIODTPlane); if (!o) return;
-    unsigned char n = (unsigned char)(xifbGuardStarts(o) + 1);
-    if (OSData *d = OSData::withBytes(&n, 1)) { if (o->setProperty(XIFB_GUARD_VAR, d)) XIFBLOG("boot guard: start %u without WindowServer so far (off after 2)", n); d->release(); }
+    unsigned char n = (unsigned char)xifbGuardAfterStart(xifbGuardStarts(o));
+    if (OSData *d = OSData::withBytes(&n, 1)) { if (o->setProperty(XIFB_GUARD_VAR, d)) XIFBLOG("boot guard: start %u%s without WindowServer so far (off after 2)", n & 0x7fu, n & XIFB_GUARD_RETRY ? " (retry)" : ""); d->release(); }
     o->release();
 }
 static void xifbGuardClear()
@@ -2018,7 +2028,16 @@ public:
         if (PE_parse_boot_argn("-xeintelfboff", &off, sizeof off)) { XIFBLOG("off by boot-arg"); return nullptr; }
         // the kexts stay installed beside Apple's Intel driver, which owns the panel on a normal boot
         if (!PE_parse_boot_argn("xegfxboot", &on, sizeof on) || on != 1) return nullptr;
-        if (xifbGuardTripped()) { XIFBLOG("boot guard tripped (two starts without WindowServer): declining"); return nullptr; }
+        // declined for the whole boot, also after xifbGuardQuiet() has allowed the next one
+        static bool declined = false;
+        if (declined) return nullptr;
+        if (xifbGuardTripped()) {
+            declined = true; XIFBLOG("boot guard tripped (two starts without WindowServer): declining");
+            retain();                                            // never released: the kext must stay for the call below
+            if (thread_call_t tc = thread_call_allocate([](thread_call_param_t, thread_call_param_t) { xifbGuardQuiet(); }, nullptr)) {
+                uint64_t dl; clock_interval_to_deadline(120, kSecondScale, &dl); thread_call_enter_delayed(tc, dl); }
+            return nullptr;
+        }
         return IONDRVFramebuffer::probe(provider, score);
     }
     bool start(IOService *provider) override {

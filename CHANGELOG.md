@@ -9,6 +9,10 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 - **Installer: Apple kexts outside `/Library/Extensions` stay in the auxiliary collection** (issue 5, `com.apple.nke.rvi`). Every kext of the
   collection in use that lives elsewhere is now passed to `kmutil` by path. Checked by building collections on the G15; not on a machine
   that has that kext. The installer also keeps the `xe-live` switches when it updates.
+- **The display driver no longer stays off for good after two short starts** (issue #3). Two starts in a row that ended before 2 minutes kept
+  XeGfxIntelFB off until NVRAM was cleared by hand, and XeGfx then counted a failed start of its own. Now a boot with it off that stays
+  up 2 minutes (3 for XeGfx's own count) allows one more try at the next boot; a failed try keeps it off. The counting was tested outside the
+  kernel (`g15/teste_guarda.cpp`); the recovery has not been run on a Mac.
 - **Chromium browsers (Brave, Chrome 159) fell back to software rendering** when the Intel GPU is the only one (issue #3): ANV made a
   temporary file for its state table, and the browser's GPU sandbox refuses that file, so no Vulkan device came up. The table
   now lives in reserved memory. Checked on the G15 with Chrome 159, sandbox on: compositing, WebGL, WebGPU and video
