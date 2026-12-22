@@ -1,0 +1,129 @@
+# XeGfx Setup: how to use the app
+
+XeGfx Setup is a Mac app for hackintoshes with an Intel GPU. It tells you what suits your Mac, installs and updates the XeGfx driver, prepares
+a test EFI, makes a rescue USB stick, and shows CPU, GPU and memory usage. It needs macOS 13 or later. The language can be English or Portuguese.
+
+**The driver is research code.** It can panic or leave a black screen. Make the [rescue stick](#rescue-usb-stick) before you install or update it.
+
+- [Open it for the first time](#open-it-for-the-first-time)
+- [This Mac](#this-mac): model, diagnosis, report
+- [Install](#install): driver, rescue stick, test EFI, other kexts, boot arguments
+- [Monitor](#monitor) and [Menu bar](#menu-bar)
+- [If the Mac does not start](#if-the-mac-does-not-start)
+- [What the app changes, and what it never does](#what-the-app-changes-and-what-it-never-does)
+
+## Open it for the first time
+
+1. Download `XeGfx-Setup-<version>.zip` from the [releases](https://github.com/rodgod-rr/XeGfx-intel-drivers/releases), open it, and move **XeGfx Setup** to the Applications folder.
+2. Open the app. macOS says that it cannot check the developer, because the app has no paid Apple signature.
+3. Go to **System Settings > Privacy & Security** and click **Open Anyway**. This is needed once.
+
+## This Mac
+
+The app checks the Mac when it opens. This only reads; nothing is changed.
+
+| Part | What it shows |
+|---|---|
+| Model | The Mac model chosen in your EFI (SMBIOS), the real CPU and GPU, macOS and OpenCore |
+| What suits this Mac | XeGfx and IntelHybridCores, each marked as below |
+| Diagnosis | Each check, and whether it passed |
+| Boot arguments in use | The ones this Mac started with, with an explanation of the common ones |
+
+- **Recommended** or **Reported working**: someone ran it on that model.
+- **Experimental**: it may work, but nobody confirmed it.
+- **Caution**: there is a known problem on that model.
+- **Not for this Mac**: the app does not offer it.
+
+**Send report…** shows the whole text first. Then it copies the text and opens the GitHub form; you paste, read and publish it yourself. Serial
+numbers, UUIDs, addresses, and user and computer names are taken out. **Show files** opens the folder with `report.txt` and, when no check failed, `machine.json`.
+
+## Install
+
+### Install or update the driver
+
+1. In **XeGfx graphics driver**, click **Check for updates**. The app asks GitHub only when you click.
+2. Click the button with the new version. The app offers to make a rescue stick first. Accept it if you have none.
+3. Type your password in the macOS window. The app never sees it.
+4. Wait for **Installed**, then restart.
+
+The app compares the download with the checksum on GitHub and rehearses the installation before the real one. The first start after an update is slower, because the shaders are compiled again.
+
+- **The driver works only with an EFI prepared for it.** On a first installation, prepare a [test EFI](#test-efi) too.
+- **AMFI:** the driver has no Apple signature. If this Mac would refuse it, the app does not install it. AMFIPass, or AMFI turned off, is needed.
+- **Your own certificate:** if the Mac accepts only your own signature, the app asks for your signing script. The script gets the files as arguments and
+  runs as administrator. The app tries it on a throwaway file first and stops if the file is not signed.
+- **Remove…** takes the driver out with the driver's own script. An EFI prepared for XeGfx then starts without acceleration on the Intel GPU.
+
+### Rescue USB stick
+
+It starts the Mac with a copy of your EFI, and adds two entries to the OpenCore menu that turn the driver off and on.
+
+1. Connect a USB stick in FAT32 format. To format one, use Disk Utility, **MS-DOS (FAT)**. This erases the stick.
+2. In **Rescue USB stick**, choose the stick and click **Create rescue stick…**.
+3. Type your password. It is used to read the EFI of the internal disk, which is not changed.
+4. Wait for the message that it is ready before you remove the stick.
+
+The app does not format the stick. An EFI already on it is kept as `EFI-old-<date>`. **Start the Mac from the stick once, while everything works**, so you know that it can.
+
+### Test EFI
+
+Here you try an EFI with XeGfx or IntelHybridCores from a USB stick, without touching the one that works.
+
+1. Copy your working EFI to a FAT32 stick, and choose the stick in the app.
+2. Choose what to prepare: XeGfx, IntelHybridCores (for CPUs with P and E cores), the rescue entries, and the NVIDIA driver off for the first test.
+3. Read **What will change**. The list follows each choice.
+4. Click **Prepare the stick…**, restart, and choose the stick in the computer's boot menu.
+
+The original `config.plist` stays beside the new one, and **Undo everything** puts it back. The app does not copy the EFI to the internal disk. After a good test, you do that yourself.
+
+### Other kexts
+
+Click **Open the folder**, put your kexts there and return to the app. They go to the test EFI with their plugins, each one after the kexts it needs. A
+kext with a missing dependency is refused. A kext that is already in the EFI is replaced by yours, and undo puts the old one back.
+
+### Boot arguments
+
+The arguments already in the EFI stay, except those of another Intel graphics driver when you choose XeGfx. **Bring the ones in use here** adds those this Mac started
+with. You can turn each one on or off, or type another. They are written to the test EFI, never to the running system.
+
+## Monitor
+
+It shows CPU usage for each core, CPU temperature, each GPU (Intel and NVIDIA side by side), RAM and swap. P and E cores are told apart when
+IntelHybridCores is loaded. Intel GPU usage needs XeGfx 0.2.0 or later. An NVIDIA GPU that is powered down appears as **Asleep**. The app reads only while the monitor is visible.
+
+## Menu bar
+
+1. Turn on **Show in the menu bar**.
+2. Choose the items: CPU, temperature, GPUs, RAM, swap.
+3. Choose the layout. **Condensed** puts everything together in two rows. **Linear** gives each item its own place.
+4. For colours, turn on **Coloured names** and click the dot of an item. **Original colours** undoes your choices.
+
+Click an item to see the graphs, and right-click it for the menu. **Open at login, in the bar only** needs the app in the Applications folder.
+
+## If the Mac does not start
+
+1. Turn the computer off and connect the rescue stick.
+2. Turn it on, open the boot menu (F12 on many laptops) and choose the stick.
+3. In the OpenCore menu, choose **XeGfx: turn off**.
+4. Read the message, press a key, and start macOS. The screen works without acceleration, so it is slow.
+5. Open XeGfx Setup. In **Install**, remove the driver or install another version. To try the driver again, click **Turn on again…**, or choose **XeGfx: turn on again** in the OpenCore menu.
+
+If the message says **FAILED**, the computer did not accept the change. Nothing was written, so the driver is still on. You can still start from another EFI that works.
+
+"Turn off" is written to the computer's memory (NVRAM), so it also applies when you start from the internal disk. It stays until you turn the driver on again.
+
+## What the app changes, and what it never does
+
+| Action | What changes |
+|---|---|
+| Open, diagnose, monitor | Nothing, except the app's own files in `~/Library/Application Support/XeGfx Setup` |
+| Install, update or remove the driver | The driver's files in `/Library`, through the driver's script |
+| Test EFI, rescue stick | Only the USB stick or the folder you chose |
+| Turn on again, rescue entries | Two XeGfx values in NVRAM |
+
+It never writes to the internal disk's EFI, never turns off SIP or AMFI, and never uploads anything.
+
+**Tested so far:** the diagnosis, the monitor, the menu bar, the preparation and undo of an EFI folder, and both rescue entries, on a Dell G15 5530. **Installing the
+driver through the app and making the whole rescue stick with its button have not been confirmed on a real Mac yet.**
+
+Problems: [open an issue](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues) and paste the text of **Send report…**.
