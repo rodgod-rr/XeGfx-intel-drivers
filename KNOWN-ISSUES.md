@@ -5,7 +5,7 @@ As of 0.1.5. Seen on the G15 unless the row says otherwise.
 | Area | Problem |
 |---|---|
 | Window animations | Maximizing and restoring windows no longer stutters, but runs at 25-40 frames per second, not 60. The limit is WindowServer's composition on the GPU: about 5 full-screen render passes per command buffer, which is heavy for a 16 EU GPU. Reduce transparency (Accessibility → Display) helps a little. |
-| Display | After waking from sleep, a stripe or a wrong picture sometimes shows for one frame. |
+| Display | Up to 0.1.4, a stripe or a wrong picture sometimes showed for one frame after waking from sleep. Not seen on 0.1.5 so far; tell us if you still get it. |
 | Boot | At the end of the Apple logo, the progress bar jumps back to half for about half a second before the desktop. |
 | Sleep | Sleep and wake work (menu, lid, keyboard, trackpad), but the chipset does not reach its lowest sleep state (SLP_S0), so sleep uses more battery than on Windows. |
 | Dual GPU | Chromium-based (Electron) apps, Core ML and Vision still choose the NVIDIA GPU and keep it awake. On the G15 they are listed as denied in NullMoth's `nvmtl-allow.txt`. Cause not found. |
