@@ -18,7 +18,9 @@ static int cmp(const void *a, const void *b) { double x = *(double *)a, y = *(do
 int main(void) { @autoreleasepool {
   // PLUGIN=<binario>: usa um plugin compilado a parte, so neste processo (a classe carregada primeiro vale)
   if (getenv("PLUGIN") && !dlopen(getenv("PLUGIN"), RTLD_NOW | RTLD_GLOBAL)) { puts(dlerror()); return 1; }
-  for (id<MTLDevice> d in MTLCopyAllDevices()) if ([d.name containsString:@"Intel"]) dev = d; if (!dev) return 1; if (getenv("PLUGIN")) printf("plugin: %s\n", class_getImageName(object_getClass(dev))); q = [dev newCommandQueue]; NSError *e = nil;
+  for (id<MTLDevice> d in MTLCopyAllDevices()) if ([d.name containsString:@"Intel"]) dev = d; if (!dev) return 1; 
+  if (getenv("LSH")) setenv("NVMTL_LINEAR_SHADOW", getenv("LSH"), 1);   // so agora: cada plugin apaga NVMTL_* ao abrir, e o instalado abre junto
+  if (getenv("PLUGIN")) printf("plugin: %s\n", class_getImageName(object_getClass(dev))); q = [dev newCommandQueue]; NSError *e = nil;
   id<MTLLibrary> lib = [dev newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal; struct O { float4 p [[position]]; float2 t; };"
     "vertex O v(uint i [[vertex_id]], constant float &k [[buffer(0)]]) { float2 c = float2(i & 1, i >> 1); O o; o.p = float4((c * 2 - 1) * k, 0, 1); o.t = float2(c.x, 1 - c.y); return o; }"
     "fragment float4 f(O o [[stage_in]], texture2d<float> t [[texture(0)]]) { constexpr sampler s(filter::linear); return t.sample(s, o.t); }" options:nil error:&e]; if (!lib) { NSLog(@"%@", e); return 1; }

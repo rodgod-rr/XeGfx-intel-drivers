@@ -19,8 +19,11 @@ while kill -0 $P 2>/dev/null; do [ -e "$REQ" ] || pedir
   echo "$(agora) $(wc -l < "$LOG") $(cat "$FASE" 2>/dev/null || echo parado)" >> "$T/marcas"; sleep 0.01; done
 rm -f "$REQ"; sleep 0.5
 sed -E 's/ \| (WS|[0-9]+ envios).*//' "$T/saida"
-python3 -I - "$T/marcas" "$LOG" /tmp/nvmtl.log <<'P'
-import re, sys, collections as C
+B=$R/out/passadas-$(date +%H%M%S).txt   # bruto: fase e linha de cada passada, para olhar de novo sem repetir a medida
+python3 -I - "$T/marcas" "$LOG" /tmp/nvmtl.log "$B" <<'P'
+import os, re, sys, collections as C
+bruto = open(sys.argv[4], "w")
+if os.environ.get("SUDO_UID"): os.chown(sys.argv[4], int(os.environ["SUDO_UID"]), int(os.environ["SUDO_GID"]))
 M = [(float(a), int(b), c) for a, b, c in (l.split()[:3] for l in open(sys.argv[1])) if c in ("parado", "entrar", "sair")]
 nome = {}
 for l in open(sys.argv[3], errors="replace"):
@@ -35,6 +38,7 @@ for (t0, n0, f), (t1, n1, _) in zip(M, M[1:]):
     if ult and t1 - ult < 0.06: cob[f] += t1 - t0
     for l in L[n0:n1]:
         w = l.split()
+        if l: bruto.write(f + " " + l + "\n")
         if len(w) >= 15 and w[2] == "pass": D[f][w[1]].append((w[4], float(w[8]), float(w[10]), [x for x in w[12:16] if x != "00000000"],
             [int(w[i]) for i in (17, 19, 21, 23)] if len(w) >= 26 else None))   # desenhos, carrega, linear, pixels
 for f in ("parado", "entrar", "sair"):
@@ -42,6 +46,18 @@ for f in ("parado", "entrar", "sair"):
     cb = D[f].values(); n = len(D[f]); ps = [p for c in cb for p in c]; g = sum(p[1] for p in ps) / 1000; v = sum(p[2] for p in ps) / 1000
     print("\n== %s: %d envios, %.1f passadas, %.2f ms em passadas + %.2f entre elas por envio | coberto %.1f de %.1f s: %.0f envios/s, WindowServer ocupa a GPU ~%.0f%%" %
           (f, n, len(ps) / n, g / n, v / n, cob[f], tot[f], n / max(cob[f], .01), (g + v) / 10 / max(cob[f], .01)))
+    # tudo somado por tipo de alvo, e quanto das passadas lineares vem em sequencia no mesmo tamanho (dariam um alvo comum so)
+    s = C.defaultdict(lambda: [0, 0, 0.0]); seq = [0, 0, 0.0]
+    for c in cb:
+        ant = None
+        for p in c:
+            if not p[4]: continue
+            m = s["linear" if p[4][2] else "comum ", "carrega" if p[4][1] else "limpa  "]; m[0] += 1; m[1] += p[4][0]; m[2] += p[1] / 1000
+            if p[4][2] and p[4][1] and ant == p[0]: seq[0] += 1; seq[2] += p[1] / 1000
+            ant = p[0] if p[4][2] else None
+    for (a, b), m in sorted(s.items(), key=lambda x: -x[1][2]):
+        print("  soma %s %s: %5.1f%% do tempo, %5.2f ms e %5.2f passadas por envio, %.1f desenhos cada" % (a, b, 100 * m[2] / g, m[2] / n, m[0] / n, m[1] / m[0]))
+    print("  lineares em sequencia no mesmo tamanho: %.1f%% do tempo, %.2f por envio" % (100 * seq[2] / g, seq[0] / n))
     k = C.defaultdict(list)
     for p in ps: k[p[0], tuple(p[3]), tuple(p[4][1:3]) if p[4] else None].append((p[1] / 1000, p[4]))
     for (tam, fs, tipo), v in sorted(k.items(), key=lambda x: -sum(y[0] for y in x[1]))[:12]:

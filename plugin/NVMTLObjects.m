@@ -4723,13 +4723,15 @@ static NVMTLBuffer *nvmtl_bytes_ring(NVMTLCommandBuffer *cb, NSUInteger len, siz
     // the pass samples its own target: read the copy taken before the pass (nvmtl_self_snap), else put a barrier before
     // its draws (nvmtl_self_tex_barrier); xe-live bit 256 or NVMTL_NO_SELF_SNAP=1 turns both off
     if (_target && (nt->_parent ?: nt) == (_target->_parent ?: _target) && !nvmtl_self_snap_off()) {
+        [(_target->_parent ?: _target) nvi]->self_read = 1; [_target nvi]->self_read = 1;   // no tiled stand-in for it from now on
         // <wtl> the copy is taken here, the first time THIS pass reads its target. Taken before every later pass of a
         // target that had read itself once, it was 73% of WindowServer's GPU time while scrolling (70 of 81 full-screen
         // passes never read it; ~590 us per 1920x1080 copy): 66 ms a request, 25 frames/s, against 13.6 ms and 60 without.
         if (!_snap && !nt->_parent) [self nvmtlTakeSnap];
         // </wtl>
         if (_snap && !nt->_parent) { nt = _snap; if (i < NVMTL_SNAPSLOTS) _snapSlots[i >> 6] |= 1ull << (i & 63); }
-        else { _cb->_c.self_tex = 1; nvmtl_self_snap(_target->_parent ?: _target, YES); }
+        else { if (_cb->_c.lsh) [self nvmtlHzRestart:NO];   // what was drawn so far has to be in the target itself
+               _cb->_c.self_tex = 1; nvmtl_self_snap(_target->_parent ?: _target, YES); }
     }
     { NVMTLTexture *rt = nt->_parent ? nt->_parent : nt; nvtrace("FTEX[%lu] %ux%u surf %u view %d", (unsigned long)i, [nt nvi]->w, [nt nvi]->h,
         rt->_surf ? (unsigned)IOSurfaceGetID(rt->_surf) : 0u, nt->_parent != nil); }
