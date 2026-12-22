@@ -59,13 +59,15 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   formats. Images with shader write usage and heap images stay uncompressed. On the G15, same pixels in every bench: drawing a 4K R8 mask
   3.2 to 1.8 ms, scaling 4K down to 1080p 1.07 to 0.90 ms, most other scenes within 4 %, and one window-sized blended pass slower
   (0.23 to 0.27 ms). It is on in WindowServer and in apps on the G15
-  since 2026-12-22, with no lost frame in the first 17 minutes; its effect there has not been measured on its own.
+  since 2026-12-22, with no lost frame in the first 23 minutes; it was measured there only together with the next entry.
 - **Window layers that a later opaque layer covers are not drawn** (off by default: `xe-live` bit 8192 for WindowServer, `NVMTL_COVERED=1` for one
   process). While a window is animated over a playing video, WindowServer paints the whole window again for each video frame; for Safari, five
   window-sized layers lie under an opaque sixth. Large rectangles are recorded as indirect draws and the covered ones get an instance count of 0
   right before the submission, once the vertices are final. On the bench, that window went from 2.16 to 0.92 ms of GPU time; 600 random scenes gave the
   same pixels, and a deliberately wrong rule was caught in 201 of them. In WindowServer it works, but
-  skipped only 4097 of 117572 large layers in the first 17 minutes; its effect on frame rates has not been measured on its own.
+  skipped only 4097 of 117572 large layers in the first 17 minutes; with it and colour
+  compression on, leaving full screen over a playing video went from 44 to 54 frames/s (median of 12 each, same boot, alternating order).
+  Entering full screen and the window animations did not clearly change.
 - **Cheaper locks in the kernel**: finding the current thread, done on every lock, walked a chain of slots that grew with the number of
   threads (7 to 150 steps in a model of it); now 1 or 2. `debug.xegfx_threads` shows it. Not measured on a running system yet.
 - **Decoded video goes straight into the client's surface** (off by default: the file `/Library/GPUBundles/nvmtl-xe/video-direct`, or
