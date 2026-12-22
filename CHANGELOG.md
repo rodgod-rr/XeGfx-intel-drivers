@@ -6,6 +6,12 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 **After updating:** the shaders are compiled again, so the first start and the first use of each app can be slow. This is normal.
 
+- **Missing and flickering blocks in Steam and other apps that draw through OpenGL.** A buffer that a shader indexes with values read from
+  memory was replaced by an empty one unless it started at a multiple of 16 bytes, NVIDIA's limit. Apple's OpenGL rebuilds the index list
+  of each draw that way, so whole draws disappeared. On Intel such a buffer can now start at any byte. In Chromium 126 on OpenGL, the version
+  Steam uses, a page of 32 drawings had 7 to 10 missing in every photo and now has none, and the Steam store with a video preview open while
+  scrolling is clean. In a bench of 1, 2, 4, 8 and 16-byte elements, 110 of 140 buffer positions gave wrong data before, 0 now. Steam's own
+  window has not been checked with the fix yet.
 - **Core ML and Vision can stay on the Intel GPU** (off by default: the file `/Library/GPUBundles/nvmtl-xe/ml-on-intel`; apps read it when
   they start). With a second GPU, Apple's `MPSGetPreferredDevice` always takes the one that is not low-power, so the models woke the NVIDIA
   GPU even when the app asked for Intel. Checked with the real function on the G15: with the switch it returns the Intel GPU, and apps still

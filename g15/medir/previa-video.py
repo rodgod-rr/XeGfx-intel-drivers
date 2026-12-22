@@ -1,11 +1,11 @@
 # Loja da Steam num Chrome de teste (perfil vazio): passa o mouse nos cartoes para abrir a previa em video e fotografa a janela.
-#   previa-video.py <nome> <porta> <pasta de saida> [opcoes extras do Chrome]      variaveis NVMTL_* passam para o Chrome
+#   previa-video.py <nome> <porta> <pasta de saida> [opcoes extras do Chrome]      CHROME=<executavel>, ROLA=1 rola com o mouse na previa; NVMTL_* passam para ele
 import socket,os,base64,json,struct,sys,time,urllib.request,subprocess
 nome,porta,saida,extra=sys.argv[1],int(sys.argv[2]),sys.argv[3],sys.argv[4:]
 os.makedirs(saida,exist_ok=True); perfil=os.path.join(saida,'perfil')
 url=os.environ.get('URL','https://store.steampowered.com/specials')
-b='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-p=subprocess.Popen([b,'--user-data-dir='+perfil,'--remote-debugging-port=%d'%porta,'--no-first-run','--no-default-browser-check','--window-size=1280,800','--window-position=300,120','--mute-audio','--disable-backgrounding-occluded-windows','--disable-renderer-backgrounding']+extra+[url],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+b=os.environ.get('CHROME','/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
+p=subprocess.Popen([b,'--user-data-dir='+perfil,'--remote-debugging-port=%d'%porta,'--no-first-run','--no-default-browser-check','--window-size=1280,800','--window-position=300,120','--mute-audio','--disable-backgrounding-occluded-windows','--disable-renderer-backgrounding']+extra+[url],stdout=subprocess.DEVNULL,stderr=open(os.path.join(saida,'erros.txt'),'w'))
 try:
     t=[]
     for _ in range(80):
@@ -34,19 +34,29 @@ try:
     nav=liga(v['webSocketDebuggerUrl']); pag=liga(t[0]['webSocketDebuggerUrl'])
     g=nav('SystemInfo.getInfo')['gpu']; print(nome,g.get('auxAttributes',{}).get('glRenderer','')[:80])
     js=lambda e: pag('Runtime.evaluate',expression=e,returnByValue=True).get('result',{}).get('value')
-    time.sleep(6)
+    time.sleep(2 if os.environ.get('BLOCOS') else 6)
     for y in range(0,3200,400): js('scrollTo(0,%d)'%y); time.sleep(.25)
     js('scrollTo(0,%s)'%os.environ.get('Y','900')); time.sleep(2)
-    alvos=js('''(()=>{const r=[];for(const e of document.querySelectorAll('a img')){const b=e.getBoundingClientRect();if(b.width>150&&b.height>70&&b.top>60&&b.bottom<innerHeight-20)r.push([b.x+b.width/2,b.y+b.height/2])}return r.slice(0,8)})()''') or []
-    print('cartoes',len(alvos),js('document.title'))
+    if os.environ.get('BLOCOS'): alvos=[[450,400]]
+    else: alvos=js('''(()=>{const r=[];for(const e of document.querySelectorAll('a img')){const b=e.getBoundingClientRect();if(b.width>150&&b.height>70&&b.top>60&&b.bottom<innerHeight-20)r.push([b.x+b.width/2,b.y+b.height/2])}return r.slice(0,%s)})()'''%os.environ.get('N','8')) or []
+    print('cartoes',len(alvos or []),js('document.title'))
     win=subprocess.run([os.path.join(os.path.dirname(os.path.abspath(__file__)),'../../out/janela-id'),str(p.pid)],capture_output=True,text=True).stdout.split()
     n=0
     def foto():
         global n; n+=1; subprocess.run(['screencapture','-x','-o','-l',win[0],'%s/f%02d.png'%(saida,n)])
     foto()
+    if os.environ.get('UMA'):   # REDESENHA=n: troca um pouco a cor de fundo e volta, o que refaz os blocos
+        alvos=[]
+        for i in range(int(os.environ.get('REDESENHA','0'))):
+            js("document.querySelectorAll('.i').forEach(e=>e.style.outline='1px solid #0000')" if i%2==0 else "document.querySelectorAll('.i').forEach(e=>e.style.outline='')"); time.sleep(.6); foto()
     for x,y in alvos:
         pag('Input.dispatchMouseEvent',type='mouseMoved',x=x-6,y=y-6); pag('Input.dispatchMouseEvent',type='mouseMoved',x=x,y=y)
         for _ in range(3): time.sleep(.5); foto()
+        if os.environ.get('ROLA'):
+            for d in [90]*5+[-90]*5+[40]*4:
+                for _ in range(3): pag('Input.dispatchMouseEvent',type='mouseWheel',x=x,y=y,deltaX=0,deltaY=d); time.sleep(.016)
+                foto()
+    if os.environ.get('OPCOES'): print(subprocess.run("ps -Awwo args= | grep -F '%s' | grep -E 'type=(renderer|gpu)' | grep -oE ' --[a-z][a-z-]*' | sort -u | tr '\\n' ' '"%perfil,shell=True,capture_output=True,text=True).stdout)
     print('fotos',n,'videos',js("document.querySelectorAll('video').length"))
 finally:
     p.terminate(); p.wait()

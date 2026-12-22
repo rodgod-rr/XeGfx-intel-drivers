@@ -3109,7 +3109,26 @@ int nvmtl_vk_image_create(uint32_t w, uint32_t h, nvk_image *out) { return nvmtl
 #define NVMTL_GL_UNIFORM_BINDING 641
 #define NVMTL_BINDING_NUMBER(i) ((i) == NVMTL_ADDRESS_BINDING ? NVMTL_ADDRESS_BINDING_NUMBER : \
                                  (i) >= NVMTL_STEX_BASE ? NVMTL_STEX_BINDING_NUMBER + ((i) - NVMTL_STEX_BASE) : (i))
-#define NVMTL_SSBO_ALIGN 16
+// <wtl> The offset a storage-buffer descriptor can start at: the device's own limit (16 on NVIDIA), not a fixed 16. A buffer that
+// a shader indexes with values read from memory stays a descriptor (buffer_addresses.rs), and one bound at any other offset got
+// the dummy buffer: every read returned 0. Apple's OpenGL rebuilds each draw's index list that way (fixIndexBuffer), so whole
+// draws vanished in Steam. Metal lets a buffer start at any multiple of its element, down to 1 byte. Intel reports 4, but its
+// data port adds the base as bytes: 1, 2 and 4-byte reads and writes are exact at every offset (g15/medir/posicao-buffer.m).
+// NVMTL_SSBO_ALIGN=<n> overrides it (diagnostic; 16 is the old behaviour).
+static size_t nvmtl_ssbo_align(void)
+{
+    static size_t v;
+    if (!v) {
+        const char *e = getenv("NVMTL_SSBO_ALIGN"); const size_t w = e ? (size_t)atoi(e) : 0;
+        VkPhysicalDeviceProperties pp; memset(&pp, 0, sizeof pp); pvkGetPhysicalDeviceProperties(g_pdev, &pp);
+        const size_t lim = (size_t)pp.limits.minStorageBufferOffsetAlignment;
+        const size_t r = w ? w : pp.vendorID == 0x8086 ? 1 : lim ? lim : 16;
+        nvlog("vk: a storage-buffer descriptor may start at any multiple of %zu (the device reports %zu, NVMTL_SSBO_ALIGN=%s)", r, lim, e ? e : "unset");
+        v = r;
+    }
+    return v;
+}
+#define NVMTL_SSBO_ALIGN nvmtl_ssbo_align()
 #define NVMTL_NSTEX 128
 #define NVMTL_STEX_BASE (NVMTL_ADDRESS_BINDING + 1)
 #define NVMTL_STEX_BINDING_NUMBER 480
@@ -4622,7 +4641,7 @@ static VkDescriptorSet nvmtl_snapshot_set_md(nvk_cmdbuf *c, uint32_t which, uint
             else if (sl && sl->kind == NVMTL_SLOT_BUF && (sl->off % NVMTL_SSBO_ALIGN) == 0) {
                 bi[i] = (VkDescriptorBufferInfo){ (VkBuffer)sl->h, sl->off, VK_WHOLE_SIZE }; pb = &bi[i];
             } else {
-                if (sl && sl->kind == NVMTL_SLOT_BUF) { static int said; if (!said++) nvlog("vk: buffer slot %u is bound at offset %zu, not a multiple of %d — reachable only through the address table", i, sl->off, NVMTL_SSBO_ALIGN); }
+                if (sl && sl->kind == NVMTL_SLOT_BUF) { static int said; if (!said++) nvlog("vk: buffer slot %u is bound at offset %zu, not a multiple of %zu — reachable only through the address table", i, sl->off, NVMTL_SSBO_ALIGN); }
                 pb = &dummyB;
             }
         } else if (ty == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) {
