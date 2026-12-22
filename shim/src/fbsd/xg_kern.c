@@ -199,8 +199,10 @@ critical_exit_KBI(void)
 {
 	struct thread *td = curthread;
 
-	if (--td->td_critnest == 0)
+	/* the count drops after the unlock: the interrupt filter nests on this shadow and must not lock a held lock */
+	if (td->td_critnest == 1)
 		lck_spin_unlock(XG_TD_CRIT(td));
+	td->td_critnest--;
 }
 
 /* per CPU: since when and from where interrupts are off in a spin section or the interrupt filter (I-116 watchdog) */
