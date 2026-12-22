@@ -7,7 +7,7 @@ The idea is to keep your daily drivers as they are. The kexts in the zip match o
 ## What you need
 
 - macOS 26 (built and tested on 26.7.3, 25G342) and an Intel iGPU from Tiger Lake on. Only the Dell G15 5530 (`8086:a78b`) was tested with this build.
-- Firmware for your GPU. The zip has the Tiger Lake GuC, which Raptor Lake-S/HX and Alder Lake-S also use. Alder/Raptor Lake-P and Meteor/Arrow Lake need another file and a build from source ([CONTRIBUTING](https://github.com/rodgod-rr/XeGfx-intel-drivers/blob/main/CONTRIBUTING.md)).
+- Firmware: from 0.1.5 the kext carries the GuC of every family from Tiger Lake to Arrow Lake. Nothing to add.
 - A way for AMFI to accept the binaries. They are signed ad hoc, so with AMFI fully on the Metal plugin does not load and the screen may stay black. Loading third party kexts also has to be allowed in SIP. This guide does not change either for you.
 - At least one third party kext already in `/Library/Extensions`: the installer compares with the existing auxiliary kernel collection and stops if there is none.
 - For brightness: a `PNLF` device in ACPI (the usual `SSDT-PNLF`).

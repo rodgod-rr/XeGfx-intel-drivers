@@ -16,9 +16,9 @@ pega https://github.com/NVIDIA/open-gpu-kernel-modules.git $S/deps/open-gpu-615.
 pega https://gitlab.freedesktop.org/mesa/mesa.git $S/xe-userland/mesa bffd91947efc1932da99aca69fc540d6d4201b0c &
 pega https://gitlab.freedesktop.org/mesa/drm.git $S/xe-userland/drm b97cbde15c5c3abfe44d78e8f57139e50f612fec &
 ln -sfn $HOME/hackintosh-g15/downloads/vulkan-headers $S/deps/Vulkan-Headers
-# GuC de cada familia (o i915 pede o dela: TGL e ADL/RPL-S, ADL/RPL-P, MTL/ARL) e o HuC, que e um so; LICENSE.i915 permite redistribuir
+# GuC de cada familia (o i915 pede o dela: TGL/RKL a 70.1.1, ADL/RPL-S, ADL/RPL-P, MTL/ARL) e o HuC, que e um so; LICENSE.i915 permite redistribuir
 FW=$(mktemp -d); git init -q "$FW" && git -C "$FW" remote add origin https://gitlab.com/kernel-firmware/linux-firmware.git
-git -C "$FW" sparse-checkout set --no-cone /i915/tgl_guc_70.bin /i915/adlp_guc_70.bin /i915/mtl_guc_70.bin /i915/tgl_huc.bin /LICENSES/LICENSE.i915
+git -C "$FW" sparse-checkout set --no-cone /i915/tgl_guc_70.bin /i915/tgl_guc_70.1.1.bin /i915/adlp_guc_70.bin /i915/mtl_guc_70.bin /i915/tgl_huc.bin /LICENSES/LICENSE.i915
 git -C "$FW" fetch -q --depth 1 --filter=blob:none origin 69bc1ab24120d05e10f9a223f7ef49a517d0cbf1 && git -C "$FW" checkout -q FETCH_HEAD &&
   cp "$FW"/i915/*.bin "$FW/LICENSES/LICENSE.i915" $S/xe-src/linux-firmware/ && echo "ok firmware" || echo "FALHOU firmware"
 rm -rf "$FW"
