@@ -150,6 +150,12 @@ static int g_sample_loader_unwrapped;
 static VkInstance g_inst; static VkPhysicalDevice g_pdev; static VkDevice g_dev; static VkQueue g_queue;
 static int (*pxe_set_priority)(VkDevice, int);   // XeGfx's ANV only
 static void (*pxe_set_points)(int);
+static void (*pxe_submit_list)(VkDevice, int, const VkDeviceMemory *, const uint8_t *);
+static void (*pxe_list_check)(int, uint64_t *);
+static void (*pxe_unname)(VkDevice, VkDeviceMemory);
+static void *(*pxe_view_bo)(VkImageView);
+static int g_use_check;   // the mode last read is 2
+static _Atomic int g_named_any;   // a list was ever given: retired buffers must be unnamed
 static int g_dlss_exts;   // the device was created with the extensions DLSS needs (nvmtl_dlss_device_exts)
 static int g_hz_dynr;   // the device enabled dynamicRendering (hazard-model passes begin with vkCmdBeginRendering)
 static int g_host_query_reset, g_occlusion_precise, g_pt_stats;
@@ -1145,6 +1151,10 @@ static int nvmtl_vk_initialize(void)
             pnvk_reprio = (int (*)(int, unsigned long))dlsym(g_lib, "nvmtl_nvk_tsg_reprioritise_v1");
             pxe_set_priority = (int (*)(VkDevice, int))dlsym(g_lib, "xegfx_anv_set_priority");
             pxe_set_points = (void (*)(int))dlsym(g_lib, "xegfx_anv_set_preemption_points");
+            pxe_submit_list = (void (*)(VkDevice, int, const VkDeviceMemory *, const uint8_t *))dlsym(g_lib, "xegfx_anv_submit_list");
+            pxe_list_check = (void (*)(int, uint64_t *))dlsym(g_lib, "xegfx_anv_list_check");
+            pxe_view_bo = (void *(*)(VkImageView))dlsym(g_lib, "xegfx_anv_view_bo");
+            pxe_unname = (void (*)(VkDevice, VkDeviceMemory))dlsym(g_lib, "xegfx_anv_memory_unname");
         }
         else { nvlog("vk: %s has no vkGetInstanceProcAddr", NVMTL_ICD_LIB); dlclose(g_lib); g_lib = NULL; }
     } else {
@@ -3964,9 +3974,16 @@ static void nvmtl_vk_bindless_drop_now(uint32_t slot)
 
 int nvmtl_vk_bind_buffer_offset(nvk_cmdbuf *c, uint32_t set, uint32_t index, size_t offset);
 
+static void nvmtl_use_bound(nvk_cmdbuf *c, void *m)   // <wtl> use list, checking </wtl>
+{
+    if (!m) return;
+    for (unsigned k = 0; k < c->nbmem; k++) if (c->bmem[k] == m) return;
+    if (c->nbmem < 192) c->bmem[c->nbmem++] = m;
+}
 static int nvmtl_bind_slot(nvk_cmdbuf *c, uint32_t set, uint32_t binding, uint8_t kind, void *h, size_t off)
 {
     if (set > 1 || binding >= NVMTL_NBIND) return -1;
+    if (g_use_check && kind == NVMTL_SLOT_TEX && h && nvmtl_handle_plausible(h) && pxe_view_bo) nvmtl_use_bound(c, pxe_view_bo((VkImageView)h));
     if (kind != NVMTL_SLOT_NONE && h && !nvmtl_handle_plausible(h)) {
         static int said;
         if (said < 8) {
@@ -4798,6 +4815,7 @@ int nvmtl_vk_bind_buffer(nvk_cmdbuf *c, uint32_t set, uint32_t index, nvk_buffer
     if (!b || !b->buf || offset >= b->size) { nvlog("bind buffer: offset %zu outside length %zu", offset, b ? b->size : 0); return -1; }
     nvmtl_hz_pend_res(c, b, 1, c->hzp_bskip);
     int r = nvmtl_bind_slot(c, set, index, NVMTL_SLOT_BUF, b->buf, offset);
+    if (g_use_check) nvmtl_use_bound(c, b->mem);
     nvmtl_hz_pend_clear(c);
     if (!r) { nvmtl_bindtable *t = (nvmtl_bindtable *)c->table; nvmtl_slot *sl = &t->s[set][index]; uint64_t a = nvmtl_vk_buffer_address(b);
               if (sl->size != b->size || sl->address != a) t->dirty[set] = 1;
@@ -8971,8 +8989,29 @@ static void nvmtl_xe_apply_band(int band)   // nvmtl_submit_mutex held
     }
     if (!r) cur = band;
 }
+// <wtl> xe-live bit 1073741824 for WindowServer or NVMTL_USE_LIST=1: on; bit 2147483648 or NVMTL_USE_LIST=2: check only.
+int nvmtl_vk_use_list_mode(void)
+{
+    static int env = -1, ws;
+    if (env < 0) { ws = getprogname() && !strcmp(getprogname(), "WindowServer"); const char *e = getenv("NVMTL_USE_LIST"); env = e && e[0] >= '1' && e[0] <= '2' ? e[0] - '0' : 0; }
+    int m = env;
+    if (!m && ws) { const unsigned l = nvmtl_xe_live_raw(); m = l & 2147483648u ? 2 : l & 1073741824u ? 1 : 0; }
+    if (!pxe_submit_list || !pxe_list_check || !pxe_unname) m = 0;
+    static _Atomic int cur; static _Atomic uint64_t calls;
+    const int was = atomic_exchange(&cur, m);
+    if (m || was) { g_use_check = m == 2;
+        const uint64_t k = atomic_fetch_add(&calls, 1);
+        if (was != m || (k & 1023) == 1023) { uint64_t s[4]; pxe_list_check(m == 2, s);
+            nvlog_raw("use list: mode %d, %llu lists, %.1f memories left out of each, %llu referenced but not named, %llu bound but not named", m,
+                  (unsigned long long)s[0], s[0] ? (double)s[1] / (double)s[0] : 0.0, (unsigned long long)s[2], (unsigned long long)s[3]); } }
+    return m;
+}
+static _Thread_local struct { void **m; unsigned char *how; unsigned n, cap; } t_use;
+void nvmtl_vk_use_list(void **mems, unsigned char *how, unsigned n, unsigned cap) { t_use.m = mems; t_use.how = how; t_use.n = n; t_use.cap = cap; }
+// </wtl>
 int nvmtl_vk_submit_begin_at(nvk_cmdbuf *c, nvmtl_inflight *f, const char *who)
 {
+    __typeof__(t_use) use = t_use; memset(&t_use, 0, sizeof t_use);
     const int band = g_xe_next_band; g_xe_next_band = -1;   // before anything here submits work of its own
     nvmtl_subwho_note(who, 0);
     g_last_submit_who = who;
@@ -9037,7 +9076,13 @@ int nvmtl_vk_submit_begin_at(nvk_cmdbuf *c, nvmtl_inflight *f, const char *who)
     const uint64_t sE = nvmtl_perf_now();
     if (pt[0]) { pt[1] = pt[0] + (sA - pt[0]) + (sD - sC); pt[2] = pt[1] + (sB - sA) + (sE - sD); pt[3] = pt[2] + (sC - sB); }
     nvmtl_xe_apply_band(band);
+    if (use.m) {   // <wtl> the arrays have room for the 192 of bmem </wtl>
+        for (unsigned k = 0; k < c->nbmem && use.n < use.cap; k++) { use.m[use.n] = c->bmem[k]; use.how[use.n++] = 2; }
+        atomic_store(&g_named_any, 1);
+        pxe_submit_list(g_dev, (int)use.n, (const VkDeviceMemory *)use.m, use.how);
+    }
     result = g_state == 1 ? pvkQueueSubmit(g_queue, 1, &si, fence) : VK_ERROR_DEVICE_LOST;
+    if (use.m) pxe_submit_list(g_dev, -1, NULL, NULL);
     /* Keep the software sequence in the same order as actual queue submissions.
        A later submit must never acquire an earlier lifetime sequence. */
     c->fx_seq = nvmtl_life_submit();
@@ -9267,6 +9312,7 @@ void nvmtl_vk_buffer_retire(nvk_buffer *b)
                          || pnow - g_bpark[0].parked_ns > NVMTL_BUFPARK_AGE_NS)) {
         ev[nev++] = g_bpark[0]; g_bpark_bytes -= g_bpark[0].alloc;
         memmove(&g_bpark[0], &g_bpark[1], (g_bpark_n - 1) * sizeof g_bpark[0]); g_bpark_n--; }
+    if (atomic_load(&g_named_any) && pxe_unname) pxe_unname(g_dev, (VkDeviceMemory)b->mem);   // <wtl> its next owner may not name it </wtl>
     nvmtl_live_relabel(b, NVMTL_LV_PARKED);
     b->parked_ns = pnow; g_bpark[g_bpark_n++] = *b; g_bpark_bytes += b->alloc;
     pthread_mutex_unlock(&g_bpark_lock);

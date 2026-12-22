@@ -654,6 +654,48 @@ static NSArray<NVMTLBuffer *> *nvmtl_submission_copies(NSSet *resources, BOOL wr
     }
     return copies.allObjects;
 }
+// <wtl> Metal names what a command buffer uses, as Apple's drivers do for their per-segment resource list: hand those
+// memories to ANV for this submission (nvmtl_vk_use_list). Anything here this does not know makes the submission list every
+// memory, as before: heaps (their members), residency sets, acceleration structures, indirect command buffers.
+typedef struct { void **m; unsigned char *how; unsigned n, cap; } nvmtl_use_t;
+static void nvmtl_use_add(nvmtl_use_t *u, void *mem, BOOL own) {
+    if (!mem) return;
+    if (u->n + 192 >= u->cap) { const unsigned c = u->cap ? u->cap * 2 : 512;
+        void **m = realloc(u->m, c * sizeof *m); if (m) u->m = m;
+        unsigned char *h = realloc(u->how, c); if (h) u->how = h;
+        if (!m || !h) { u->cap = 0; return; }
+        u->cap = c; }
+    u->m[u->n] = mem; u->how[u->n++] = own;
+}
+static void nvmtl_use_buffer(nvmtl_use_t *u, const nvk_buffer *b) { nvmtl_use_add(u, b->mem, !b->placed && !b->pool); }
+static BOOL nvmtl_use_resource(nvmtl_use_t *u, id r) {
+    const Class k = object_getClass(r);
+    if (k == [NVMTLBuffer class]) { NVMTLBuffer *b = r; if (b->_heap) return NO; nvmtl_use_buffer(u, &b->_b); return YES; }
+    if (k == [NVMTLTexture class]) {
+        for (NVMTLTexture *t = r; t; t = t->_parent) {
+            if (t->_heap || t->_subHeap || t->_sparseHeap) return NO;
+            nvmtl_use_add(u, t->_i.mem, !t->_i.placed && !t->_i.pool);
+            if (t->_hostBuf.buf) nvmtl_use_buffer(u, &t->_hostBuf);
+            if (t->_hostPages.buf) nvmtl_use_buffer(u, &t->_hostPages);
+            if (t->_vramBuf.buf) nvmtl_use_add(u, t->_vramBuf.mem, NO);
+            if (t->_backBuf && !nvmtl_use_resource(u, t->_backBuf)) return NO;
+            if (t->_viewParent && t->_viewParent != t->_parent && !nvmtl_use_resource(u, t->_viewParent)) return NO;
+        }
+        return YES; }
+    return k == [NVMTLRenderPipelineState class] || k == [NVMTLComputePipelineState class] || k == [NVMTLSamplerState class] || k == [NVMTLDepthStencilState class];
+}
+static void nvmtl_use_part(nvmtl_use_t *u, NVMTLSubmissionPart *part, NVMTLCommandQueue *q) {
+    if (!nvmtl_vk_use_list_mode()) return;
+    @synchronized (q) { if (q->_resSets.count) return; }
+    BOOL ok = YES;
+    for (id r in part->resources) if (!nvmtl_use_resource(u, r)) { ok = NO;
+        static _Atomic unsigned said; if (atomic_fetch_add(&said, 1) < 6) nvlog_raw("use list: a %s is used, this submission lists every memory", object_getClassName(r)); break; }
+    if (ok) for (id r in part->surfaces) if (!nvmtl_use_resource(u, r)) { ok = NO; break; }
+    if (ok) for (id r in part->scratch) if (!nvmtl_use_resource(u, r)) { ok = NO; break; }
+    if (ok) for (NVMTLBuffer *b in part->copyInputs) if (!nvmtl_use_resource(u, b)) { ok = NO; break; }
+    if (ok && u->cap && u->n) nvmtl_vk_use_list(u->m, u->how, u->n, u->cap);
+}
+// </wtl>
 static void nvmtl_prepare_submission_copies(NVMTLSubmissionPart *part) {
     if (part->copyInputsPrepared) return;
     // A sealed part's membership and its buffers' backing modes do not change.
@@ -721,7 +763,9 @@ static BOOL nvmtl_ahead_no(int why, NVMTLSubmissionPart *part) {
         [self nvmtlMarkScheduled];
         if (!_legacyKernelStart) _legacyKernelStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
         nvmtl_vk_next_submit_band([_queue nvmtlBand]);
+        nvmtl_use_t use = { 0 }; nvmtl_use_part(&use, part, _queue);
         const int r = nvmtl_vk_submit_begin(&part->commands, f);
+        free(use.m); free(use.how);
         _nextSubmit++;
         if (r) {
             nvmtl_vk_inflight_free(f);
@@ -798,7 +842,9 @@ static void nvmtl_gsub_ahead_pass1(void) {
             nvmtl_vk_next_submit_band([_queue nvmtlBand]);
             if (!f) result = nvmtl_vk_submit_wait(&part->commands);
             else {
+                nvmtl_use_t use = { 0 }; nvmtl_use_part(&use, part, _queue);
                 result = nvmtl_vk_submit_begin(&part->commands, f);
+                free(use.m); free(use.how);
                 if (!result) {
                     @synchronized ([NVMTLCommandBuffer class]) {
                         if (_nextSubmit <= _nextPart) _nextSubmit = _nextPart + 1;

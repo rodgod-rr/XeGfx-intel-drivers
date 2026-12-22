@@ -1,0 +1,191 @@
+diff --git a/src/intel/vulkan/anv_cmd_buffer.c b/src/intel/vulkan/anv_cmd_buffer.c
+index 6c4898a..d76400b 100644
+--- a/src/intel/vulkan/anv_cmd_buffer.c
++++ b/src/intel/vulkan/anv_cmd_buffer.c
+@@ -637,6 +637,41 @@ anv_cmd_buffer_bind_descriptor_set(struct anv_cmd_buffer *cmd_buffer,
+       anv_cmd_buffer_add_reloc_bo(cmd_buffer, set->desc_surface_addr.bo);
+       anv_cmd_buffer_add_reloc_bo(cmd_buffer, set->desc_sampler_addr.bo);
+ 
++#ifdef __APPLE__
++      /* XeGfx, checking only: what the descriptors reach counts as referenced (not the plugin's bindless heap) */
++      if (unlikely(p_atomic_read(&xegfx_list_check)) && set->descriptor_count <= 1024) {
++         for (uint32_t i = 0; i < set->descriptor_count; i++) {
++            const struct anv_descriptor *d = &set->descriptors[i];
++            struct anv_bo *bo = NULL;
++            switch (d->type) {
++            case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
++            case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
++            case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
++            case VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT:
++               if (d->image_view)
++                  bo = d->image_view->image->bindings[ANV_IMAGE_MEMORY_BINDING_MAIN].address.bo;
++               break;
++            case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
++            case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
++               if (d->buffer_view)
++                  bo = d->buffer_view->address.bo;
++               break;
++            case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
++            case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER:
++            case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC:
++            case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC:
++               if (d->buffer)
++                  bo = d->buffer->address.bo;
++               break;
++            default:
++               break;
++            }
++            if (bo)
++               anv_cmd_buffer_add_reloc_bo(cmd_buffer, bo);
++         }
++      }
++#endif
++
+       dirty_stages |= stages;
+    }
+ 
+diff --git a/src/intel/vulkan/anv_private.h b/src/intel/vulkan/anv_private.h
+index 38c2133..b11ff20 100644
+--- a/src/intel/vulkan/anv_private.h
++++ b/src/intel/vulkan/anv_private.h
+@@ -3569,8 +3569,21 @@ struct anv_device_memory {
+    uint64_t                                     map_delta;
+ 
+    struct anv_image                             *dedicated_image;
++
++   /* XeGfx: the Metal plugin names the memories each submission uses. Once it
++    * has named this one, a submission that does not name it leaves it out of
++    * the kernel's object list (see xegfx_anv_submit_list).
++    */
++   bool                                         xe_named;
++   uint64_t                                     xe_used;
+ };
+ 
++#ifdef __APPLE__
++extern int xegfx_list_check;
++extern __thread uint64_t xegfx_list_gen;
++extern uint64_t xegfx_list_stats[4];
++#endif
++
+ /**
+  * Header for Vertex URB Entry (VUE)
+  */
+diff --git a/src/intel/vulkan/i915/anv_batch_chain.c b/src/intel/vulkan/i915/anv_batch_chain.c
+index 3f721b4..2cd889a 100644
+--- a/src/intel/vulkan/i915/anv_batch_chain.c
++++ b/src/intel/vulkan/i915/anv_batch_chain.c
+@@ -457,6 +457,19 @@ setup_execbuf_for_cmd_buffers(struct anv_execbuf *execbuf,
+     */
+    list_for_each_entry(struct anv_device_memory, mem,
+                        &device->memory_objects, link) {
++#ifdef __APPLE__
++      /* A later submission may already have named it again: >= keeps it. */
++      if (xegfx_list_gen && mem->xe_named && mem->xe_used < xegfx_list_gen) {
++         struct anv_bo *real = anv_bo_get_real(mem->bo);
++         p_atomic_inc(&xegfx_list_stats[1]);
++         /* Referenced by a recorded command and not named by the plugin */
++         if (real == mem->bo && real->exec_obj_index < execbuf->bo_count &&
++             execbuf->bos[real->exec_obj_index] == real)
++            p_atomic_inc(&xegfx_list_stats[2]);
++         if (!p_atomic_read(&xegfx_list_check))
++            continue;
++      }
++#endif
+       result = anv_execbuf_add_bo(device, execbuf, mem->bo, NULL, 0);
+       if (result != VK_SUCCESS)
+          return result;
+diff --git a/src/intel/vulkan/i915/anv_device.c b/src/intel/vulkan/i915/anv_device.c
+index 6ac0a7c..ef754b0 100644
+--- a/src/intel/vulkan/i915/anv_device.c
++++ b/src/intel/vulkan/i915/anv_device.c
+@@ -459,4 +459,90 @@ xegfx_anv_set_priority(VkDevice _device, int priority)
+    }
+    return 0;
+ }
++
++/* XeGfx: the memories the next vkQueueSubmit of this thread uses. Vulkan does not say which memories a shader reaches,
++ * so ANV lists every one of the process in each execbuf, and the kernel looks up and locks them all. Metal does say it
++ * (bound resources and useResource:). A memory named here once is left out of the submissions that do not name it; one
++ * never named is always listed, and so is everything the recorded commands address themselves. n < 0 ends the list.
++ * With check set nothing is left out, and descriptors are followed at bind time to count what the names miss.
++ * The caller serializes list and submit. */
++int xegfx_list_check;
++__thread uint64_t xegfx_list_gen;
++uint64_t xegfx_list_stats[4];   /* lists, memories left out, referenced without being named, bindings not named */
++
++__attribute__((visibility("default"))) void
++xegfx_anv_submit_list(VkDevice _device, int n, const VkDeviceMemory *mems, const uint8_t *how);
++__attribute__((visibility("default"))) void
++xegfx_anv_list_check(int on, uint64_t stats[4]);
++__attribute__((visibility("default"))) void
++xegfx_anv_memory_unname(VkDevice _device, VkDeviceMemory _mem);
++
++/* the BO behind an image view, as an identity for how == 2 */
++__attribute__((visibility("default"))) void *
++xegfx_anv_view_bo(VkImageView _view);
++
++void *
++xegfx_anv_view_bo(VkImageView _view)
++{
++   ANV_FROM_HANDLE(anv_image_view, view, _view);
++   return view ? view->image->bindings[ANV_IMAGE_MEMORY_BINDING_MAIN].address.bo : NULL;
++}
++
++/* how: 1 the memory belongs to one resource and may be left out later, 0 only used now, 2 bound (check only; a memory or a BO) */
++void
++xegfx_anv_submit_list(VkDevice _device, int n, const VkDeviceMemory *mems, const uint8_t *how)
++{
++   ANV_FROM_HANDLE(anv_device, device, _device);
++   static uint64_t gen;
++
++   xegfx_list_gen = 0;
++   if (n < 0 || device->info->kmd_type != INTEL_KMD_TYPE_I915)
++      return;
++
++   simple_mtx_lock(&device->mutex);
++   const uint64_t g = ++gen;
++   for (int i = 0; i < n; i++) {
++      if (how[i] == 2)
++         continue;
++      struct anv_device_memory *mem = anv_device_memory_from_handle(mems[i]);
++      mem->xe_used = g;
++      if (how[i] == 1)
++         mem->xe_named = true;
++   }
++   for (int i = 0; i < n; i++) {
++      if (how[i] != 2)
++         continue;
++      /* may be gone if nobody held it: only compare the pointer */
++      list_for_each_entry(struct anv_device_memory, mem, &device->memory_objects, link) {
++         if (anv_device_memory_to_handle(mem) == mems[i] ||
++             (void *)mem->bo == (void *)mems[i]) {
++            if (mem->xe_named && mem->xe_used != g)
++               p_atomic_inc(&xegfx_list_stats[3]);
++            break;
++         }
++      }
++   }
++   p_atomic_inc(&xegfx_list_stats[0]);
++   simple_mtx_unlock(&device->mutex);
++   xegfx_list_gen = g;
++}
++
++void
++xegfx_anv_list_check(int on, uint64_t stats[4])
++{
++   p_atomic_set(&xegfx_list_check, on);
++   for (unsigned i = 0; i < 4; i++)
++      stats[i] = p_atomic_read(&xegfx_list_stats[i]);
++}
++
++/* the memory passes to another owner that will not name it */
++void
++xegfx_anv_memory_unname(VkDevice _device, VkDeviceMemory _mem)
++{
++   ANV_FROM_HANDLE(anv_device, device, _device);
++   ANV_FROM_HANDLE(anv_device_memory, mem, _mem);
++   simple_mtx_lock(&device->mutex);
++   mem->xe_named = false;
++   simple_mtx_unlock(&device->mutex);
++}
+ #endif

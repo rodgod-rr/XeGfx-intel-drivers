@@ -120,6 +120,7 @@ typedef struct { void *cb; void *fb; void *pool; void *dset[2]; void *depth_view
                  /* tiled stand-in of a linear target (nvmtl_lsh_*): the open pass's one with its real target, and all this command buffer holds */
                  uint64_t fcid;   /* nvmtl_pclr_*: this command buffer, 0 until it needs a number */
                  void *lsh; void *lsh_dst; void *lshs[8]; unsigned nlshs;
+                 void *bmem[192]; unsigned nbmem;   /* <wtl> use list, checking only: what the buffers and textures bound live in (nvmtl_vk_use_list) </wtl> */
                  /* passtime extras: draws, colour 0 (1 load, 2 linear memory), and a pipeline statistics pool for shaded pixels */
                  uint32_t pt_draws[128], pt_btw[128][4]; uint8_t pt_kind[128]; void *pt_spool; uint8_t pt_px;
                  /* NVMTL_DISPATCH_TIME: per-dispatch timestamps, allocated on first use */
@@ -166,6 +167,11 @@ void nvmtl_vk_limits(uint32_t *layers, uint32_t *shared_bytes, uint32_t wg[3], u
 int nvmtl_vk_tg_reject(const uint32_t l[3], const uint32_t *t, const char *kernel, uint32_t lin);
 void nvmtl_vk_pubcaps(uint32_t *color_samples, uint32_t *depth_samples, uint64_t *max_storage_range, uint64_t *linear_align);
 int  nvmtl_vk_buffer_create(size_t size, int host_visible, nvk_buffer *out);
+/* <wtl> The memories the next nvmtl_vk_submit_begin of this thread uses, so that the kernel's object list holds those and
+   not every memory of the process (nvmtl_vk_use_list_mode: 0 off, 1 on, 2 check: list everything, count what is missing).
+   how: 1 the memory belongs to one Metal resource, 0 it is shared and always listed. The arrays must live until the submit. </wtl> */
+int  nvmtl_vk_use_list_mode(void);
+void nvmtl_vk_use_list(void **mems, unsigned char *how, unsigned n, unsigned cap);
 enum { NVP_BEGIN, NVP_BUFNEW, NVP_BUFPOOL, NVP_BUFDEL, NVP_HEAP, NVP_SYNCIN, NVP_SYNCOUT, NVP_COPY, NVP_N };
 uint64_t nvmtl_perf_now(void);
 void nvmtl_perf_note(int what, uint64_t t0, uint64_t bytes);

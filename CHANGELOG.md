@@ -37,7 +37,13 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   submission lists every memory the process has allocated, and the kernel spends about 2.5 us on each. Small images and private
   buffers can now share 32 MB blocks, so nothing is left out of the list. In a bench with 150 textures: 68 to 28 objects a submission,
   half the kernel time, same images. In WindowServer it does not help (133-190 objects a submission with it, 194 before): its list is
-  about 290 separate memories, most likely imported surfaces, which cannot share a block. Leave it off there. The pass profile now prints what the list is made of.
+  about 290 separate memories, buffers and imported surfaces, which it does not merge. Leave it off there. The pass profile now prints what the list is made of.
+- **Each submission lists only the memory it uses** (off by default: `xe-live` bit 1073741824 for WindowServer, `NVMTL_USE_LIST=1` for one
+  process), as Apple's Intel driver does. Metal says which resources a command buffer uses; the plugin now passes that to ANV
+  (`mesa-submit-list.patch`). Heaps, residency sets, acceleration structures and indirect command buffers still list everything.
+  In a bench with 150 surfaces and 150 buffers: 165 to 33 objects a submission, 190 to 84 us in the kernel, no wrong colour in 9000
+  reads. Bit 2147483648 (or `NVMTL_USE_LIST=2`) only checks: it lists everything and logs what the short list would have missed.
+  Not run in WindowServer yet.
 - **Cheaper locks in the kernel**: finding the current thread, done on every lock, walked a chain of slots that grew with the number of
   threads (7 to 150 steps in a model of it); now 1 or 2. `debug.xegfx_threads` shows it. Not measured on a running system yet.
 - **Decoded video goes straight into the client's surface** (off by default: the file `/Library/GPUBundles/nvmtl-xe/video-direct`, or
