@@ -587,6 +587,9 @@ pub(in crate::passes) fn lower_float_math(
     if is_llvm_bfloat_fmuladd(name) {
         return lower_bfloat_fmuladd(ctx, name, res, rty, args);
     }
+    if name.starts_with("llvm.copysign.") && args.len() == 2 {
+        return lower_copysign(ctx, name, res, rty, args[0], args[1]);
+    }
     if is_air_math(name, "ldexp") && args.len() == 2 {
         return lower_fast_ldexp(ctx, name, res, rty, args);
     }
@@ -934,6 +937,77 @@ fn lower_metal_pi_scaled_sin_cos(
             Some(rty),
             Some(res),
             vec![Operand::IdRef(guarded)],
+        ));
+    }
+    Ok(out)
+}
+
+/// The magnitude of the first operand with the sign bit of the second. In integers, so that -0.0 and NaN keep theirs
+/// (Core Image's RAW sharpening kernel). Half goes through float, which holds every half exactly.
+fn lower_copysign(
+    ctx: &mut Ctx,
+    name: &str,
+    res: Word,
+    rty: Word,
+    magnitude: Word,
+    sign: Word,
+) -> Result<Vec<Instruction>, String> {
+    let float_ty = float_equivalent(ctx, rty);
+    if !is_f32_scalar_or_vector(ctx, float_ty) {
+        return Err(format!("{name}: only half and float are supported"));
+    }
+    let lanes = vector_len(ctx, float_ty);
+    let u32_ty = ty_u32_shaped(ctx, lanes);
+    let sign_bit = shaped_u32_const(ctx, lanes, 0x8000_0000);
+    let rest = shaped_u32_const(ctx, lanes, 0x7fff_ffff);
+    let mut out = Vec::new();
+    let mut parts = [0; 2];
+    for (part, (value, mask)) in parts.iter_mut().zip([(magnitude, rest), (sign, sign_bit)]) {
+        let mut wide = value;
+        if float_ty != rty {
+            wide = ctx.module.fresh_id();
+            out.push(Instruction::new(
+                Op::FConvert,
+                Some(float_ty),
+                Some(wide),
+                vec![Operand::IdRef(value)],
+            ));
+        }
+        let bits = ctx.module.fresh_id();
+        *part = ctx.module.fresh_id();
+        out.push(Instruction::new(
+            Op::Bitcast,
+            Some(u32_ty),
+            Some(bits),
+            vec![Operand::IdRef(wide)],
+        ));
+        out.push(Instruction::new(
+            Op::BitwiseAnd,
+            Some(u32_ty),
+            Some(*part),
+            vec![Operand::IdRef(bits), Operand::IdRef(mask)],
+        ));
+    }
+    let joined = ctx.module.fresh_id();
+    out.push(Instruction::new(
+        Op::BitwiseOr,
+        Some(u32_ty),
+        Some(joined),
+        parts.iter().map(|p| Operand::IdRef(*p)).collect(),
+    ));
+    let float = if float_ty == rty { res } else { ctx.module.fresh_id() };
+    out.push(Instruction::new(
+        Op::Bitcast,
+        Some(float_ty),
+        Some(float),
+        vec![Operand::IdRef(joined)],
+    ));
+    if float_ty != rty {
+        out.push(Instruction::new(
+            Op::FConvert,
+            Some(rty),
+            Some(res),
+            vec![Operand::IdRef(float)],
         ));
     }
     Ok(out)

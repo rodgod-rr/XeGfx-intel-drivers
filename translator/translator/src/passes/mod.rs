@@ -1644,6 +1644,7 @@ fn air_names(module: &Module) -> HashMap<Word, String> {
                 (inst.operands.first(), inst.operands.get(1))
             {
                 if s.starts_with("air.")
+                    || s.starts_with("llvm.copysign.")
                     || s.starts_with("llvm.fabs.")
                     || s.starts_with("llvm.fmuladd.")
                     || is_agx2_matmad_symbol(s)

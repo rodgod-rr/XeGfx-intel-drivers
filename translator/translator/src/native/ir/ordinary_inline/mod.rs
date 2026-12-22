@@ -26,6 +26,7 @@ fn is_call_opcode(opcode: &str) -> bool {
 
 fn is_residual_intrinsic(name: &str) -> bool {
     name.starts_with("air.")
+        || name.starts_with("llvm.copysign.")
         || name.starts_with("llvm.fabs.")
         || name.starts_with("llvm.fmuladd.")
         || matches!(

@@ -90,6 +90,44 @@ entry:
 }
 
 #[test]
+fn native_llvm_copysign_moves_only_the_sign_bit() {
+    let ll = r#"
+target triple = "spirv-unknown-vulkan1.2"
+define void @main() {
+entry:
+  %s = tail call float @llvm.copysign.f32(float 1.000000e+00, float -2.000000e+00)
+  %v = tail call <3 x float> @llvm.copysign.v3f32(<3 x float> <float 1.0, float 2.0, float 3.0>, <3 x float> <float -1.0, float 1.0, float -1.0>)
+  %h = tail call half @llvm.copysign.f16(half 0xH3C00, half 0xHC000)
+  ret void
+}
+
+declare float @llvm.copysign.f32(float, float)
+declare <3 x float> @llvm.copysign.v3f32(<3 x float>, <3 x float>)
+declare half @llvm.copysign.f16(half, half)
+"#;
+    let tmp = std::env::temp_dir().join(format!(
+        "metal2vulkan_native_llvm_copysign_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::create_dir_all(&tmp);
+    let module = load_bytes(emit_vulkan_spirv(ll).expect("native emit")).expect("load native spv");
+    let out = passes::transform(module, Stage::Kernel, None, None, None, Some("main"))
+        .expect("interface transform")
+        .assemble()
+        .iter()
+        .flat_map(|w| w.to_le_bytes())
+        .collect::<Vec<_>>();
+    let asm = disassemble(&out).expect("disassemble transformed");
+    assert_eq!(asm.matches("OpBitwiseOr").count(), 3, "{asm}");
+    assert_eq!(asm.matches("OpBitwiseAnd").count(), 6, "{asm}");
+    assert!(asm.contains("2147483648"), "{asm}");
+    assert!(asm.contains("2147483647"), "{asm}");
+    assert!(!asm.contains("OpFunctionCall"), "{asm}");
+    assert!(!asm.contains("llvm.copysign"), "{asm}");
+    tools::spirv_val_bytes(&out, &tmp).expect("spirv-val");
+}
+
+#[test]
 fn native_llvm_float_minmax_calls_lower_as_extinsts() {
     let ll = r#"
 target triple = "spirv-unknown-vulkan1.2"
