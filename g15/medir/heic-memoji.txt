@@ -1,0 +1,60 @@
+0.1 SRC 0x7fc70c315bd0 url /System/Library/PrivateFrameworks/AvatarKitContent.framework/Resources/memoji/textures/eye_highlights.heic
+1.7 SRC 0x7fc70c317420 url /System/Library/PrivateFrameworks/AvatarKitContent.framework/Resources/memoji/textures/eye_rings.heic
+2.5 SRC 0x7fc70c31cae0 url /System/Library/PrivateFrameworks/AvatarKitContent.framework/Resources/memoji/textures/mouth_DIFFUSE.heic
+3.1 SRC 0x7fc70c315b80 url /System/Library/PrivateFrameworks/AvatarKitContent.framework/Resources/memoji/textures/tongue_SPECROUGHLW.heic
+3.6 SRC 0x7fc70c317830 url /System/Library/PrivateFrameworks/AvatarKitContent.framework/Resources/memoji/assets/eyelashes/eyelashes_natural_thin.aa/eyelashes_natural_thin.heic
+4.0 SRC 0x7fc70c318ad0 url /System/Library/PrivateFrameworks/AvatarKitContent.framework/Resources/memoji/textures/lips_MASK.heic
+4.5 SRC 0x7fc70c31dc00 url /System/Library/PrivateFrameworks/AvatarKitContent.framework/Resources/memoji/textures/head_AO.heic
+5.0 SRC 0x7fc70c31d9d0 url /System/Library/PrivateFrameworks/AvatarKitContent.framework/Versions/A/Resources/memoji/textures/mouth_DIFFUSE.heic
+5.5 SRC 0x7fc70c31d9f0 url /System/Library/PrivateFrameworks/AvatarKitContent.framework/Versions/A/Resources/memoji/textures/mouth_AO.heic
+122.2 SRC 0x7fc70c623240 url /System/Library/PrivateFrameworks/AvatarKitContent.framework/Resources/memoji/textures/head_AO.heic
+122.7 IMG 0x7fc70c623d50 de 0x7fc70c623240 512x512 bpc 8 bpp 8 {     kCGImageSourceShouldAllowFloat = 1; }
+223.2 DESENHA 0x7fc70c623d50 512x512 em 0x7fc70c622ad0 bpp 8 dados 0x112201020 naozero 247562 de 262144
+238.4 SRC 0x7fc710174ef0 url /System/Library/PrivateFrameworks/AvatarKitContent.framework/Resources/memoji/textures/mouthInside.heic
+239.9 SRC 0x7fc71017a920 url /System/Library/PrivateFrameworks/AvatarKitContent.framework/Resources/memoji/textures/mouthInside.heic
+240.8 IMG 0x7fc710188890 de 0x7fc71017a920 512x512 bpc 8 bpp 32 {     kCGImageSourceShouldAllowFloat = 1; }
+598.0 DESENHA 0x7fc710188890 512x512 em 0x7fc710186ad0 bpp 32 dados 0x116c04020 naozero 70897 de 1048576
+602.9 SRC 0x7fc70c079090 url /System/Library/PrivateFrameworks/AvatarKitContent.framework/Resources/memoji/textures/lips_MASK.heic
+603.4 IMG 0x7fc70c079890 de 0x7fc70c079090 512x512 bpc 8 bpp 32 {     kCGImageSourceShouldAllowFloat = 1; }
+661.4 DESENHA 0x7fc70c079890 512x512 em 0x7fc70c078920 bpp 32 dados 0x116c04020 naozero 352126 de 1048576
+681.0 SRC 0x7fc70c09cec0 url /System/Library/PrivateFrameworks/AvatarKitContent.framework/Resources/memoji/assets/eyebrows/eyebrows_even_rounded_thin.aa/eyebrows_even_rounded_thin.heic
+681.7 SRC 0x7fc70c09d920 url /System/Library/PrivateFrameworks/AvatarKitContent.framework/Resources/memoji/assets/eyebrows/eyebrows_even_rounded_thin.aa/eyebrows_even_rounded_thin.heic
+682.0 IMG 0x7fc70c09d730 de 0x7fc70c09d920 512x512 bpc 8 bpp 8 {     kCGImageSourceShouldAllowFloat = 1; }
+686.4 DESENHA 0x7fc70c09d730 512x512 em 0x7fc70c09e260 bpp 8 dados 0x116c04020 naozero 262144 de 262144
+701.3 SRC 0x7fc70c0fd270 url /System/Library/PrivateFrameworks/AvatarKitContent.framework/Resources/memoji/textures/eye_rings.heic
+701.9 IMG 0x7fc709b04c00 de 0x7fc70c0fd270 1024x1024 bpc 8 bpp 32 {     kCGImageSourceShouldAllowFloat = 1; }
+922.2 DESENHA 0x7fc709b04c00 1024x1024 em 0x7fc70c0fcb00 bpp 32 dados 0x2df845020 naozero 660385 de 4194304
+932.5 SRC 0x7fc70c316e40 url /System/Library/PrivateFrameworks/AvatarKitContent.framework/Resources/memoji/textures/eye_highlights.heic
+933.3 IMG 0x7fc70c33ac20 de 0x7fc70c316e40 256x256 bpc 8 bpp 8 {     kCGImageSourceShouldAllowFloat = 1; }
+935.6 DESENHA 0x7fc70c33ac20 256x256 em 0x7fc70c326f90 bpp 8 dados 0x11224e020 naozero 24560 de 65536
+952.8 SRC 0x7fc709b62ea0 url /System/Library/PrivateFrameworks/AvatarKitContent.framework/Versions/A/Resources/memoji/textures/mouth_AO.heic
+953.3 IMG 0x7fc709b644d0 de 0x7fc709b62ea0 256x256 bpc 8 bpp 8 {     kCGImageSourceShouldAllowFloat = 1; }
+989.1 DESENHA 0x7fc709b644d0 256x256 em 0x7fc709b62700 bpp 8 dados 0x11224e020 naozero 16760 de 65536
+991.6 SRC 0x7fc709b63d70 url /System/Library/PrivateFrameworks/AvatarKitContent.framework/Versions/A/Resources/memoji/textures/mouth_DIFFUSE.heic
+992.1 IMG 0x7fc709b64280 de 0x7fc709b63d70 256x256 bpc 8 bpp 32 {     kCGImageSourceShouldAllowFloat = 1; }
+1020.7 DESENHA 0x7fc709b64280 256x256 em 0x7fc709b63ab0 bpp 32 dados 0x116c4c020 naozero 262144 de 262144
+1046.9 SRC 0x7fc70af24f10 url /System/Library/PrivateFrameworks/AvatarKitContent.framework/Resources/memoji/textures/mouth_DIFFUSE.heic
+1048.1 IMG 0x7fc70af26830 de 0x7fc70af24f10 256x256 bpc 8 bpp 32 {     kCGImageSourceShouldAllowFloat = 1; }
+1070.6 DESENHA 0x7fc70af26830 256x256 em 0x7fc70af25430 bpp 32 dados 0x116c4c020 naozero 262144 de 262144
+1074.0 SRC 0x7fc709b62790 url /System/Library/PrivateFrameworks/AvatarKitContent.framework/Resources/memoji/textures/tongue_SPECROUGHLW.heic
+1074.4 IMG 0x7fc709b642d0 de 0x7fc709b62790 256x256 bpc 8 bpp 32 {     kCGImageSourceShouldAllowFloat = 1; }
+1112.6 DESENHA 0x7fc709b642d0 256x256 em 0x7fc709b63c20 bpp 32 dados 0x116c4c020 naozero 260157 de 262144
+1132.7 SRC 0x7fc6ec3dd980 url /System/Library/PrivateFrameworks/AvatarKitContent.framework/Resources/memoji/assets/eyelashes/eyelashes_natural_thin.aa/eyelashes_natural_thin.heic
+1133.2 IMG 0x7fc6ec3de3c0 de 0x7fc6ec3dd980 512x512 bpc 8 bpp 32 {     kCGImageSourceShouldAllowFloat = 1; }
+1178.9 DESENHA 0x7fc6ec3de3c0 512x512 em 0x7fc6ec3dd1b0 bpp 32 dados 0x116c4c020 naozero 351049 de 1048576
+1355.7 SRC 0x7fc7181185d0 url /System/Library/PrivateFrameworks/AvatarKitContent.framework/Resources/memoji/assets/hair/hair_braid_long_mid_ponytail.aa/head_hair_braid_long_mid_ponytail_AO.heic
+1356.5 SRC 0x7fc71811de50 url /System/Library/PrivateFrameworks/AvatarKitContent.framework/Resources/memoji/assets/highlights/highlights_modern.aa/hair_braid_long_mid_ponytail_HIGHLIGHTS.heic
+1357.0 SRC 0x7fc71811f0c0 url /System/Library/PrivateFrameworks/AvatarKitContent.framework/Resources/memoji/assets/hair/hair_braid_long_mid_ponytail.aa/hair_braid_long_mid_ponytail_AO.heic
+1375.0 SRC 0x7fc7181f3680 url /System/Library/PrivateFrameworks/AvatarKitContent.framework/Resources/memoji/assets/hair/hair_braid_long_mid_ponytail.aa/head_hair_braid_long_mid_ponytail_AO.heic
+1375.4 IMG 0x7fc7181ba700 de 0x7fc7181f3680 512x512 bpc 8 bpp 8 {     kCGImageSourceShouldAllowFloat = 1; }
+1377.5 DESENHA 0x7fc7181ba700 512x512 em 0x7fc7181b9b10 bpp 8 dados 0x116d39020 naozero 0 de 262144
+1387.4 SRC 0x7fc70c0b1e80 url /System/Library/PrivateFrameworks/AvatarKitContent.framework/Resources/memoji/assets/eyebrows/eyebrows_even_rounded_thin.aa/eyebrows_even_rounded_thin.heic
+1388.0 SRC 0x7fc70c0f2750 url /System/Library/PrivateFrameworks/AvatarKitContent.framework/Resources/memoji/assets/eyebrows/eyebrows_even_rounded_thin.aa/eyebrows_even_rounded_thin.heic
+1388.3 IMG 0x7fc70c0a1450 de 0x7fc70c0f2750 512x512 bpc 8 bpp 8 {     kCGImageSourceShouldAllowFloat = 1; }
+1390.9 DESENHA 0x7fc70c0a1450 512x512 em 0x7fc70c0a4f20 bpp 8 dados 0x116d39020 naozero 262144 de 262144
+1435.3 SRC 0x7fc70c1bf190 url /System/Library/PrivateFrameworks/AvatarKitContent.framework/Resources/memoji/assets/hair/hair_braid_long_mid_ponytail.aa/hair_braid_long_mid_ponytail_AO.heic
+1436.3 IMG 0x7fc70c1c0180 de 0x7fc70c1bf190 256x256 bpc 8 bpp 8 {     kCGImageSourceShouldAllowFloat = 1; }
+1438.4 DESENHA 0x7fc70c1c0180 256x256 em 0x7fc70c1bee60 bpp 8 dados 0x109faf020 naozero 0 de 65536
+1442.1 SRC 0x7fc7131196a0 url /System/Library/PrivateFrameworks/AvatarKitContent.framework/Resources/memoji/assets/highlights/highlights_modern.aa/hair_braid_long_mid_ponytail_HIGHLIGHTS.heic
+1442.5 IMG 0x7fc71311a6a0 de 0x7fc7131196a0 512x512 bpc 8 bpp 8 {     kCGImageSourceShouldAllowFloat = 1; }
+1446.1 DESENHA 0x7fc71311a6a0 512x512 em 0x7fc713119360 bpp 8 dados 0x116d39020 naozero 124242 de 262144

@@ -1173,6 +1173,26 @@ mod stage_in_tests {
     }
 
     #[test]
+    fn all_31_of_metal_s_attributes_are_accepted_and_a_32nd_is_refused() {
+        // SceneKit's morph kernels describe more than 16 and number the normals from 16 on
+        let words = |n: u32| {
+            let mut w = vec![n];
+            for i in 0..n { w.extend([i, 1, i * 12, 30]); }
+            w.extend([1, 1, n * 12, 5, 1]);
+            w
+        };
+        let all = words(31);
+        assert_eq!(nvmtl_translate_set_kernel_stage_in(all.as_ptr(), all.len() as u32), 1);
+        let o = apply_tg(Default::default());
+        let (attribute, layout) = o.kernel_stage_in.attribute(30).expect("attribute 30 is described");
+        assert_eq!((attribute.offset, layout.stride), (360, 372));
+        assert_eq!(nvmtl_translate_set_kernel_stage_in(std::ptr::null(), 0), 1);
+        let beyond = words(32);
+        assert_eq!(nvmtl_translate_set_kernel_stage_in(beyond.as_ptr(), beyond.len() as u32), 0);
+        assert!(apply_tg(Default::default()).kernel_stage_in.is_empty());
+    }
+
+    #[test]
     fn a_truncated_or_unsupported_stage_input_layout_is_refused_and_leaves_nothing_set() {
         let truncated = [1u32, 0, 1, 0];
         assert_eq!(nvmtl_translate_set_kernel_stage_in(truncated.as_ptr(), 4), 0);

@@ -164,3 +164,31 @@ fn a_ushort3_normalized_in_a_6_byte_stride_is_cut_out_of_its_words() {
         spirv_val(&spv);
     }
 }
+
+// SceneKit's morph kernels (blend_inc_*_8x_generic) number the normals from attribute 16; with a limit of 16 those
+// attributes had no description and were read at the natural size of their type, which lit a changed face wrong.
+#[test]
+fn an_attribute_numbered_16_or_more_is_read_by_the_descriptor_like_the_first() {
+    let at = |n: u32| {
+        let ll = ONE_FLOAT3.replace(
+            r#"!"air.stage_in", !"air.location_index", i32 0,"#,
+            &format!(r#"!"air.stage_in", !"air.location_index", i32 {n},"#),
+        );
+        assert!(n == 0 || ll != ONE_FLOAT3, "the fixture's attribute number was not found");
+        let mut s = KernelStageIn::default();
+        s.attributes[n as usize] = Some(StageInAttribute { attribute: n, buffer_index: 1, offset: 0, format: StageInFormat::Float3 });
+        s.layouts[0] = Some(StageInLayout { buffer_index: 1, stride: 12, step: StageInStep::GridX, rate: 1 });
+        translate_native_no_retry_constructed_with_options(
+            &ll,
+            Stage::Kernel,
+            TransformOptions { kernel_stage_in: s, ..TransformOptions::default() },
+        )
+        .unwrap_or_else(|e| panic!("attribute {n}: {e}"))
+    };
+    let first = at(0);
+    for n in [16, 30] {
+        let spv = at(n);
+        assert_eq!(spv, first, "attribute {n} must be read exactly as attribute 0");
+        spirv_val(&spv);
+    }
+}

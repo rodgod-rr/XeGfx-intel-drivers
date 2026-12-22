@@ -97,7 +97,7 @@ pub struct StageInLayout {
     pub rate: u32,
 }
 
-pub const STAGE_IN_MAX_ATTRIBUTES: usize = 16;
+pub const STAGE_IN_MAX_ATTRIBUTES: usize = 31;
 pub const STAGE_IN_MAX_LAYOUTS: usize = 31;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

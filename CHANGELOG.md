@@ -14,6 +14,10 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   stage-in but one, so the pipeline was not made and SceneKit divided by its zero width. All 32 of them are accepted now, at any
   stride that keeps the components aligned. On the G15's GPU: 1 of 96 format tests right before, 96 of 96 after; SceneKit's four wrap kernels failed
   before and build now. The Memoji itself on macOS 15 has not been run: the G15 has macOS 26, which draws Memoji another way.
+- **Facial expressions and hair layers in SceneKit** (#2). A compute stage-in took 16 attributes; Metal has 31, and SceneKit gives a morph's
+  normals, and the relative wrap deformer's weights, the ones from 16 on. The normals were read at the wrong place, which lit a changed face
+  wrong, and a mesh laid over another with relative wrapping vanished. In a SceneKit bench on the G15 the expression now
+  matches its reference exactly (45,087 bytes differed before) and the layer is drawn, at most 1 of 255 from its reference.
 - **GPU usage for activity monitors (issue 7).** `PerformanceStatistics` has `Device Utilization %`, `Renderer Utilization %` and
   `GPU Video Engine Utilization %`, from the GuC's engine busy time; `sysctl debug.xegfx_busy` has the raw counters. There is no separate
   tiler figure. It takes the place of a timer inherited from the NVIDIA driver, which read an NVIDIA temperature register on the Intel GPU

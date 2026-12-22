@@ -2864,8 +2864,8 @@ static NSError *nvmtl_stagein_err(NSString *m) {
     return [NSError errorWithDomain:MTLLibraryErrorDomain code:MTLLibraryErrorCompileFailure userInfo:@{NSLocalizedDescriptionKey: m}];
 }
 static NSString *nvmtl_stage_in_words(MTLStageInputOutputDescriptor *sd, NSMutableData *words) {
-    uint32_t a[1 + 16 * 4 + 1 + 31 * 4]; uint32_t n = 1, na = 0; uint32_t bufs[31]; uint32_t nb = 0;
-    for (NSUInteger i = 0; i < 16; i++) {
+    uint32_t a[1 + 31 * 4 + 1 + 31 * 4]; uint32_t n = 1, na = 0; uint32_t bufs[31]; uint32_t nb = 0;
+    for (NSUInteger i = 0; i < 31; i++) {   // SceneKit gives a morph's normals the attributes from 16 on
         MTLAttributeDescriptor *at = [sd.attributes objectAtIndexedSubscript:i];
         if (at.format == MTLAttributeFormatInvalid) continue;
         if (at.bufferIndex >= 31) return [NSString stringWithFormat:@"stage-in attribute %lu uses buffer %lu", (unsigned long)i, (unsigned long)at.bufferIndex];
