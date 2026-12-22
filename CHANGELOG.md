@@ -6,7 +6,12 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 - **Mapping a very large buffer no longer needs contiguous memory.** The two tables that describe the pages were asked from the kernel as
   physically contiguous blocks (57 pages for a 547 MB buffer) and could be refused when memory was fragmented. The app then got no buffer.
-  Geekbench Metal met this about 45 s before both GPU resets seen on 0.1.6; that it causes the reset is not proven.
+  Geekbench Metal met this about 45 s before both GPU resets seen on 0.1.6; that it causes the reset is not proven. With this change
+  Geekbench Metal ran to the end on the G15 (one run, no GPU reset).
+- **Smaller resolutions on Alder Lake-P/H and Raptor Lake-P/H are fixed** ([#6](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/6)).
+  The display ran out of data while it enlarged the picture. The switch from 0.1.6, `debug.xefb_scaler_fix`, is now on by default there (7),
+  confirmed by the reporter on a ROG Zephyrus M16 (`46a6`). The two pipe settings are also written again after display sleep, which has not run on that hardware.
+  `debug.xefb_scaler_fix=0` or the boot-arg `xeintelfbscalerfix=0` turns it off.
 
 ## rodgod-rr 0.1.6 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
 

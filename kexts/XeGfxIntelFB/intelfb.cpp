@@ -368,9 +368,9 @@ static const uint8_t xifbBlCurve[] = {
 #define XIFB_PS2_CTRL   0x68280
 #define XIFB_PIPE_ARB   0x70028
 #define XIFB_CHICKEN    0x70038
-// debug.xefb_scaler_fix (boot-arg xeintelfbscalerfix=<n>), display 13 only (Alder/Raptor Lake-P), 0 by default: settings i915
+// debug.xefb_scaler_fix (boot-arg xeintelfbscalerfix=<n>), display 13 only (Alder/Raptor Lake-P), 7 by default: settings i915
 // makes for every pipe there and the firmware may not, tried while the scaler enlarges the picture (issue 6: the lines slip
-// further to the right down the screen). They apply at the next change of size and are put back in the panel's own size.
+// further to the right down the screen; confirmed on 46a6, where the firmware had 2 and 4 already). They apply at the next change of size and are put back in the panel's own size.
 //   1  underrun recovery off (icl_set_pipe_chicken)
 //   2  the pipe uses the programmed memory slots (Wa_22012358565)
 //   4  one more slot for plane 1, as for any 32-bit picture (adlp_plane_ctl_arb_slots)
@@ -1366,6 +1366,7 @@ public:
         if (ord > 0 && fPwrState == 0 && fR && fRefclkSet) refclkSet(false);
         if (up && fR && fPanelOff) panelSet(false);
         if (fSleepOn && fR && up) sleepUp(fPwrState);
+        if (up && fR) scalerFixWake();
         fPwrState = ord;
         if (up) scanoutHold(false, "");
         const IOReturn r = IONDRVFramebuffer::setPowerState(ord, dev);
@@ -1493,7 +1494,7 @@ private:
     IODisplayModeID idOf(uint32_t m) const { return m ? (IODisplayModeID)(XIFB_MODE_ID + m) : fBase; }
     bool framesRun() { const uint32_t a = rd(0x70040); for (int i = 0; i < 120; i++) { if (rd(0x70040) - a >= 2) return true; IODelay(500); } return false; }
     // see XIFB_FIX_*: the firmware's values are kept the first time and come back when the scaler goes off
-    uint32_t fFixOld[3] = {}; bool fFixed = false;
+    uint32_t fFixOld[3] = {}; int fFixed = 0;
     void scalerFix(bool scaled) {
         const int v = scaled && isDisplay13() ? gScalerFix : 0;
         if (!v && !fFixed) return;
@@ -1501,7 +1502,16 @@ private:
         wr(XIFB_CHICKEN, fFixOld[0] | (v & XIFB_FIX_RECOVERY ? 1u << 30 : 0));
         wr(XIFB_PIPE_ARB, fFixOld[1] | (v & XIFB_FIX_PIPE_ARB ? 1u << 13 : 0));
         wr(XIFB_P1_CTL, (rd(XIFB_P1_CTL) & ~(7u << 28)) | (v & XIFB_FIX_SLOTS ? 1u << 28 : fFixOld[2]));   // armed by PLANE_SURF
-        fFixed = v != 0;
+        fFixed = v;
+    }
+    // back from display sleep in a smaller size: nothing sets the mode again, and the pipe may have lost the two settings
+    void scalerFixWake() {
+        if (!fFixed) return;
+        const uint32_t c = rd(XIFB_CHICKEN), a = rd(XIFB_PIPE_ARB);
+        const uint32_t cw = c | (fFixed & XIFB_FIX_RECOVERY ? 1u << 30 : 0), aw = a | (fFixed & XIFB_FIX_PIPE_ARB ? 1u << 13 : 0);
+        if (cw != c) wr(XIFB_CHICKEN, cw);
+        if (aw != a) wr(XIFB_PIPE_ARB, aw);
+        XIFBLOG("scaler fix %d after waking: recovery %08x arb %08x, %s", fFixed, c, a, cw != c || aw != a ? "written again" : "kept");
     }
     // everything here latches at the next vertical blank, so it is written well before one, without interruption
     void modeProgram(uint32_t m) {
@@ -1534,7 +1544,7 @@ private:
         for (int i = 0; i < 6; i++) waitFrame();
         const uint32_t st = rd(XIFB_PIPE_STATUS);
         note("XeFBUnderrun", "%ux%u: %s in 6 frames (status %08x recovery %08x arb %08x plane %08x fix %d)", fSize[m >> 4].w, fSize[m >> 4].h,
-             st >> 31 ? "OUT OF DATA" : "none", st, rd(XIFB_CHICKEN), rd(XIFB_PIPE_ARB), rd(XIFB_P1_CTL), fFixed ? gScalerFix : 0);
+             st >> 31 ? "OUT OF DATA" : "none", st, rd(XIFB_CHICKEN), rd(XIFB_PIPE_ARB), rd(XIFB_P1_CTL), fFixed);
     }
     IOReturn modeSet(uint32_t m) {
         const uint32_t old = fMode;
@@ -2257,7 +2267,7 @@ public:
 OSDefineMetaClassAndStructors(XeGfxIntelFramebuffer, IONDRVFramebuffer)
 XeGfxIntelFramebuffer *XeGfxIntelFramebuffer::gFb;
 int XeGfxIntelFramebuffer::gDownWaitMs = 2000;
-int XeGfxIntelFramebuffer::gScalerFix = 0;
+int XeGfxIntelFramebuffer::gScalerFix = 7;
 int XeGfxIntelFramebuffer::gColSets, XeGfxIntelFramebuffer::gColFlags, XeGfxIntelFramebuffer::gColUs;
 SYSCTL_INT(_debug, OID_AUTO, xefb_colour_sets, CTLFLAG_RD | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gColSets, 0, "times the pipe's colour stages were set");
 SYSCTL_INT(_debug, OID_AUTO, xefb_colour_flags, CTLFLAG_RD | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gColFlags, 0, "in use: 1 linearization, 2 gamma, 4 matrix");
