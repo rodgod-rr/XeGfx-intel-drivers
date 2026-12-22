@@ -62,7 +62,7 @@ estado() {
 voltar() {
   [ -f "$BK/AuxiliaryKernelExtensions.kc" ] || { echo "sem backup em $BK: nada a desfazer"; exit 1; }
   local k; for k in $KX; do tira "$EXT/$k.kext"; done
-  tira "$GB/NVMTLDriverXe.bundle" "$GB/nvmtl-xe" "$GB/nvmtl-xe-allow.txt" "$LD"
+  tira "$GB/NVMTLDriverXe.bundle" "$GB/nvmtl-xe" "$GB/nvmtl-xe-allow.txt" "$LD" "$BASE/VERSAO"
   for k in $VELHOS; do [ -d "$BK/$k.kext" ] && [ ! -d "$EXT/$k.kext" ] && ditto "$BK/$k.kext" "$EXT/$k.kext"; done
   # no sistema rodando, refaz (kexts do dia a dia podem ter mudado desde o backup); no Recovery, repoe a copia
   if [ -z "$RAIZ" ] && monta "$EXT" sem "$KC.g15-new"; then mv -f "$KC.g15-new" "$KC"; echo "colecao refeita sem o XeGfx"
@@ -87,6 +87,7 @@ poe_userland() {
   assina_itens "$GB/NVMTLDriverXe.bundle" "$GB"/nvmtl-xe/*.dylib || return 1
   mkdir -p "$GB/nvmtl-xe/aircache" "$GB/nvmtl-xe/spvcache"; chown _windowserver:wheel "$GB/nvmtl-xe/aircache" "$GB/nvmtl-xe/spvcache"
   install -m 755 -o root -g wheel "$A/instalar.sh" "$A/guarda.sh" "$PACOTE/xgprobe" "$PACOTE/mtlprobe" "$PACOTE/mtlbench" "$BASE/"
+  [ ! -f "$PACOTE/VERSAO" ] || install -m 644 -o root -g wheel "$PACOTE/VERSAO" "$BASE/VERSAO"   # o XeGfx Setup le daqui a versao instalada
 }
 case "$ACAO" in
   estado) estado;;

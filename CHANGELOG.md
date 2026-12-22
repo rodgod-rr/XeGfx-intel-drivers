@@ -8,6 +8,7 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   `GPU Video Engine Utilization %`, from the GuC's engine busy time; `sysctl debug.xegfx_busy` has the raw counters. There is no separate
   tiler figure. It takes the place of a timer inherited from the NVIDIA driver, which read an NVIDIA temperature register on the Intel GPU
   four times a second. Runs on the G15; both sources agree.
+- The installer leaves the version in `/Library/XeGfx-G15/VERSAO`, and a release says its own number there (`git describe` still named the one before).
 - **Mapping a very large buffer no longer needs contiguous memory.** The two tables that describe the pages were asked from the kernel as
   physically contiguous blocks (57 pages for a 547 MB buffer) and could be refused when memory was fragmented. The app then got no buffer.
   Geekbench Metal met this about 45 s before both GPU resets seen on 0.1.6; that it causes the reset is not proven. With this change

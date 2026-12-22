@@ -8,7 +8,7 @@ P=$(cd "$XB/pacote" && pwd -P); N=XeGfx-$V; O=$XB/release; T=$O/$N
 grep -q dirty "$P/VERSAO" && { echo "the package was built from uncommitted files"; exit 1; }
 mkdir -p "$O"; OLD=$O/old-$(date +%Y%m%d-%H%M%S)
 for i in "$T" "$T.zip" "$T.zip.sha256"; do if [ -e "$i" ]; then mkdir -p "$OLD"; mv "$i" "$OLD/"; fi; done
-ditto "$P" "$T"
+ditto "$P" "$T"; echo "v$V" > "$T/VERSAO"   # the tag comes after the build, so git describe still names the version before
 # optional: XeGfxWebKit (Lilu plugin for Safari's GPU process), loaded by OpenCore, not by the installer
 if [ -d "$R/out/XeGfxWebKit.kext" ]; then mkdir "$T/optional"; ditto "$R/out/XeGfxWebKit.kext" "$T/optional/XeGfxWebKit.kext"; fi
 /usr/bin/python3 -I - "$T" "$HOME" <<'PY'
