@@ -77,7 +77,7 @@ From the upstream issues (watchthelight-labs/WTLIntelGfx):
 ## rodgod-rr 0.1.3 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
 
 Booted on the G15 on 2026-12-18 and 19, with NullMoth's NVIDIA driver loaded beside it. Problems still open are in the
-README's [known issues](README.md#known-issues).
+[known issues](KNOWN-ISSUES.md).
 
 Video decoding on the Intel GPU:
 - H.264 and VP9 (profiles 0 and 2) are decoded on the Intel video engine through Vulkan Video in ANV. The output matches

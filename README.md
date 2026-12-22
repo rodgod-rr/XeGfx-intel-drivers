@@ -13,7 +13,7 @@ in [`g15/`](g15/). It continues [gupaixao/xegfx-g15-5530](https://github.com/gup
 > **Research code.** It can panic or leave the screen black. Try it from a separate boot entry and keep a way back.
 
 - Changes: [CHANGELOG.md](CHANGELOG.md). Downloads: the [releases page](https://github.com/rodgod-rr/XeGfx-intel-drivers/releases)
-- Known problems: [below](#known-issues)
+- Known problems: [KNOWN-ISSUES.md](KNOWN-ISSUES.md)
 - Installing: [docs/INSTALL.md](docs/INSTALL.md)
 - How it works: [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md)
 - Contributing and test reports: [CONTRIBUTING.md](CONTRIBUTING.md)
@@ -118,21 +118,7 @@ A GPU is marked as working only after someone has run it. [Tell us about yours](
 
 ## Known issues
 
-Seen on the G15 with 0.1.3 and 0.1.4.
-
-| Area | Problem |
-|---|---|
-| Window animations | Maximizing and restoring windows no longer stutters, but runs at 25-40 frames per second, not 60. The limit is WindowServer's composition on the GPU: about 5 full-screen render passes per command buffer, which is heavy for a 16 EU GPU. Reduce transparency (Accessibility → Display) helps a little. |
-| Display | After waking from sleep, a stripe or a wrong picture sometimes shows for one frame. |
-| Boot | At the end of the Apple logo, the progress bar jumps back to half for about half a second before the desktop. |
-| Sleep | Sleep and wake work (menu, lid, keyboard, trackpad), but the chipset does not reach its lowest sleep state (SLP_S0), so sleep uses more battery than on Windows. |
-| Dual GPU | Chromium-based (Electron) apps, Core ML and Vision still choose the NVIDIA GPU and keep it awake. On the G15 they are listed as denied in NullMoth's `nvmtl-allow.txt`. Cause not found. |
-| Scrolling | Scrolling in browsers and lists can feel less smooth than it should. A higher GPU clock alone does not fix it; the time goes to the CPU side of composition ([#1](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/1)). |
-| NVIDIA only (iGPU off for the display) | The panel is then driven by NullMoth, not by XeGfx: System Settings offers only 3 resolutions, only 120 and 60 Hz (XeGfx has 5 sizes and also 90 and 48 Hz), and there is no brightness control. |
-| Vision | Text recognition on the GPU is sometimes wrong. Cause not found. |
-| First start | The first time an app or web page draws something new, its shaders are translated and compiled, so it can take a few seconds and heat the CPU. After that they come from the disk caches. |
-| Signing | Release binaries are signed ad hoc. With AMFI fully on, the Metal plugin does not load and the screen may stay black. |
-| Testing | Only two machines are known to run this driver: the Dell G15 5530 (`a78b`) and an ASUS Vivobook 15 X1504ZA (`46a8`). |
+The problems we know about are listed in [KNOWN-ISSUES.md](KNOWN-ISSUES.md). Read it before you open an issue.
 
 ## Build from source
 
