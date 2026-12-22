@@ -6,6 +6,10 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 **After updating:** the shaders are compiled again, so the first start and the first use of each app can be slow. This is normal.
 
+- **One unconfirmed start no longer keeps XeGfx off for good.** After a native start that was never confirmed, every later boot declined,
+  and running the stages by hand counted as one more unconfirmed start. A declined boot that stays up 3 minutes now lets the next one try
+  again, once, and a start by hand is not counted. The count was run through 8 sequences of boots outside the kernel; the retry itself has not
+  run on a Mac yet.
 - **Missing and flickering blocks in Steam and other apps that draw through OpenGL.** A buffer that a shader indexes with values read from
   memory was replaced by an empty one unless it started at a multiple of 16 bytes, NVIDIA's limit. Apple's OpenGL rebuilds the index list
   of each draw that way, so whole draws disappeared. On Intel such a buffer can now start at any byte. In Chromium 126 on OpenGL, the version

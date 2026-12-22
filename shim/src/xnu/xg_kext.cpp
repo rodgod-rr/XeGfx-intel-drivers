@@ -23,6 +23,7 @@
 #include <sys/errno.h>
 #include <sys/sysctl.h>
 #include <string.h>
+#include "xg_guard.h"
 #include "xg_i915.h"
 #include "xg_fd.h"
 #include "xg_vmap.h"
@@ -93,6 +94,7 @@ public:
 };
 
 static XeGfxResident *gResident;
+static volatile bool gClaimed;	/* stage 7 ran: nmxgpu-claimed is on the iGPU */
 static int gStage;	/* highest stage done */
 static int gRunning;	/* stage in progress, 0 when idle */
 static int gResult[8];	/* per stage: 0 not run, 1 pass, negative errno-style failure */
@@ -438,6 +440,7 @@ xg_accel_claim(void)
 	if (gpu == nullptr)
 		return -19;
 	gpu->setProperty("nmxgpu-claimed", kOSBooleanTrue);
+	gClaimed = true;	/* before matching runs again: XeGfxBoot then knows the stages are done */
 	gpu->registerService();
 	gpu->release();
 	return 1;
@@ -673,6 +676,9 @@ xegfx_stage_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
  * discrete GPU) is declined before counting, and stages that fail with an error are uncounted once the Mac has stayed
  * up for three more minutes. So is a start whose framebuffer declined (its own guard, xeintelfb-starts): nothing here
  * failed, and the count would keep XeGfx off when the framebuffer gets its retry. All used to make the next boot on the Intel panel come up without Metal.
+ * After a declined boot that stays up three minutes the next one tries again, once (xg_guard.h). Stages run by hand make
+ * IOKit match this class again (stage 7): that late start only arms the display and is not counted. WindowServer has asked
+ * for the display by then and composites on the CPU, so nothing would ever confirm it, and the next boot declined.
  */
 #define XG_BOOT_VAR "xegfx-boot-starts"
 
@@ -688,21 +694,48 @@ xg_boot_starts(IORegistryEntry *o)
 }
 
 static void
-xg_boot_uncount(void)
+xg_boot_write(unsigned n)
 {
 	IORegistryEntry *o = IORegistryEntry::fromPath("/options", gIODTPlane);
 
 	if (o == nullptr)
 		return;
 	/* a zero, as XeGfxIntelFB writes it: removing the variable did not always reach NVRAM; both read as "no start" */
-	unsigned char z = 0;
-	if (OSData *d = OSData::withBytes(&z, 1)) {
+	unsigned char v = (unsigned char)n;
+	if (OSData *d = OSData::withBytes(&v, 1)) {
 		o->setProperty(XG_BOOT_VAR, d);
 		d->release();
 	}
 	if (IODTNVRAM *nv = OSDynamicCast(IODTNVRAM, o))
 		nv->sync();
 	o->release();
+}
+
+static bool gBootCounted;	/* this boot's start is in the count */
+
+static void
+xg_boot_uncount(void)
+{
+	if (gBootCounted)
+		xg_boot_write(0);
+}
+
+/* three minutes after a declined start: the next boot gets the one retry, if it was not used yet */
+static void
+xg_boot_quiet(thread_call_param_t, thread_call_param_t)
+{
+	IORegistryEntry *o = IORegistryEntry::fromPath("/options", gIODTPlane);
+
+	if (o == nullptr)
+		return;
+	unsigned n = xg_boot_starts(o), r = xg_guard_after_quiet_boot(n);
+	o->release();
+	if (r != n) {
+		xg_boot_write(r);
+		IOLog("XeGfx: boot: the next boot tries the native start once more\n");
+	} else if (xg_guard_off(n)) {
+		IOLog("XeGfx: boot: the retry was not confirmed either: off until " XG_BOOT_VAR " is cleared\n");
+	}
 }
 
 static unsigned
@@ -832,8 +865,18 @@ XeGfxBoot::probe(IOService *provider, SInt32 *score)
 		return nullptr;
 	unsigned n = xg_boot_starts(o);
 	o->release();
-	if (n) {
-		IOLog("XeGfx: boot: the last native start was never confirmed: declining\n");
+	/* declined for the whole boot, also after xg_boot_quiet() has allowed the next one */
+	static bool declined = false;
+	if (!gClaimed && (declined || xg_guard_off(n))) {
+		if (!declined) {
+			declined = true;
+			IOLog("XeGfx: boot: the last native start was never confirmed (count 0x%x): declining\n", n);
+			if (thread_call_t tc = thread_call_allocate(xg_boot_quiet, nullptr)) {
+				uint64_t dl;
+				clock_interval_to_deadline(180, NSEC_PER_SEC, &dl);
+				thread_call_enter_delayed(tc, dl);
+			}
+		}
 		return nullptr;
 	}
 	return IOService::probe(provider, score);
@@ -847,12 +890,16 @@ XeGfxBoot::start(IOService *provider)
 	IORegistryEntry *o = IORegistryEntry::fromPath("/options", gIODTPlane);
 	if (o == nullptr)
 		return false;
-	unsigned char one = 1;
-	OSData *d = OSData::withBytes(&one, 1);
-	bool counted = d && o->setProperty(XG_BOOT_VAR, d);
-	OSSafeReleaseNULL(d);
+	if (gClaimed) {
+		IOLog("XeGfx: boot: the stages were run by hand: this start is not counted\n");
+	} else {
+		unsigned char n = (unsigned char)xg_guard_after_start(xg_boot_starts(o));
+		OSData *d = OSData::withBytes(&n, 1);
+		gBootCounted = d && o->setProperty(XG_BOOT_VAR, d);
+		OSSafeReleaseNULL(d);
+	}
 	o->release();
-	if (!counted)
+	if (!gClaimed && !gBootCounted)
 		return false;	/* no guard, no native boot */
 	thread_t t;
 	adjustBusy(1);

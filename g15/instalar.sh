@@ -120,7 +120,7 @@ case "$ACAO" in
     install -m 644 -o root -g wheel "$A/g15.xegfx.plist" "$LD" || falha "servico"
     monta "$EXT" com "$KC.g15-new" || falha "colecao"
     mv -f "$KC.g15-new" "$KC" || falha "troca da colecao"; sync; estado
-    presas=$(nvram -p 2>/dev/null | awk '($1=="xegfx-boot-starts" || $1=="xeintelfb-starts") && $2!="%00" {printf " -d %s", $1}')
+    presas=$(nvram -p 2>/dev/null | awk '($1=="xegfx-boot-starts" || $1=="xeintelfb-starts") && $2!="%00" && $2!="%80" {printf " -d %s", $1}')
     [ -z "$RAIZ" ] && [ -n "$presas" ] && printf 'AVISO: ha boots contados como travados; sem isto o proximo pode subir sem Metal:\n  sudo nvram%s\n' "$presas"
     if [ -n "$NOPD" ]; then echo; echo "Instalado. Reinicie para usar a versao nova."
     else echo; echo "Instalado e desligado: so entra com a EFI do XeGfx. Reinicie com a EFI de agora e confira o uso normal antes de testar."; fi;;
