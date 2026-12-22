@@ -23,7 +23,7 @@ in [`g15/`](g15/). It continues [gupaixao/xegfx-g15-5530](https://github.com/gup
 | macOS | 26 Tahoe, x86_64 (built and tested on 26.7.3, 25G342) |
 | GPUs | Intel Xe (gfx 12) iGPUs from Tiger Lake on; tested only on Raptor Lake-HX `a78b` |
 | Metal | through ANV (Mesa's Vulkan driver), with NullMoth's Metal plugin and translator |
-| Video | H.264, HEVC (Main, Main 10), VP9 and AV1 (Main, 8 and 10 bit) decoding on the Intel video engine, through VideoToolbox (no encoding yet). AV1 film grain is not added: this GPU generation's video engine has no film grain synthesis. In Safari it needs XeGfxWebKit |
+| Video | H.264, HEVC (Main, Main 10), VP9 and AV1 (Main, 8 and 10 bit) decoding on the Intel video engine, through VideoToolbox. H.264 and HEVC encoding on the same engine. AV1 film grain is not added: this GPU generation's video engine has no film grain synthesis. In Safari it needs XeGfxWebKit |
 | Display | built-in panel with every refresh rate, vblank and brightness; screen power saving (PSR1, DC5/DC6) |
 | Also | dual GPU next to [NullMoth's NVIDIA driver](https://github.com/nullmoth/nvidia-macos-driver); sleep and wake |
 

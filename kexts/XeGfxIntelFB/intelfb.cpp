@@ -17,6 +17,7 @@
 #include <IOKit/IOLocks.h>
 
 #include "xefb_colour.h"
+#include "xifb_cdclk.h"
 #define XIFBLOG(fmt, ...) IOLog("XeGfxIntelFB: " fmt "\n", ##__VA_ARGS__)
 
 // Boot guard as in NMIntelFB: each start counts in NVRAM, 120 s of uptime after start clears it, and two counted starts
@@ -333,9 +334,11 @@ static const uint8_t xifbBlCurve[] = {
 //    (i915's LRR path, intel_set_transcoder_timings_lrr, display 12 and later);
 //  - smaller desktops of the panel's shape, read by plane 1 from the same memory with the same pitch and enlarged to the
 //    panel by pipe A's first scaler (i915's skl_pfit_enable).
+//  - with xeintelfbhidpi=1, larger desktops, which the same scaler shrinks to the panel, for macOS to draw at 2x. They
+//    need more memory than the firmware's framebuffer has, a faster display clock and their own watermarks (hidpiSetup).
 // Boot-arg -xeintelfbnomodes leaves only the firmware's mode.
 #define XIFB_MODE_ID    0x2000                       // ours: XIFB_MODE_ID + size * 16 + rate
-#define XIFB_MAX_SIZES  5
+#define XIFB_MAX_SIZES  10
 #define XIFB_MAX_RATES  4
 #define XIFB_HTOTAL     0x60000
 #define XIFB_VTOTAL     0x6000c
@@ -1029,7 +1032,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         IOInterruptState is = IOSimpleLockLockDisableInterrupt(fCurLock);
         for (unsigned i = 1; i < fWmLevels; i++) wr(XIFB_CUR_WM0 + 4 * i, i <= top ? fWmC[i] : 0);
         if (fCurDdb) wr(XIFB_CUR_BASE, rd(XIFB_CUR_BASE));
-        for (unsigned i = 1; i < fWmLevels; i++) wr(XIFB_P1_WM0 + 4 * i, i <= top ? fWmP[i] : fWmFw[i]);
+        for (unsigned i = 1; i < fWmLevels; i++) wr(XIFB_P1_WM0 + 4 * i, i <= top ? fWmP[i] : fWm0P ? 0 : fWmFw[i]);   // the firmware's levels are for its own picture
         wr(XIFB_P1_SURF, rd(XIFB_P1_SURF));
         IOSimpleLockUnlockEnableInterrupt(fCurLock, is);
     }
@@ -1425,7 +1428,7 @@ private:
         }
         fSize[0].w = (uint16_t)W; fSize[0].h = (uint16_t)H; fSizes = 1;
         static const uint16_t widths[] = { 3200, 2880, 2560, 2048, 1920, 1680, 1600, 1440, 1280, 1024 };
-        for (unsigned i = 0; i < sizeof widths / sizeof widths[0] && fSizes < XIFB_MAX_SIZES; i++) {
+        for (unsigned i = 0; i < sizeof widths / sizeof widths[0] && fSizes < 5; i++) {
             const uint32_t w = widths[i], h = w * H / W;
             if (w >= W || w * H % W || (h & 1) || h < 576) continue;   // the panel's exact shape, even lines
             fSize[fSizes].w = (uint16_t)w; fSize[fSizes++].h = (uint16_t)h;
@@ -1450,7 +1453,7 @@ private:
             if (IONDRVFramebuffer::getCurrentDisplayMode(&m, &d) == kIOReturnSuccess && m > 0 && (uint32_t)m < XIFB_MODE_ID &&
                 IONDRVFramebuffer::getPixelInformation(m, d, kIOFBSystemAperture, &pi) == kIOReturnSuccess) {
                 if (pi.activeWidth == fSize[0].w && pi.activeHeight == fSize[0].h && pi.bytesPerRow >= pi.activeWidth * 4 &&
-                    pi.bitsPerPixel == 32 && (rd(XIFB_P1_STRIDE) & 0x7ffu) * 64 == pi.bytesPerRow) { fBasePi = pi; gopMap(); fBase = m; }
+                    pi.bitsPerPixel == 32 && (rd(XIFB_P1_STRIDE) & 0x7ffu) * 64 == pi.bytesPerRow) { fBasePi = pi; gopMap(); hidpiAdopt(); fBase = m; }
                 else { fSizes = 0; note("XeFBModes", "firmware mode only: boot driver says %ux%u pitch %u", pi.activeWidth, pi.activeHeight, pi.bytesPerRow); }
             }
             fAsking = false;
@@ -1485,7 +1488,10 @@ private:
     IOReturn modeSet(uint32_t m) {
         const uint32_t old = fMode;
         if (m == old) return kIOReturnSuccess;
+        if (fBig && !bigShow()) return kIOReturnNotReady;
         scanoutHold(true, "a mode change");
+        // the clock goes up before the larger picture and down after it, with the panel off
+        if (fBig && cdNeed(m) > fCdKhz && !cdSet(cdNeed(m))) { scanoutHold(false, ""); return kIOReturnIOError; }
         // i915 takes PSR and the DC states down around any timing change
         if (fPowerLock) IOLockLock(fPowerLock);
         const uint32_t pw = fPower;
@@ -1495,12 +1501,17 @@ private:
             uint8_t v = 0;
             if (xifbDpcd(0x107, &v, false) && !(v & 0x80)) { v |= 0x80; xifbDpcd(0x107, &v, true); }
         }
+        // more buffering before a wider picture, less only after it is gone
+        const bool wide = fSize[m >> 4].w > fSize[old >> 4].w;
+        if (fBig && wide) { curDdb(); wmFor(m); }                     // the cursor's share first: the levels count on it
         modeProgram(m);
         const bool ok = framesRun();
         if (!ok) modeProgram(old);
+        if (fBig && (ok ? !wide : wide)) { waitFrame(); waitFrame(); wmFor(ok ? m : old); }
         if ((pw & XIFB_PW_PSR) && !psrEnable()) fPower &= ~(XIFB_PW_PSR | XIFB_PW_DC);
         if (fPower & XIFB_PW_DC) dcSet(fPower & XIFB_PW_DC6 ? 2 : 1);
         if (fPowerLock) IOLockUnlock(fPowerLock);
+        if (fBig && cdNeed(ok ? m : old) < fCdKhz) cdSet(cdNeed(ok ? m : old));   // not going down costs only power
         if (!ok) { scanoutHold(false, ""); note("XeFBMode", "mode %x stopped the pipe, back to %x", m, old); return kIOReturnIOError; }
         fMode = m;
         scanoutHold(false, "");
@@ -1510,6 +1521,170 @@ private:
         note("XeFBMode", "%ux%u, %u lines, %u.%02u Hz", fSize[m >> 4].w, fSize[m >> 4].h, fRate[m & 15].vtot, fRate[m & 15].hz16 >> 16,
              ((fRate[m & 15].hz16 & 0xffff) * 100) >> 16);
         return kIOReturnSuccess;
+    }
+    // --- larger desktops (xeintelfbhidpi=1) ---
+    // One block of memory, large enough for the largest and with its pitch, takes the place of the firmware's framebuffer
+    // for every size: IOGraphics and XeGfxAccel ask for it like for the firmware's, and the plane moves to it once
+    // XeGfx can map it in the GGTT (or, where XeGfx does not run, once WindowServer is up: the GGTT is then nobody's).
+    IOBufferMemoryDescriptor *fBig = nullptr; IODeviceMemory *fBigDev = nullptr; uint32_t fBigPitch = 0, fBigOff = 0; bool fBigUp = false, fBigOwn = false;
+    uint32_t fCdKhz = 0, fCdBase = 0, fCdRef = 0; int fCdErr = 0;
+    uint32_t cdNeed(uint32_t m) const {
+        const uint32_t w = fSize[m >> 4].w, h = fSize[m >> 4].h;
+        if (w <= fSize[0].w) return fCdBase;
+        const XifbCdclk c = xifbCdclkFor(fCdRef, (xifbPixelRate(fT[NVK5_T_PCLK] / 1000, w, h, fSize[0].w, fSize[0].h) + 1) / 2);
+        return c.khz > fCdBase ? c.khz : fCdBase;
+    }
+    // levels for a size of the desktop, against the shares curDdb() fixed: 0 for one that does not even get level 0
+    unsigned wmLevels(uint32_t w, uint32_t h, uint32_t *p, uint32_t *c) const {
+        const uint32_t khz = xifbPixelRate(fT[NVK5_T_PCLK] / 1000, w, h, fSize[0].w, fSize[0].h), ht = fT[NVK5_T_HTOT];
+        const uint32_t room = (fDdbLast & 0xfffu) + 1u - fDdbStart - fCurBlocks;
+        unsigned n = 0;
+        for (; n < fWmLevels; n++) {
+            const uint32_t lat = n ? fLat[n] : fLat[0] + fSagvUs;     // the memory may change speed at level 0
+            const XifbWm a = xifbWmLevel(w, ht, khz, lat, 31), b = xifbWmLevel(XIFB_CUR_DIM, ht, khz, lat, 31);
+            if (!a.need || !b.need || a.need > room || b.need > fCurBlocks) break;
+            p[n] = xifbWmReg(a); c[n] = xifbWmReg(b);
+        }
+        return n;
+    }
+    uint32_t fWm0P = 0, fWm0C = 0, fWm0CWas = 0;     // level 0 of a larger desktop; 0: the firmware's and the cursor's own
+    uint32_t fWmPBase[XIFB_WM_LEVELS] = {}, fWmCBase[XIFB_WM_LEVELS] = {}; unsigned fWmTopBase = 0;
+    void wmFor(uint32_t m) {
+        const uint32_t w = fSize[m >> 4].w, h = fSize[m >> 4].h;
+        const bool big = w > fSize[0].w;
+        if (!big && !fWm0P) return;                                   // nothing of ours is in the registers
+        IOInterruptState is = IOSimpleLockLockDisableInterrupt(fCurLock);
+        if (big) {
+            if (!fWm0P) { fWm0CWas = rd(XIFB_CUR_WM0); fWmTopBase = fWmTop; bcopy(fWmP, fWmPBase, sizeof fWmP); bcopy(fWmC, fWmCBase, sizeof fWmC); }
+            uint32_t p[XIFB_WM_LEVELS] = {}, c[XIFB_WM_LEVELS] = {};
+            const unsigned n = wmLevels(w, h, p, c);                   // offered only with level 0 at least
+            bcopy(p, fWmP, sizeof p); bcopy(c, fWmC, sizeof c); fWmTop = n ? n - 1 : 0; fWm0P = p[0]; fWm0C = c[0];
+        } else {
+            bcopy(fWmPBase, fWmP, sizeof fWmP); bcopy(fWmCBase, fWmC, sizeof fWmC); fWmTop = fWmTopBase; fWm0P = 0; fWm0C = 0;
+        }
+        wr(XIFB_CUR_WM0, big ? fWm0C : fWm0CWas); wr(XIFB_P1_WM0, big ? fWm0P : fWmFw[0]);
+        IOSimpleLockUnlockEnableInterrupt(fCurLock, is);
+        wmWrite(fPower);                                              // the other levels, and arms both planes
+    }
+    // The display clock, with the panel, its transcoder and the DC states off (i915 bxt_set_cdclk without crawl): the
+    // power controller is told first and given the voltage level last. False, and the old clock, when it does not answer.
+    bool cdSet(uint32_t khz) {
+        if (khz == fCdKhz || !fPowerLock) return khz == fCdKhz;
+        const XifbCdclk t = khz == fCdBase ? XifbCdclk { khz, khz * 2 / fCdRef, khz <= 312000 ? 0u : khz <= 326400 ? 1u : khz <= 556800 ? 2u : 3u }
+                                           : xifbCdclkFor(fCdRef, khz);
+        if (!t.ratio || t.khz != khz) return false;
+        const uint32_t was = fCdKhz, wasRatio = rd(0x46070) & 0xffu, wasCtl = rd(0x46000); fCdErr = 0;
+        IOLockLock(fPowerLock);
+        const bool alreadyOff = fPanelOff;
+        if (!alreadyOff && !panelDown()) { fCdErr = 1; IOLockUnlock(fPowerLock); return false; }
+        if (fPower & XIFB_PW_DC) dcSet(0);
+        bool ready = false;
+        for (int i = 0; i < 50 && !ready; i++) { uint32_t v = 3; ready = xifbPcodeRead(0x7, &v) && (v & 1); if (!ready) IOSleep(1); }
+        if (!ready) fCdErr = 2;
+        else {
+            if (!cdPll(t.ratio)) { fCdErr = 3; cdPll(wasRatio); }
+            else { wr(0x46000, (wasCtl & ~0x7ffu) | xifbCdclkDecimal(khz)); fCdKhz = khz; }
+            uint32_t lv = fCdErr ? (was <= 312000 ? 0u : was <= 326400 ? 1u : was <= 556800 ? 2u : 3u) : t.level;
+            bool told = false;
+            for (int i = 0; i < 50 && !told; i++) { uint32_t v = lv; told = xifbPcodeRead(0x7, &v); if (!told) IOSleep(1); }
+            if (!told && !fCdErr) fCdErr = 4;                         // the clock did change; only the voltage request failed
+        }
+        // a higher clock at the old voltage is not kept
+        if (fCdErr == 4 && khz > was) { if (cdPll(wasRatio)) { wr(0x46000, wasCtl); fCdKhz = was; } }
+        if ((fPower & XIFB_PW_DC) && alreadyOff) dcSet(fPower & XIFB_PW_DC6 ? 2 : 1);
+        if (!alreadyOff) panelUp();
+        IOLockUnlock(fPowerLock);
+        note("XeFBClock", "%u -> %u kHz, now %u, error %d (pll %08x ctl %08x)", was, khz, fCdKhz, fCdErr, rd(0x46070), rd(0x46000));
+        return fCdKhz == khz;
+    }
+    bool cdPll(uint32_t ratio) {
+        wr(0x46070, rd(0x46070) & ~(1u << 31));
+        if (!waitReg(0x46070, 1u << 30, 0, 2)) return false;
+        wr(0x46070, ratio); wr(0x46070, ratio | (1u << 31));
+        return waitReg(0x46070, 1u << 30, 1u << 30, 2);
+    }
+    // in start(), after wmSetup()
+    void hidpiSetup() {
+        uint32_t on = 0;
+        if (!PE_parse_boot_argn("xeintelfbhidpi", &on, sizeof on) || !on || !fSizes) return;
+        const uint32_t pll = rd(0x46070), ctl = rd(0x46000), W = fSize[0].w, H = fSize[0].h;
+        fCdRef = xifbCdclkRef(rd(0x51004)); fCdBase = fCdKhz = fCdRef * (pll & 0xffu) / 2;
+        if (!isDisplay12() || (fDevice & 0xff00) == 0x4c00 || !fWmTop || !fCurReady || !panelCapable()) { note("XeFBHiDPI", "off: display not supported"); return; }
+        if (!fCdRef || (pll >> 30) != 3 || (ctl & (3u << 22)) || (ctl & 0x7ffu) != xifbCdclkDecimal(fCdBase)) {
+            note("XeFBHiDPI", "off: display clock not as expected (%08x %08x %08x)", pll, ctl, rd(0x51004)); return;
+        }
+        static const uint8_t twelfths[] = { 24, 21, 20, 18, 16 };      // of the panel: 2, 1.75, 1.67, 1.5 and 1.33 times
+        unsigned n = fSizes; uint32_t mw = 0, mh = 0;
+        for (unsigned i = 0; i < sizeof twelfths && n < XIFB_MAX_SIZES; i++) {
+            const uint32_t w = W * twelfths[i] / 12, h = H * twelfths[i] / 12;
+            uint32_t p[XIFB_WM_LEVELS], c[XIFB_WM_LEVELS];
+            if (W * twelfths[i] % 12 || H * twelfths[i] % 12 || (w & 15) || (h & 1) || w > 5120 || h > 4096) continue;
+            const uint32_t rate = xifbPixelRate(fT[NVK5_T_PCLK] / 1000, w, h, W, H);
+            if (!xifbCdclkFor(fCdRef, (rate + 1) / 2).ratio || !wmLevels(w, h, p, c)) continue;
+            fSize[n].w = (uint16_t)w; fSize[n++].h = (uint16_t)h;
+            if (w > mw) { mw = w; mh = h; }
+        }
+        if (n == fSizes) { note("XeFBHiDPI", "off: no larger size fits this display"); return; }
+        const uint64_t bytes = ((uint64_t)mw * 4 * mh + 0x3fff) & ~0x3fffull;
+        fBig = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, kIODirectionInOut | kIOMemoryPhysicallyContiguous | kIOMapWriteCombineCache,
+                                                                bytes, 0x7ffffff000ull);
+        IOByteCount len = 0; const addr64_t pa = fBig && fBig->prepare() == kIOReturnSuccess ? fBig->getPhysicalSegment(0, &len, kIOMemoryMapperNone) : 0;
+        if (pa && !(pa & 0xfff) && len >= bytes) fBigDev = IODeviceMemory::withRange(pa, bytes);
+        if (!fBigDev) { if (fBig) fBig->release(); fBig = nullptr; note("XeFBHiDPI", "off: no %llu MB in one piece", (unsigned long long)(bytes >> 20)); return; }
+        fBigPitch = mw * 4;
+        note("XeFBHiDPI", "%u larger sizes up to %ux%u, %llu MB, clock now %u kHz", n - fSizes, mw, mh, (unsigned long long)(bytes >> 20), fCdBase);
+        fSizes = n;
+    }
+    // modesOn(): from here on our memory is the framebuffer everybody is told about; the picture so far goes with it
+    void hidpiAdopt() {
+        if (!fBig) return;
+        IOMemoryMap *to = fBigDev->map(kIOMapWriteCombineCache);
+        if (!to || !fGopMap) { if (to) to->release(); hidpiDrop(); return; }
+        bzero((void *)to->getVirtualAddress(), to->getLength());
+        for (uint32_t y = 0; y < fBasePi.activeHeight; y++)
+            bcopy((void *)(fGopMap->getVirtualAddress() + (uint64_t)y * fBasePi.bytesPerRow), (void *)(to->getVirtualAddress() + (uint64_t)y * fBigPitch), fBasePi.activeWidth * 4);
+        __asm__ __volatile__("sfence" ::: "memory");
+        fGopMap->release(); fGopMap = to; fBasePi.bytesPerRow = fBigPitch;
+    }
+    void hidpiDrop() {
+        unsigned n = 0; while (n < fSizes && fSize[n].w <= fSize[0].w) n++;
+        fSizes = n; if (fBigDev) fBigDev->release(); fBigDev = nullptr;
+        if (fBig) { fBig->complete(); fBig->release(); } fBig = nullptr;
+        note("XeFBHiDPI", "off: the firmware's framebuffer could not be read");
+    }
+    // the plane on our memory instead of the firmware's (thread context)
+    bool bigShow() {
+        if (!fBig || !modesOn() || !fBig) return false;
+        if (fBigUp && !fBigOwn) return true;
+        const unsigned n = (unsigned)(fBig->getLength() >> 12);
+        uint64_t *pg = (uint64_t *)IOMalloc((size_t)n * 8); if (!pg) return false;
+        for (unsigned i = 0; i < n; i++) { IOByteCount len = 0; pg[i] = fBig->getPhysicalSegment((IOByteCount)i << 12, &len, kIOMemoryMapperNone); }
+        struct { unsigned long long off; int err; } o = { 0, 19 };
+        IOService *xe = nullptr; const OSSymbol *fn = OSSymbol::withCStringNoCopy("xgScanoutMap");
+        if (OSDictionary *d = serviceMatching("XeGfxResident")) { xe = copyMatchingService(d); d->release(); }
+        const bool asked = xe && fn && xe->callPlatformFunction(fn, false, pg, (void *)(uintptr_t)n, (void *)(uintptr_t)0xff, &o) == kIOReturnSuccess;
+        if (fn) fn->release();
+        if (xe) xe->release();
+        const bool got = asked && !o.err; uint64_t off = got ? o.off : 0;
+        const bool own = !got && (!asked || o.err == 19 || o.err == -19);
+        if (own && fBigOwn) { IOFree(pg, (size_t)n * 8); return true; }
+        if (own) {                                                     // no i915 running: the GGTT is only the firmware's.
+            off = 0xc0000000u;                                         // If it comes up later, the next call maps it there
+            volatile uint64_t *g = (volatile uint64_t *)((volatile uint8_t *)fR + XIFB_GSM) + (off >> 12);
+            for (unsigned i = 0; i < n; i++) g[i] = pg[i] | 1;
+            wr(0x101008, 1); (void)rd(0x101008);
+        }
+        IOFree(pg, (size_t)n * 8);
+        IOLock *l = flipLock();
+        if (!(got || own) || (off & 0x3ffff) || off + fBig->getLength() > XIFB_CUR_GGTT || !l) { note("XeFBHiDPI", "memory not mapped: %d at %llx", o.err, (unsigned long long)off); return false; }
+        IOLockLock(l);
+        if (!fFlipped) { fGopSurf = rd(XIFB_P1_SURF); fGopStride = rd(XIFB_P1_STRIDE); }
+        fGopSurf = (uint32_t)off | (fGopSurf & 0xfffu); fGopStride = (fGopStride & ~0x7ffu) | fBigPitch / 64;
+        if (!fFlipped) { wr(XIFB_P1_STRIDE, fGopStride); wr(XIFB_P1_SURF, fGopSurf); fArmedSurf = fGopSurf; }
+        fBigOff = (uint32_t)off; fBigOwn = own; fBigUp = true;
+        IOLockUnlock(l);
+        XIFBLOG("hidpi: framebuffer of %u MB at GGTT %08x%s", n >> 8, fBigOff, asked && !o.err ? "" : " (no i915)");
+        return true;
     }
     // levels 1-65535 spread over what the panel can show, from the firmware's minimum up; 0 is off (i915's scale())
     uint32_t blDuty(uint64_t level) const {
@@ -1569,6 +1744,14 @@ private:
         note("XeFBBrightness", "off: no PWM left running by the firmware (%08x, %08x)", rd(XIFB_BL_CTL), rd(XIFB_BL_CTL + XIFB_BL_STEP));
     }
 public:
+    IODeviceMemory *getApertureRange(IOPixelAperture ap) override {
+        if (ap == kIOFBSystemAperture && fBig && modesOn() && fBig) { fBigDev->retain(); return fBigDev; }
+        return IONDRVFramebuffer::getApertureRange(ap);
+    }
+    IODeviceMemory *getVRAMRange() override {
+        if (fBig && modesOn() && fBig) { fBigDev->retain(); return fBigDev; }
+        return IONDRVFramebuffer::getVRAMRange();
+    }
     IOItemCount getDisplayModeCount() override { return modesOn() ? fSizes * fRates : IONDRVFramebuffer::getDisplayModeCount(); }
     IOReturn getDisplayModes(IODisplayModeID *ids) override {
         if (!modesOn()) return IONDRVFramebuffer::getDisplayModes(ids);
@@ -1700,6 +1883,7 @@ public:
     }
     IOReturn scanoutFlip(uint64_t off, uint32_t pitch, bool wait) {
         if (!fR) return kIOReturnNotReady;
+        if (fBig && (!fBigUp || fBigOwn) && !bigShow()) return kIOReturnNotReady;
         IOLock *l = flipLock();
         if (!l) return kIOReturnNoMemory;
         IOLockLock(l);
@@ -1731,7 +1915,7 @@ public:
         // With flips nobody has written there since boot, so it still held the boot logo with its bar half way. Black
         // instead; a copied frame that follows comes after this, since the flip it replaces is refused under this lock.
         if (back && fGopMap) {
-            bzero((void *)fGopMap->getVirtualAddress(), (size_t)fBasePi.bytesPerRow * fBasePi.activeHeight);
+            bzero((void *)fGopMap->getVirtualAddress(), fBig ? (size_t)fGopMap->getLength() : (size_t)fBasePi.bytesPerRow * fBasePi.activeHeight);
             __asm__ __volatile__("sfence" ::: "memory");
         }
         if (back) scanoutArm(0, 0);
@@ -1747,6 +1931,7 @@ public:
         if (attr == kIOWindowServerActiveAttribute) {                       // state in bits 3:0: 4 sleep, 5 hibernate
             const uint32_t st = (uint32_t)value & 0xf;
             fWsaa = (uint32_t)value; fWsAsleep = st == kIOWSAA_Sleep;
+            if (fBig && !fWsAsleep) bigShow();
             XIFBLOG("power: WindowServer WSAA %08lx (state %u)", (unsigned long)value, st);
         }
         if (attr == kIOPowerStateAttribute || attr == kIODriverPowerAttribute) {
@@ -1879,7 +2064,7 @@ public:
         fCurWanted = curAlloc(); curArm();
         blSetup(OSDynamicCast(IOPCIDevice, provider));
         modeSetup();
-        if (fR) wmSetup();
+        if (fR) { wmSetup(); hidpiSetup(); }
         powerNote();
         powerStart();
         if (!fVblLock) fVblLock = IOLockAlloc();
@@ -1993,7 +2178,7 @@ public:
             if (m) info->flags &= ~kDisplayModeDefaultFlag;
         }
         if (fEdidLen && fMmW && fMmH) { info->imageWidth = (UInt16)fMmW; info->imageHeight = (UInt16)fMmH; }
-        if (!(m >> 4)) info->flags |= kDisplayModeValidForHiResFlag;
+        if (fSize[m >> 4].w >= fSize[0].w) info->flags |= kDisplayModeValidForHiResFlag;
         return r;
     }
 };
