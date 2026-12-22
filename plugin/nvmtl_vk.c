@@ -3307,6 +3307,54 @@ typedef struct { nvmtl_slot s[2][NVMTL_NBIND];
 // the whole read mask and the optimized layouts.
 static inline VkAccessFlags nvmtl_dst_reads(void) { return VK_ACCESS_MEMORY_READ_BIT; }
 static inline VkImageLayout nvmtl_image_access_layout(VkImageLayout optimized) { return optimized; }
+// <wtl> Which command buffers did nothing but render passes since their last full barrier. While that holds, a pass can take the narrow
+// dependencies (NVMTL_DEP_ARGS): 55 full flushes and invalidations a frame become about 20 smaller ones in a WindowServer-like scene. Each
+// command that is not a pass (nvmtl_hz_work sees them all) first pays the full barrier a narrow pass left out; so does a pass whose draws
+// may write memory. The end of a command buffer already has a full barrier to the host, and the next one begins with one.
+// Off by default: xe-live bit 1048576 for WindowServer (re-read every 250 ms), or NVMTL_PASS_NARROW=1 for one process.
+extern unsigned nvmtl_xe_live_bits(void);
+enum { NVMTL_NP_MAX = 64 };
+static struct { _Atomic(void *) cb; int debt; } g_np[NVMTL_NP_MAX];   // an entry is only touched by the thread recording its cb
+static _Atomic int g_np_n; static _Atomic uint64_t g_np_stat[4];
+int nvmtl_np_on(void)
+{
+    static int env = -1, ws;
+    if (env < 0) { ws = getprogname() && !strcmp(getprogname(), "WindowServer"); const char *e = getenv("NVMTL_PASS_NARROW"); env = e && e[0] == '1'; }
+    return (env || (ws && (nvmtl_xe_live_bits() & 1048576u))) && nvmtl_vk_vendor() == 0x8086 && nvmtl_hz_mode() <= 0;
+}
+static int nvmtl_np_find(VkCommandBuffer cb)
+{
+    if (!atomic_load_explicit(&g_np_n, memory_order_relaxed)) return -1;
+    for (int i = 0; i < NVMTL_NP_MAX; i++) if (atomic_load_explicit(&g_np[i].cb, memory_order_relaxed) == (void *)cb) return i;
+    return -1;
+}
+static void nvmtl_np_drop(VkCommandBuffer cb)
+{ const int i = nvmtl_np_find(cb); if (i >= 0) { g_np[i].debt = 0; atomic_store(&g_np[i].cb, NULL); atomic_fetch_sub(&g_np_n, 1); } }
+static int nvmtl_np_clean(VkCommandBuffer cb) { return nvmtl_np_on() && nvmtl_np_find(cb) >= 0; }
+static void nvmtl_np_paid(VkCommandBuffer cb) { const int i = nvmtl_np_find(cb); if (i >= 0) g_np[i].debt = 0; }
+static void nvmtl_np_full(VkCommandBuffer cb)
+{
+    VkMemoryBarrier mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT };
+    pvkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+}
+static void nvmtl_np_work(VkCommandBuffer cb)   // anything recorded outside a pass
+{
+    const int i = nvmtl_np_find(cb); if (i < 0) return;
+    if (g_np[i].debt) { nvmtl_np_full(cb); atomic_fetch_add(&g_np_stat[2], 1); }
+    nvmtl_np_drop(cb);
+}
+static void nvmtl_np_pass_end(VkCommandBuffer cb, int narrow, int wrote)
+{
+    int i = nvmtl_np_find(cb);
+    if (i < 0 && !narrow && !nvmtl_np_on()) return;
+    const uint64_t n = atomic_fetch_add(&g_np_stat[narrow ? 1 : 0], 1);
+    if (narrow && wrote) { nvmtl_np_full(cb); atomic_fetch_add(&g_np_stat[3], 1); narrow = 0; }
+    for (int k = 0; i < 0 && k < NVMTL_NP_MAX; k++) { void *none = NULL; if (atomic_compare_exchange_strong(&g_np[k].cb, &none, (void *)cb)) { i = k; atomic_fetch_add(&g_np_n, 1); } }
+    if (i >= 0) g_np[i].debt |= narrow; else if (narrow) nvmtl_np_full(cb);   // no room to remember it: pay now
+    if (n == 999 || n == 99999) nvlog("vk: narrow pass dependencies: %llu passes narrow, %llu general; full barriers paid: %llu before other work, %llu after draws that may write memory",
+        (unsigned long long)atomic_load(&g_np_stat[1]), (unsigned long long)atomic_load(&g_np_stat[0]), (unsigned long long)atomic_load(&g_np_stat[2]), (unsigned long long)atomic_load(&g_np_stat[3]));
+}
+// </wtl>
 #include "nvmtl_hazard.h"
 // <wtl> Core Animation alternates a few bindings (A, B, A, B) and every change built a whole new descriptor set. The last
 // sets of the command buffer are kept with what each one was written with; a draw whose bindings match one binds it again.
@@ -5695,6 +5743,17 @@ static uint32_t nvmtl_rt_shape(const nvk_pipeline *p, uint32_t cf[NVMTL_NCOL], u
     return n;
 }
 uint32_t nvmtl_vk_multiview_views(void) { return g_mv_views; }
+// <wtl> The two ends of a pass. The general form (all writes before all reads and writes) makes ANV flush and invalidate every cache
+// of a Gfx12 GPU, instructions and state included, at both. In the narrow form (nvmtl_np_*) the end names what the pass itself wrote, its
+// attachments, and what a later pass can do with it; the begin asks for nothing, because the end before it already did.
+#define NVMTL_PASS_STAGES (VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT)
+#define NVMTL_PASS_WRITES (VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)
+#define NVMTL_PASS_READS (VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_INPUT_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT)
+#define NVMTL_DEP_ARGS(n, end) (n) ? NVMTL_PASS_STAGES : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, \
+          (n) ? NVMTL_PASS_STAGES | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, \
+          (n) ? ((end) ? NVMTL_PASS_WRITES : 0) : VK_ACCESS_MEMORY_WRITE_BIT, \
+          (n) ? ((end) ? NVMTL_PASS_READS | NVMTL_PASS_WRITES : 0) : VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, 0
+// </wtl>
 static VkResult nvmtl_make_render_pass(const nvk_pipeline *p, uint32_t load, VkRenderPass *out)
 {
     VkSampleCountFlagBits sc = (VkSampleCountFlagBits)(p->samples > 1 ? p->samples : 1);
@@ -5738,11 +5797,10 @@ static VkResult nvmtl_make_render_pass(const nvk_pipeline *p, uint32_t load, VkR
     }
     VkSubpassDescription sp = { 0, VK_PIPELINE_BIND_POINT_GRAPHICS, fetch ? ncol : 0, fetch ? iref : NULL, ncol, ncol ? cref : NULL, anyres ? rref : NULL,
         p->has_depth ? &dref : NULL, 0, NULL };
+    const int narrow = (load & NVMTL_LOAD_NARROW) != 0;
     const VkSubpassDependency deps[3] = {
-        { VK_SUBPASS_EXTERNAL, 0, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-          VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, 0 },
-        { 0, VK_SUBPASS_EXTERNAL, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-          VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, 0 },
+        { VK_SUBPASS_EXTERNAL, 0, NVMTL_DEP_ARGS(narrow, 0) },
+        { 0, VK_SUBPASS_EXTERNAL, NVMTL_DEP_ARGS(narrow, 1) },
         { 0, 0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
           VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_INPUT_ATTACHMENT_READ_BIT | VK_ACCESS_SHADER_READ_BIT, VK_DEPENDENCY_BY_REGION_BIT | (p->view_mask ? VK_DEPENDENCY_VIEW_LOCAL_BIT : 0u) } };
     // vertex amplification: one subpass that runs every view of the mask; all views are correlated (they see one scene)
@@ -6125,7 +6183,8 @@ refuse:
 }
 _Static_assert(sizeof(((nvk_pipeline *)0)->tess_vb) / sizeof(uint32_t) == NVMTL_TESS_NVB, "nvk_pipeline.tess_vb holds NVMTL_TESS_NVB slots");
 _Static_assert(NVMTL_LOAD_ALL == (1u << (NVMTL_NCOL + 2)) - 1u, "NVMTL_LOAD_ALL must be every load bit: NVMTL_NCOL colour + depth + stencil");
-_Static_assert(NVMTL_RPX_MAX == (1u << (NVMTL_NCOL + 2)) - 4u, "NVMTL_RPX_MAX must be every nonzero load key minus the 3 that rpv[] holds");
+_Static_assert(NVMTL_RPX_MAX == 2u * (1u << (NVMTL_NCOL + 2)) - 4u, "NVMTL_RPX_MAX must be every load key, ordinary and narrow, minus the 4 rpv[] and rp hold");
+_Static_assert(NVMTL_LOAD_NARROW == NVMTL_LOAD_ALL + 1u, "NVMTL_LOAD_NARROW must be the bit above every load bit");
 
 static void nvmtl_failed_pipeline(nvk_pipeline *pipeline)
 {
@@ -7774,10 +7833,11 @@ int nvmtl_vk_cmd_begin(nvk_queue *q, nvk_cmdbuf *out)
 static pthread_mutex_t g_rpv_lock = PTHREAD_MUTEX_INITIALIZER;
 static void *nvmtl_rp_variant(nvk_pipeline *p, uint32_t load, uint32_t was)
 {
+    const uint32_t np = load & NVMTL_LOAD_NARROW;   // <wtl/>
     uint32_t cf[NVMTL_NCOL], rmask, ncol = nvmtl_rt_shape(p, cf, &rmask), keep = 0;
     for (uint32_t i = 0; i < ncol; i++) if (cf[i]) keep |= NVMTL_LOAD_COLOUR(i);
     if (p->has_depth) keep |= NVMTL_LOAD_DEPTH | (p->has_stencil ? NVMTL_LOAD_STENCIL : 0u);
-    load &= keep;
+    load = (load & keep) | np;
     {
         static uint32_t seenmrt, seenany;
         if (ncol >= 2 && !(__atomic_fetch_or(&seenmrt, 1u << ncol, __ATOMIC_RELAXED) & (1u << ncol)))
@@ -8025,11 +8085,14 @@ int nvmtl_vk_cmd_begin_pass(nvk_cmdbuf *c, const nvk_pass *ps, nvk_pipeline *p)
             }
             pcw = pch = 0;
             VkImageSubresourceRange r = { VK_IMAGE_ASPECT_COLOR_BIT, ps->col_level[i], 1, ps->col_layer[i], nl };
-            VkImageMemoryBarrier b0 = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+            // <wtl> nvmtl_np_*: with only passes behind it, this clear waits for what passes write; b1 and the end of the pass it opens cover the rest
+            const int np = nvmtl_np_clean(c->cb);
+            VkImageMemoryBarrier b0 = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, np ? NVMTL_PASS_WRITES : VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                 VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, (VkImage)img->img, r };
-            pvkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &b0);
+            pvkCmdPipelineBarrier(c->cb, np ? NVMTL_PASS_STAGES | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &b0);
             VkClearColorValue cv; nvmtl_clear_colour(&cv, img->fmt, ps->clear[i]);
-            if (pc) { nvmtl_hz_work(c->cb, 0); (pvkCmdClearColorImage)(c->cb, (VkImage)img->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &cv, 1, &r); nvmtl_pclr_cleared(c, img, ps->clear[i]); }
+            if (pc || np) { if (np) { if (!pc) NVMTL_IMG_WROTE(); } else nvmtl_hz_work(c->cb, 0); (pvkCmdClearColorImage)(c->cb, (VkImage)img->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &cv, 1, &r); if (pc) nvmtl_pclr_cleared(c, img, ps->clear[i]); }
             else pvkCmdClearColorImage(c->cb, (VkImage)img->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &cv, 1, &r);
             c->pb_copies++; c->pb_kpx += (uint32_t)((uint64_t)img->w * img->h / 1000);
             VkImageMemoryBarrier b1 = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -8130,7 +8193,11 @@ int nvmtl_vk_cmd_begin_pass(nvk_cmdbuf *c, const nvk_pass *ps, nvk_pipeline *p)
     VkClearValue cv[2 * NVMTL_NCOL + 1]; uint32_t ncv = 0; memset(cv, 0, sizeof cv);
     for (uint32_t i = 0; i < ncol; i++) if (cf[i]) { nvmtl_clear_colour(&cv[ncv].color, cf[i], ps->clear[i]); ncv++; }
     if (p->has_depth) { cv[ncv].depthStencil.depth = ps->clear_depth; cv[ncv].depthStencil.stencil = ps->clear_stencil; ncv++; }
-    void *rpUse = rpShape ? rpShape : nvmtl_rp_variant(p, ps->load, was);
+    // <wtl> nothing but passes since the last full barrier: this one asks only for what passes need (nvmtl_np_*)
+    c->np_in = 0; void *rpUse = rpShape;
+    if (!rpUse && nvmtl_np_clean(c->cb) && (rpUse = nvmtl_rp_variant(p, ps->load | NVMTL_LOAD_NARROW, was))) c->np_in = 1;
+    // </wtl>
+    if (!rpUse) rpUse = nvmtl_rp_variant(p, ps->load, was);
     if (!rpUse) rpUse = p->rp;
     VkRenderPassBeginInfo rbi = { VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, NULL, (VkRenderPass)rpUse, c->fb,
         { { 0, 0 }, { pcw ? pcw : ps->w, pch ? pch : ps->h } }, ncv, cv };
@@ -8359,11 +8426,10 @@ static VkResult nvmtl_make_render_pass_shape(const nvk_pipeline *p, uint32_t loa
     }
     VkSubpassDescription2 sp = { VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_2, drref.attachment != VK_ATTACHMENT_UNUSED ? (const void *)&dsr : NULL, 0,
         VK_PIPELINE_BIND_POINT_GRAPHICS, p->view_mask, fetch ? ncol : 0, fetch ? iref2 : NULL, ncol, ncol ? cref : NULL, anyres ? rref : NULL, p->has_depth ? &dref : NULL, 0, NULL };
+    const int narrow = 0;   // passes with their own resolve shape keep the general form
     const VkSubpassDependency2 deps2[3] = {
-        { VK_STRUCTURE_TYPE_SUBPASS_DEPENDENCY_2, NULL, VK_SUBPASS_EXTERNAL, 0, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-          VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, 0, 0 },
-        { VK_STRUCTURE_TYPE_SUBPASS_DEPENDENCY_2, NULL, 0, VK_SUBPASS_EXTERNAL, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-          VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, 0, 0 },
+        { VK_STRUCTURE_TYPE_SUBPASS_DEPENDENCY_2, NULL, VK_SUBPASS_EXTERNAL, 0, NVMTL_DEP_ARGS(narrow, 0), 0 },
+        { VK_STRUCTURE_TYPE_SUBPASS_DEPENDENCY_2, NULL, 0, VK_SUBPASS_EXTERNAL, NVMTL_DEP_ARGS(narrow, 1), 0 },
         { VK_STRUCTURE_TYPE_SUBPASS_DEPENDENCY_2, NULL, 0, 0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
           VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_INPUT_ATTACHMENT_READ_BIT, VK_DEPENDENCY_BY_REGION_BIT | (p->view_mask ? VK_DEPENDENCY_VIEW_LOCAL_BIT : 0u), 0 } };
     VkRenderPassCreateInfo2 rci = { VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO_2, NULL, 0, n, atts, 1, &sp, fetch ? 3u : 2u, deps2, p->view_mask ? 1u : 0u, p->view_mask ? &p->view_mask : NULL };
@@ -8935,6 +9001,7 @@ static void nvmtl_cov_release(nvk_cmdbuf *c)
 void nvmtl_vk_cmd_end_render(nvk_cmdbuf *c) {
     nvmtl_cov_break(c);
     if (c->hz_dyn) { pvkCmdEndRendering(c->cb); c->hz_dyn = 0; } else pvkCmdEndRenderPass(c->cb);
+    nvmtl_np_pass_end(c->cb, c->np_in, c->np_wrote); c->np_in = 0;   // <wtl/>
     if (c->pt_open && c->pt_spool) pvkCmdEndQuery(c->cb, (VkQueryPool)c->pt_spool, c->pt_n);
     if (c->lsh) nvmtl_lsh_finish(c);
     nvmtl_order_barrier(c);
@@ -10472,6 +10539,7 @@ void nvmtl_vk_cmd_barrier(nvk_cmdbuf *c)
         VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT };
     pvkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                           0, 1, &mb, 0, NULL, 0, NULL);
+    nvmtl_np_paid(c->cb);   // <wtl/>
     nvmtl_hz_full_barrier(c);
 }
 void nvmtl_vk_cmd_barrier_c2c(nvk_cmdbuf *c)

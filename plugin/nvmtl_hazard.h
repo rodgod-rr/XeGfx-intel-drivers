@@ -555,17 +555,19 @@ static void hz_work_impl(VkCommandBuffer cb, int dispatch)
     if (s->n || s->debt) { HZC(HZC_UNTRACKED); hz_pay(cb, s); }
     s->all = 1; s->all_why = HZW_UNTRACKED;
 }
-static void nvmtl_hz_work(VkCommandBuffer cb, int dispatch)
+static void nvmtl_hz_work_rp(VkCommandBuffer cb, int dispatch)
 { if (hzm() <= 0) return; if (!hzt_sample()) { hz_work_impl(cb, dispatch); return; } const uint64_t t0 = hzt_now(); hz_work_impl(cb, dispatch); hzt_add_scaled(HZT_WORK, t0, HZT_EVERY); }
+static void nvmtl_hz_work(VkCommandBuffer cb, int dispatch) { nvmtl_np_work(cb); nvmtl_hz_work_rp(cb, dispatch); }   // <wtl/>
 static void nvmtl_hz_end(VkCommandBuffer cb)
 {
+    nvmtl_np_drop(cb);   // <wtl/>
     if (hzm() <= 0) return;
     hz_state *s = hz_take(cb);
     if (!s) return;
     if ((s->n || s->debt) && !s->in_pass) { HZC(HZC_END); hz_pay(cb, s); }
     hz_free(s);
 }
-static void nvmtl_hz_forget(VkCommandBuffer cb) { if (hzm() > 0) hz_free(hz_take(cb)); }
+static void nvmtl_hz_forget(VkCommandBuffer cb) { nvmtl_np_drop(cb); if (hzm() > 0) hz_free(hz_take(cb)); }
 
 // Draws are not wrapped: Vulkan records a draw only inside a pass, where the wrapper returned at once (an old render
 // pass orders itself; a pass begun without a barrier checks its draws in nvmtl_hz_draw). That was ~2700 calls a frame.
@@ -586,7 +588,7 @@ static atomic_uint g_img_wrote;
 #define pvkCmdCopyQueryPoolResults(cb, ...) (nvmtl_hz_work((cb), 0), pvkCmdCopyQueryPoolResults((cb), __VA_ARGS__))
 #define pvkCmdBuildAccelerationStructuresKHR(cb, ...) (nvmtl_hz_work((cb), 0), pvkCmdBuildAccelerationStructuresKHR((cb), __VA_ARGS__))
 #define pvkCmdCopyAccelerationStructureKHR(cb, ...) (nvmtl_hz_work((cb), 0), pvkCmdCopyAccelerationStructureKHR((cb), __VA_ARGS__))
-#define pvkCmdBeginRenderPass(cb, ...) (nvmtl_hz_work((cb), 0), pvkCmdBeginRenderPass((cb), __VA_ARGS__))
+#define pvkCmdBeginRenderPass(cb, ...) (nvmtl_hz_work_rp((cb), 0), pvkCmdBeginRenderPass((cb), __VA_ARGS__))
 #define pvkEndCommandBuffer(cb) (nvmtl_hz_end(cb), pvkEndCommandBuffer(cb))
 #define pvkBeginCommandBuffer(cb, ...) (nvmtl_hz_forget(cb), pvkBeginCommandBuffer((cb), __VA_ARGS__))
 

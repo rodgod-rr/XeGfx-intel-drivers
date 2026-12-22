@@ -13,6 +13,12 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   confirmed by the reporter on a ROG Zephyrus M16 (`46a6`). The two pipe settings are also written again after display sleep, which has not run on that hardware.
   `debug.xefb_scaler_fix=0` or the boot-arg `xeintelfbscalerfix=0` turns it off.
 
+- **Render passes flush only the caches they used (switch, off by default, not run in WindowServer yet).** Every pass began and ended with
+  a full flush and invalidation of all the GPU's caches, which costs little on NVIDIA and more on Intel. While a command buffer does nothing
+  but passes, they now ask only for what passes need; any compute, copy or draw that may write memory still gets the full one. In a bench that
+  copies WindowServer's work: full flushes 51 → 5 a frame, full invalidations 55 → 8, GPU time about 2 % lower (four runs, the switch changed
+  every frame). Pictures are the same in six benches, and a control without the waits does differ. xe-live bit 1048576.
+
 ## rodgod-rr 0.1.6 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
 
 **After updating:** the shaders are compiled again, so the first start and the first use of each app can be slow. This is normal.

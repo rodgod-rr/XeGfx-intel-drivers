@@ -31,6 +31,7 @@ static CALayer *janela(CGRect f, int i, BOOL grupo) {
         t.foregroundColor = NSColor.blackColor.CGColor; [j addSublayer:t]; }
     if (grupo) { j.opacity = 0.9; j.allowsGroupOpacity = YES; } return j; }
 int main(int c, char **v) { @autoreleasepool {
+    const char *plug = getenv("PLUGIN"); if (plug && !dlopen(plug, RTLD_NOW | RTLD_GLOBAL)) { puts(dlerror()); return 1; }
     double seg = c > 1 ? atof(v[1]) : 8; void *w[4]; backtrace(w, 4);
     id<MTLDevice> d = MTLCreateSystemDefaultDevice(); printf("GPU %s\n", d.name.UTF8String);
     MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:1920 height:1080 mipmapped:NO]; td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead; td.storageMode = MTLStorageModePrivate;

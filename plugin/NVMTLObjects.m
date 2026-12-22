@@ -3921,6 +3921,7 @@ static nvmtl_hz_writes nvmtl_hz_fn_writes(id f) {
         const BOOL ro = [access isKindOfClass:[NSString class]] &&
             ([access isEqualToString:@"ReadOnly"] || [access isEqualToString:@"Unused"] || [access isEqualToString:@"Sampled"]);
         if ([kind isEqualToString:@"Sampler"] || [kind isEqualToString:@"StaticSampler"] || [kind hasPrefix:@"Embedded"]) continue;
+        if ([kind isEqualToString:@"ColorInput"] && nvmtl_hz_mode() <= 0) continue;   // <wtl/> [[color(n)]]: a read of the pass's own attachment
         const BOOL buf = [kind isEqualToString:@"Buffer"];
         const BOOL tex = [kind isEqualToString:@"Texture"] || [kind isEqualToString:@"TextureArray"] || [kind isEqualToString:@"StorageImage"];
         if (ro && !(tex && [kind isEqualToString:@"StorageImage"])) continue;
@@ -3942,6 +3943,7 @@ static void nvmtl_hz_render_writes(NVMTLCommandBuffer *cb, NVMTLRenderPipelineSt
     }
     // a full rescan only when what the pipeline writes or samples differs from the last one's (pipelines switch per draw)
     const uint8_t ok = p->_p.gmask_ok ? 1 : 0;
+    if (p->_hzBuf[0] | p->_hzBuf[1] | p->_hzTex[0][0] | p->_hzTex[0][1] | p->_hzTex[1][0] | p->_hzTex[1][1]) c->np_wrote = 1;   // <wtl/>
     if (c->hz_bufw[0] == p->_hzBuf[0] && c->hz_bufw[1] == p->_hzBuf[1] && !memcmp(c->hz_texw, p->_hzTex, sizeof c->hz_texw) &&
         c->hz_tmask_ok[0] == ok && c->hz_tmask_ok[1] == ok && (!ok || !memcmp(c->hz_tmask, p->_p.gmask, sizeof c->hz_tmask))) return;
     c->hz_bufw[0] = p->_hzBuf[0]; c->hz_bufw[1] = p->_hzBuf[1];
@@ -3967,6 +3969,7 @@ static void nvmtl_hz_compute_writes(NVMTLCommandBuffer *cb, NVMTLComputePipeline
     c->hz_wm_dirty = 1;
 }
 static void nvmtl_hz_use(NVMTLCommandBuffer *cb, id r, MTLResourceUsage u) {
+    if (cb && (u & MTLResourceUsageWrite)) cb->_c.np_wrote = 1;   // <wtl/>
     if (nvmtl_hz_mode() <= 0 || !cb || !r || nvmtl_hz_untracked_res(r)) return;
     const int w = (u & MTLResourceUsageWrite) != 0;
     if ([r isKindOfClass:[NVMTLBuffer class]]) nvmtl_hz_declare_buffer(&cb->_c, &((NVMTLBuffer *)r)->_b, w, 0);
@@ -4592,7 +4595,7 @@ static MTLPixelFormat nvmtl_swizzle_twin_mtl(MTLPixelFormat f) { return (MTLPixe
     if (_begun && p->_p.fetch_mask && nvmtl_hz_mode()) [self nvmtlHzForceFull];
     _ps = p;
     nvmtl_retain_resource(_cb, p);
-    if (nvmtl_hz_mode()) nvmtl_hz_render_writes(_cb, p);
+    if (nvmtl_hz_mode() || nvmtl_np_on()) nvmtl_hz_render_writes(_cb, p);
     if (!_begun) {
         if (_refused) return;
         _cb->_c.hz_force_full = _hzFull; _cb->_c.hz_att_skip = _hzAttSkip;

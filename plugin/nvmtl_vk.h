@@ -40,12 +40,13 @@ typedef struct { void *img; void *mem; void *view; uint32_t w, h; size_t alloc; 
 #define NVMTL_NVAR 16
 #define NVMTL_NVAR_MAX 4096
 #define NVMTL_NCOL 8
-#define NVMTL_RPX_MAX  1020
+#define NVMTL_RPX_MAX  2044   /* <wtl/> every load key twice: ordinary and NVMTL_LOAD_NARROW */
 #define NVMTL_RPX_GROW 4
 #define NVMTL_LOAD_COLOUR(i) ((i) ? (1u << ((i) + 2)) : 1u)
 #define NVMTL_LOAD_DEPTH 2u
 #define NVMTL_LOAD_STENCIL 4u
 #define NVMTL_LOAD_ALL 0x3ffu
+#define NVMTL_LOAD_NARROW 0x400u   /* <wtl/> render pass key: made with the narrow dependencies (nvmtl_np_*) */
 typedef struct { void *rp; void *pipe; void *layout; int has_depth; uint32_t dfmt; uint32_t stex_hi[2];
     void *rpv[4]; uint32_t cfmt;
     void *mod; uint32_t nvar, capvar; struct nvmtl_cvar { uint32_t l[3]; void *pipe; } *var;
@@ -142,6 +143,7 @@ typedef struct { void *cb; void *fb; void *pool; void *dset[2]; void *depth_view
                  uint32_t hz_bufw[2]; uint64_t hz_texw[2][2]; uint64_t hz_tmask[2][4]; uint8_t hz_tmask_ok[2];
                  int hz_wm_dirty, hz_dyn, hz_force_full; uint32_t hz_att_skip;   /* untracked attachments: bit i colour, bit 8 depth */
                  const void *hzp_res; uint8_t hzp_kind, hzp_on, hzp_skip, hzp_bskip;   /* the resource of the binding being written */
+                 uint8_t np_in, np_wrote;   /* <wtl/> nvmtl_np_*: the open pass has the narrow dependencies; a draw of this command buffer may write memory */
                  uint8_t hz_draw_due;   /* something the next draw's hazard check must see arrived */
                  uint32_t hz_sn;   /* hazard model timing sample counter */
                  nvmtl_fx_cb fx;   /* fault context: the last dispatches and the storage binds in force (nvmtl_fault_context.h) */
@@ -318,6 +320,7 @@ void nvmtl_vk_dispatch_key(uint32_t spv_fnv, uint64_t air);
 /* fault context: the label an image dies under (the texture's, set just before its image is destroyed) */
 void nvmtl_vk_image_dying_label(const char *label);
 /* hazard tracking between encoders (nvmtl_hazard.h, NVMTL_HAZARD) */
+int  nvmtl_np_on(void);   // <wtl/>
 int  nvmtl_hz_mode(void);
 void nvmtl_hz_shadow(int on);
 int  nvmtl_hz_draw(nvk_cmdbuf *c);
