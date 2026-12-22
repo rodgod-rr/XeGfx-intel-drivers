@@ -35,4 +35,13 @@ int main(void) { @autoreleasepool {
       for (int i = 0; i < N; i++) { MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor]; rp.colorAttachments[0].texture = dst[d]; rp.colorAttachments[0].loadAction = b ? MTLLoadActionLoad : MTLLoadActionClear; rp.colorAttachments[0].storeAction = MTLStoreActionStore;
         id<MTLRenderCommandEncoder> en = [c renderCommandEncoderWithDescriptor:rp]; [en setRenderPipelineState:ps[b]]; [en setVertexBytes:&k length:4 atIndex:0]; [en setFragmentTexture:src[s] atIndex:0]; [en drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4]; [en endEncoding]; }
       [c commit]; [c waitUntilCompleted]; t[r] = (c.GPUEndTime - c.GPUStartTime) * 1000 / N; if (c.error) { NSLog(@"%@", c.error); return 1; } }
-    qsort(t, R, sizeof *t, cmp); printf("de %-9s para %-9s %-8s %-11s %6.2f %6.2f\n", s ? "IOSurface" : "comum", d ? "IOSurface" : "comum", z ? "reduzida" : "natural", b ? "com mistura" : "sem mistura", t[0], t[R / 2]); } } }
+    qsort(t, R, sizeof *t, cmp); printf("de %-9s para %-9s %-8s %-11s %6.2f %6.2f\n", s ? "IOSurface" : "comum", d ? "IOSurface" : "comum", z ? "reduzida" : "natural", b ? "com mistura" : "sem mistura", t[0], t[R / 2]); }
+  // como a janela do Safari na saida da tela cheia: limpa + V desenhos com mistura na mesma passada; direto no alvo linear, ou num alvo comum copiado no fim
+  int vs[] = { 1, 2, 4, 8 }; id<MTLRenderPipelineState> cop = ps[0];
+  for (int vi = 0; vi < 4; vi++) for (int modo = 0; modo < 2; modo++) { double t[R]; float k = 1;
+    for (int r = 0; r < R; r++) @autoreleasepool { id<MTLCommandBuffer> c = [q commandBuffer];
+      for (int i = 0; i < 4; i++) for (int e2 = 0; e2 <= modo; e2++) { MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor]; rp.colorAttachments[0].texture = e2 || !modo ? dst[1] : dst[0]; rp.colorAttachments[0].loadAction = e2 ? MTLLoadActionDontCare : MTLLoadActionClear; rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLRenderCommandEncoder> en = [c renderCommandEncoderWithDescriptor:rp]; [en setRenderPipelineState:e2 ? cop : ps[1]]; [en setVertexBytes:&k length:4 atIndex:0]; [en setFragmentTexture:e2 ? dst[0] : src[1] atIndex:0];
+        for (int n = 0; n < (e2 ? 1 : vs[vi]); n++) [en drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4]; [en endEncoding]; }
+      [c commit]; [c waitUntilCompleted]; t[r] = (c.GPUEndTime - c.GPUStartTime) * 1000 / 4; if (c.error) { NSLog(@"%@", c.error); return 1; } }
+    qsort(t, R, sizeof *t, cmp); printf("limpa + %d com mistura, %-28s %6.2f %6.2f\n", vs[vi], modo ? "alvo comum + copia no linear" : "direto no linear", t[0], t[R / 2]); } } }
