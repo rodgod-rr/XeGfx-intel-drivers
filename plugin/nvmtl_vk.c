@@ -1738,6 +1738,7 @@ static int  pool_buffer_create_in(int vram, size_t size, nvk_buffer *out);
 static int  vpool_on(void);
 static void pool_buffer_release(nvk_buffer *b);
 static int  private_pool_on(void);
+static void nvmtl_mem_census(void);
 static int  private_pool_buffer_create(size_t size, nvk_buffer *out);
 static int  image_pool_bind(nvk_image *out);
 static void image_pool_release(nvk_image *out);
@@ -8753,7 +8754,7 @@ int nvmtl_pt_armed(void)
             if (who && atoi(who + 4) != (int)getpid()) return 0;   // left for the process it names
             const int want = atoi(rq);
             unlink(NVMTL_DEVTMP("/tmp/nvmtl-passtime-request")); g_pt_pix = strstr(rq, "pixels") != NULL;
-            g_pt_left = want > 0 && want <= 20000 ? want : 400; nvlog("passtime: ARMED for %d passes%s", g_pt_left, g_pt_pix ? ", with pixels" : ""); } }
+            g_pt_left = want > 0 && want <= 20000 ? want : 400; nvlog("passtime: ARMED for %d passes%s", g_pt_left, g_pt_pix ? ", with pixels" : ""); if (g_pt_left) nvmtl_mem_census(); } }
     return g_pt_left > 0;
 }
 void nvmtl_vk_cmd_end_render(nvk_cmdbuf *c) {
@@ -11944,8 +11945,34 @@ static void pool_buffer_release(nvk_buffer *b)
    Each keeps its own VkBuffer and device address; the reservation is the memory requirement plus alignment slack, so
    the bound range stays inside it even when a free range is split. Off unless asked for: the sharing changes nothing a
    shader sees, but an app that makes and frees many small private buffers is the case it was measured for. */
+// <wtl> Every submission lists all the memory the process has allocated, used or not (ANV cannot tell what a shader reaches), and the
+// kernel spends about 2.5 us on each entry. Small images and private buffers sharing blocks make that list shorter and leave nothing
+// out of it. Off by default: xe-live bit 536870912 for WindowServer (images and buffers made from then on), or NVMTL_SHARE_MEM=1.
+static int nvmtl_share_mem_on(void)
+{
+    static int env = -1, ws;
+    if (env < 0) { ws = getprogname() && !strcmp(getprogname(), "WindowServer"); const char *e = getenv("NVMTL_SHARE_MEM"); env = e && e[0] == '1'; }
+    return env || (ws && (nvmtl_xe_live_raw() & 536870912u));
+}
+// What the list is made of, for the pass profile: live memories by the function that made them, and how many are small enough to share.
+static void nvmtl_mem_census(void)
+{
+    struct { const char *k; unsigned n, small; uint64_t b; } g[24] = {{0}}; unsigned ng = 0, all = 0, lost = 0;
+    pthread_mutex_lock(&g_mm_lock);
+    for (uint32_t i = 0; i < g_mm.n; i++) {
+        const nvmtl_mm_entry *e = &g_mm.e[i]; if (e->died || !e->mem) continue;
+        unsigned j = 0; while (j < ng && strcmp(g[j].k, e->kind)) j++;
+        if (j == ng) { if (ng == 24) { lost++; continue; } g[ng++].k = e->kind; }
+        g[j].n++; g[j].b += e->size; all++; if (e->size <= NVMTL_POOL_MAX) g[j].small++;
+    }
+    for (unsigned j = 0; j < ng; j++) nvlog_every("memory census: %u x %s, %u of them up to %u MB, %llu MB", g[j].n, g[j].k, g[j].small, NVMTL_POOL_MAX >> 20, (unsigned long long)(g[j].b >> 20));
+    pthread_mutex_unlock(&g_mm_lock);
+    nvlog_every("memory census: %u memories in all, %llu shared blocks, %llu ranges in them, sharing %s%s", all + lost, (unsigned long long)g_pool_blocks,
+                (unsigned long long)g_pool_live, nvmtl_share_mem_on() ? "on" : "off", lost ? " (more kinds not listed)" : "");
+}
 static int private_pool_on(void)
 {
+    if (nvmtl_share_mem_on()) return 1;
     static int on = -1;
     if (on < 0) { const char *e = getenv("NVMTL_PRIVATE_POOL"); on = e && e[0] == '1';
         if (on) nvlog("vk: private buffers of up to %u KB share %u MiB VRAM blocks (NVMTL_PRIVATE_POOL=1)", NVMTL_POOL_MAX >> 10, NVMTL_POOL_BLOCK >> 20); }
@@ -12006,7 +12033,7 @@ static int image_pool_bind(nvk_image *out)
     static int on = -1;
     if (on < 0) { const char *e = getenv("NVMTL_IMAGE_POOL"); on = e && e[0] == '1';
         if (on) nvlog("vk: optimal images of up to %u KB share %u MiB VRAM blocks (NVMTL_IMAGE_POOL=1)", NVMTL_POOL_MAX >> 10, NVMTL_POOL_BLOCK >> 20); }
-    if (!on) return -1;
+    if (!on && !nvmtl_share_mem_on()) return -1;
     VkMemoryDedicatedRequirements dedicated = { VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS };
     VkMemoryRequirements2 requirements = { VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, &dedicated };
     VkImageMemoryRequirementsInfo2 info = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2, NULL, (VkImage)out->img };

@@ -33,6 +33,12 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   for every pixel. In a bench, with the same pixels, QuartzCore's video colour conversion went from 3.4 to 2.3 ms for 917x516 with a Display P3
   target, and from about 2.1 to 1.8 ms with an sRGB one. In WindowServer, which runs the second kind here, the pass only went from 3.03 to
   2.93 ms, too little to tell from the run-to-run spread.
+- **Shorter object lists** (off by default: `xe-live` bit 536870912 for WindowServer, `NVMTL_SHARE_MEM=1` for one process). Each
+  submission lists every memory the process has allocated, and the kernel spends about 2.5 us on each. Small images and private
+  buffers can now share 32 MB blocks, so nothing is left out of the list. In a bench with 150 textures: 68 to 28 objects a submission,
+  half the kernel time, same images. Not run in WindowServer yet. The pass profile now prints what the list is made of.
+- **Cheaper locks in the kernel**: finding the current thread, done on every lock, walked a chain of slots that grew with the number of
+  threads (7 to 150 steps in a model of it); now 1 or 2. `debug.xegfx_threads` shows it. Not measured on a running system yet.
 - **Decoded video goes straight into the client's surface** (off by default: the file `/Library/GPUBundles/nvmtl-xe/video-direct`, or
   `XEVIDEO_DIRECT=1`). The GPU copied each picture into a buffer and the CPU copied it again. CPU time per picture in a bench: AV1 1440p
   1.35 to 0.77 ms, H.264 1080p 0.89 to 0.63, HEVC 1080p 0.93 to 0.67, with the same bytes in 690 pictures. The VP9 decoder has the same

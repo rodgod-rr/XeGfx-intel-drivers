@@ -1148,6 +1148,20 @@ xegfx_pages_sysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
 }
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_pages, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, xegfx_pages_sysctl,
     "A", "page cost per kind of GEM object: calls, us, pages, calls over 4 ms, longest us");
+extern "C" void xg_td_stats(unsigned int *n, unsigned int *sum, unsigned int *max);
+static int
+xegfx_threads_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+	char b[96];
+	unsigned int n, sum, max;
+
+	xg_td_stats(&n, &sum, &max);
+	snprintf(b, sizeof(b), "threads %u of 4096, slots walked: average %u.%02u, longest %u", n, n ? sum / n : 0,
+	    n ? sum % n * 100 / n : 0, max);
+	return SYSCTL_OUT(req, b, strlen(b) + 1);
+}
+SYSCTL_PROC(_debug, OID_AUTO, xegfx_threads, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, xegfx_threads_sysctl,
+    "A", "thread shadows and how far a lookup walks");
 static int
 xegfx_vm_chunk_sysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
 {
@@ -1201,7 +1215,7 @@ static struct sysctl_oid *const gOids[] = {
 	&sysctl__debug_xegfx_trace,
 	&sysctl__debug_xegfx_spin,
 	&sysctl__debug_xegfx_eb,
-	&sysctl__debug_xegfx_pages, &sysctl__debug_xegfx_vm_chunk, &sysctl__debug_xegfx_vm_pool, &sysctl__debug_xegfx_vm_guard,
+	&sysctl__debug_xegfx_pages, &sysctl__debug_xegfx_threads, &sysctl__debug_xegfx_vm_chunk, &sysctl__debug_xegfx_vm_pool, &sysctl__debug_xegfx_vm_guard,
 	&sysctl__debug_xegfx_freq, &sysctl__debug_xegfx_freq_min, &sysctl__debug_xegfx_freq_max, &sysctl__debug_xegfx_freq_boost,
 };
 

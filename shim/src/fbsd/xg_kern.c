@@ -61,7 +61,11 @@ struct thread *
 xg_curthread(void)
 {
 	void *k = current_thread();
-	u_int h = (u_int)(((uintptr_t)k >> 4) * 2654435761u) % XG_TD_SLOTS;
+	/*
+	 * The top bits of the product: the low ones only depend on the low bits of the address, and thread structures
+	 * repeat those (page offsets), so lookups walked tens of slots. Every lock taken calls this.
+	 */
+	u_int h = ((u_int)((uintptr_t)k >> 4) * 2654435761u) >> 20;
 	struct thread *td;
 	int en;
 
@@ -109,6 +113,27 @@ xg_curthread(void)
 	ml_set_interrupts_enabled(en);
 	xg_sched_td_register(td);	/* tid lookup (tdfind) and proc0's thread list */
 	return (td);
+}
+
+_Static_assert(XG_TD_SLOTS == 1u << (32 - 20), "the hash above gives 12 bits");
+
+/* debug.xegfx_threads: thread shadows made, and the slots a lookup walks */
+void
+xg_td_stats(u_int *n, u_int *sum, u_int *max)
+{
+	*n = *sum = *max = 0;
+	for (u_int s = 0; s < XG_TD_SLOTS; s++) {
+		const uintptr_t k = atomic_load_acq_ptr((volatile uintptr_t *)&xg_td[s].key);
+		u_int d;
+
+		if (k == 0)
+			continue;
+		d = ((s - (((u_int)(k >> 4) * 2654435761u) >> 20)) % XG_TD_SLOTS) + 1;
+		(*n)++;
+		*sum += d;
+		if (d > *max)
+			*max = d;
+	}
 }
 
 void
