@@ -1,5 +1,6 @@
 // Entrar e sair da tela cheia (botao verde): quadros que o XeGfx pos na tela em cada transicao, sem sudo.
-//   tela-cheia nativa [voltas=4] [vazia]   janela propria com barra lateral translucida (ou vazia e opaca), entra e sai sozinha
+//   tela-cheia nativa [voltas=4] [vazia] [sozinha]   janela propria com barra lateral translucida (ou vazia e opaca), entra e sai sozinha;
+//                                              sozinha = com os outros apps escondidos durante a medida
 //   entrega->tela: do WindowServer entregar o quadro ate ele estar no painel (GPU + vblank)
 //   tela-cheia vigia [segundos=40]   so observa: entre e saia da tela cheia em qualquer app; mede em volta de cada troca de espaco
 // Compilar: swiftc -O g15/medir/tela-cheia.swift -o tela-cheia
@@ -51,8 +52,11 @@ if modo == "vigia" {
   w.title = "Teste de tela cheia (fecha sozinho)"; w.collectionBehavior = .fullScreenPrimary
   let r = w.contentLayoutRect, raiz = NSView(frame: r), lado = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 220, height: r.height)); lado.blendingMode = .behindWindow; lado.material = .sidebar; lado.autoresizingMask = [.height]
   let tv = NSTextView(frame: NSRect(x: 220, y: 0, width: r.width - 220, height: r.height)); tv.string = String(repeating: "Texto de teste para a janela do G15. ", count: 250); tv.autoresizingMask = [.width, .height]
-  if arg.count > 3, arg[3] == "vazia" { raiz.wantsLayer = true; raiz.layer!.backgroundColor = NSColor.white.cgColor } else { raiz.addSubview(lado); raiz.addSubview(tv) }
-  w.contentView = raiz; w.makeKeyAndOrderFront(nil); app.activate(ignoringOtherApps: true); espera(2)
+  if arg.contains("vazia") { raiz.wantsLayer = true; raiz.layer!.backgroundColor = NSColor.white.cgColor } else { raiz.addSubview(lado); raiz.addSubview(tv) }
+  w.contentView = raiz; w.makeKeyAndOrderFront(nil); app.activate(ignoringOtherApps: true); espera(1)
+  // "sozinha": esconde os outros apps durante a medida e no fim mostra de volta so os que escondeu
+  let outros = arg.contains("sozinha") ? NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && !$0.isHidden && $0 != NSRunningApplication.current } : []
+  outros.forEach { $0.hide() }; defer { outros.forEach { $0.unhide() }; espera(1) }; espera(1.5)
   for i in 0..<(2 * (num == 0 ? 4 : num)) { let c0 = cpu(ws), e0 = eb(), k = trocas.count, f = feitas.count, a = CACurrentMediaTime(); fase(i % 2 == 0 ? "entrar" : "sair"); w.toggleFullScreen(nil); espera(4) { feitas.count > f }; fase("parado")
     let c1 = cpu(ws), e1 = eb(), t1 = CACurrentMediaTime(), n = max(1, e1[0] - e0[0])
     linha(i % 2 == 0 ? "entrar" : "sair", a, t1, String(format: " | durou %.2f s | WS %.0f%% | %.0f envios, %.0f objetos e %.2f ms de kernel por envio | espaco mudou em %@", feitas.count > f ? t1 - a : -1, (c1 - c0) / (t1 - a) * 100, n, (e1[1] - e0[1]) / n, (e1[2] - e0[2]) / n,

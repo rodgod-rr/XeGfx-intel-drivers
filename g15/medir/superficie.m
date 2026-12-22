@@ -1,0 +1,32 @@
+// Custo de GPU de desenhar uma janela inteira (1339x851) a partir de uma IOSurface (como as janelas dos apps) ou de uma
+// textura comum, num alvo comum ou IOSurface, em tamanho natural, um pouco reduzida, com e sem mistura.
+//   clang -O2 -fobjc-arc -framework Metal -framework Foundation -framework IOSurface g15/medir/superficie.m -o superficie && ./superficie
+#import <Metal/Metal.h>
+#import <IOSurface/IOSurface.h>
+enum { W = 1339, H = 851, N = 10, R = 12 };
+static id<MTLDevice> dev; static id<MTLCommandQueue> q;
+static id<MTLTexture> tex(int ios, MTLTextureUsage u) {
+  MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:W height:H mipmapped:NO]; d.usage = u;
+  if (!ios) { d.storageMode = MTLStorageModePrivate; return [dev newTextureWithDescriptor:d]; }
+  size_t bpr = IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, W * 4);
+  IOSurfaceRef s = IOSurfaceCreate((__bridge CFDictionaryRef)@{(id)kIOSurfaceWidth:@(W), (id)kIOSurfaceHeight:@(H), (id)kIOSurfaceBytesPerElement:@4, (id)kIOSurfaceBytesPerRow:@(bpr), (id)kIOSurfacePixelFormat:@((uint32_t)'BGRA')});
+  IOSurfaceLock(s, 0, NULL); uint32_t *p = IOSurfaceGetBaseAddress(s); for (size_t i = 0; i < bpr * H / 4; i++) p[i] = 0xff000000u | (uint32_t)(i * 2654435761u >> 8); IOSurfaceUnlock(s, 0, NULL);
+  return [dev newTextureWithDescriptor:d iosurface:s plane:0]; }
+static int cmp(const void *a, const void *b) { double x = *(double *)a, y = *(double *)b; return x < y ? -1 : x > y; }
+int main(void) { @autoreleasepool {
+  for (id<MTLDevice> d in MTLCopyAllDevices()) if ([d.name containsString:@"Intel"]) dev = d; if (!dev) return 1; q = [dev newCommandQueue]; NSError *e = nil;
+  id<MTLLibrary> lib = [dev newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal; struct O { float4 p [[position]]; float2 t; };"
+    "vertex O v(uint i [[vertex_id]], constant float &k [[buffer(0)]]) { float2 c = float2(i & 1, i >> 1); O o; o.p = float4((c * 2 - 1) * k, 0, 1); o.t = float2(c.x, 1 - c.y); return o; }"
+    "fragment float4 f(O o [[stage_in]], texture2d<float> t [[texture(0)]]) { constexpr sampler s(filter::linear); return t.sample(s, o.t); }" options:nil error:&e]; if (!lib) { NSLog(@"%@", e); return 1; }
+  id<MTLRenderPipelineState> ps[2]; for (int b = 0; b < 2; b++) { MTLRenderPipelineDescriptor *p = [MTLRenderPipelineDescriptor new]; p.vertexFunction = [lib newFunctionWithName:@"v"]; p.fragmentFunction = [lib newFunctionWithName:@"f"]; p.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+    if (b) { p.colorAttachments[0].blendingEnabled = YES; p.colorAttachments[0].destinationRGBBlendFactor = p.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha; }
+    ps[b] = [dev newRenderPipelineStateWithDescriptor:p error:&e]; if (!ps[b]) { NSLog(@"%@", e); return 1; } }
+  id<MTLTexture> src[2], dst[2]; for (int i = 0; i < 2; i++) { src[i] = tex(i, MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget); dst[i] = tex(i, MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget); }
+  { id<MTLCommandBuffer> c = [q commandBuffer]; id<MTLBlitCommandEncoder> b = [c blitCommandEncoder]; [b copyFromTexture:src[1] sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0) sourceSize:MTLSizeMake(W,H,1) toTexture:src[0] destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)]; [b endEncoding]; [c commit]; [c waitUntilCompleted]; }
+  printf("ms de GPU por passada de %dx%d (menor e mediana de %d envios de %d passadas)\n", W, H, R, N);
+  for (int s = 0; s < 2; s++) for (int d = 0; d < 2; d++) for (int z = 0; z < 2; z++) for (int b = 0; b < 2; b++) { double t[R]; float k = z ? 0.93f : 1.0f;
+    for (int r = 0; r < R; r++) @autoreleasepool { id<MTLCommandBuffer> c = [q commandBuffer];
+      for (int i = 0; i < N; i++) { MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor]; rp.colorAttachments[0].texture = dst[d]; rp.colorAttachments[0].loadAction = b ? MTLLoadActionLoad : MTLLoadActionClear; rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLRenderCommandEncoder> en = [c renderCommandEncoderWithDescriptor:rp]; [en setRenderPipelineState:ps[b]]; [en setVertexBytes:&k length:4 atIndex:0]; [en setFragmentTexture:src[s] atIndex:0]; [en drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4]; [en endEncoding]; }
+      [c commit]; [c waitUntilCompleted]; t[r] = (c.GPUEndTime - c.GPUStartTime) * 1000 / N; if (c.error) { NSLog(@"%@", c.error); return 1; } }
+    qsort(t, R, sizeof *t, cmp); printf("de %-9s para %-9s %-8s %-11s %6.2f %6.2f\n", s ? "IOSurface" : "comum", d ? "IOSurface" : "comum", z ? "reduzida" : "natural", b ? "com mistura" : "sem mistura", t[0], t[R / 2]); } } }
