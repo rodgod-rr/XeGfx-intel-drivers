@@ -8,8 +8,9 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 - **Chromium browsers (Brave, Chrome 159) fell back to software rendering** when the Intel GPU is the only one (issue #3): ANV made a
   temporary file for its state table, and the browser's GPU sandbox refuses that file, so no Vulkan device came up. The table
-  now lives in reserved memory. Reproduced on the G15 with Chrome 159 and checked with a Vulkan test under the same
-  refusals; not yet run in a browser with the fix.
+  now lives in reserved memory. Checked on the G15 with Chrome 159, sandbox on: compositing, WebGL, WebGPU and video
+  are accelerated on the Intel GPU. On this laptop with two GPUs, Chrome used to land on the NVIDIA GPU for the same reason; it now
+  takes the Intel one by itself.
 
 ## rodgod-rr 0.1.5 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
 
