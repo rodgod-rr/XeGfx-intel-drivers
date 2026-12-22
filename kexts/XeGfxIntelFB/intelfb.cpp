@@ -1639,18 +1639,23 @@ private:
     void hidpiAdopt() {
         if (!fBig) return;
         IOMemoryMap *to = fBigDev->map(kIOMapWriteCombineCache);
-        if (!to || !fGopMap) { if (to) to->release(); hidpiDrop(); return; }
+        if (!to) { hidpiDrop(); return; }
         bzero((void *)to->getVirtualAddress(), to->getLength());
-        for (uint32_t y = 0; y < fBasePi.activeHeight; y++)
+        // The boot driver may not know its aperture yet (it asks for a current mode that IOGraphics sets after this):
+        // the picture is then black until the first frame
+        const bool logo = fGopMap != nullptr;
+        for (uint32_t y = 0; logo && y < fBasePi.activeHeight; y++)
             bcopy((void *)(fGopMap->getVirtualAddress() + (uint64_t)y * fBasePi.bytesPerRow), (void *)(to->getVirtualAddress() + (uint64_t)y * fBigPitch), fBasePi.activeWidth * 4);
         __asm__ __volatile__("sfence" ::: "memory");
-        fGopMap->release(); fGopMap = to; fBasePi.bytesPerRow = fBigPitch;
+        if (fGopMap) fGopMap->release();
+        fGopMap = to; fBasePi.bytesPerRow = fBigPitch;
+        XIFBLOG("hidpi: new framebuffer adopted, pitch %u%s", fBigPitch, logo ? "" : ", without the boot picture");
     }
     void hidpiDrop() {
         unsigned n = 0; while (n < fSizes && fSize[n].w <= fSize[0].w) n++;
         fSizes = n; if (fBigDev) fBigDev->release(); fBigDev = nullptr;
         if (fBig) { fBig->complete(); fBig->release(); } fBig = nullptr;
-        note("XeFBHiDPI", "off: the firmware's framebuffer could not be read");
+        note("XeFBHiDPI", "off: the new framebuffer could not be mapped");
     }
     // the plane on our memory instead of the firmware's (thread context)
     bool bigShow() {
@@ -1910,6 +1915,7 @@ public:
         if (!l) return;
         IOLockLock(l);
         fFlipHold = on;
+        if (on && fFlipped && !fGopMap) gopMap();   // too early when modesOn() tried
         if (!on && fColOn) colourWrite();   // the pipe was off or changed mode
         const bool back = on && fFlipped;
         // With flips nobody has written there since boot, so it still held the boot logo with its bar half way. Black
