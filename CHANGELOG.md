@@ -20,14 +20,14 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   store by the memory (64 to 256 MB). `debug.xegfx_pages` now also counts what was allocated outside the store (`chunk_direct`, `page_single`).
 - **Less GPU work in WindowServer when a window leaves full screen** (three switches, off by default), bits in
   `/Library/GPUBundles/nvmtl-xe/xe-live`, read again every 250 ms. In a bench they give the same pixels in every test scene.
-  On the G15, with three windows behind, leaving full screen went from 33 to 41 frames/s with the first two on (median of 6 each), and nothing
-  looked wrong in that two-minute test. Longer use has not been tested.
+  On the G15, with three windows behind, leaving full screen went from 32 to 44 frames/s with the first two on (median of 6 each; longest
+  gap 75 to 42 ms). The third added no clear gain there. Longer use has not been tested.
   - `33554432`: a pass that clears a linear surface draws into a tiled image, copied into the surface at the end. A 1339x851 window with
     8 blended layers went from 7.2 to 3.0 ms.
   - `67108864`: a pass that samples its own target reads it behind a barrier, instead of a copy of the whole target. Those copies were 1.7 ms
     of the 12.6 ms a request took while leaving full screen.
   - `134217728`: a pass that clears a texture larger than its area clears only the part drawn since the last whole clear in the same command
-    buffer. In a bench the wait before such a pass went from 0.39 to 0.01 ms. Not run in WindowServer yet.
+    buffer. In a bench the wait before such a pass went from 0.39 to 0.01 ms.
 - **GPU time per render pass** (a diagnostic, does nothing unless asked): the request file can now name one process, a number of passes
   and `pixels`; each line also gives the draws, the shaded pixels, whether the target is loaded or cleared, and whether it is linear.
 
