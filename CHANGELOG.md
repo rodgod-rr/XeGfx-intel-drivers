@@ -36,7 +36,8 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 - **Shorter object lists** (off by default: `xe-live` bit 536870912 for WindowServer, `NVMTL_SHARE_MEM=1` for one process). Each
   submission lists every memory the process has allocated, and the kernel spends about 2.5 us on each. Small images and private
   buffers can now share 32 MB blocks, so nothing is left out of the list. In a bench with 150 textures: 68 to 28 objects a submission,
-  half the kernel time, same images. Not run in WindowServer yet. The pass profile now prints what the list is made of.
+  half the kernel time, same images. In WindowServer it does not help (133-190 objects a submission with it, 194 before): its list is
+  about 290 separate memories, most likely imported surfaces, which cannot share a block. Leave it off there. The pass profile now prints what the list is made of.
 - **Cheaper locks in the kernel**: finding the current thread, done on every lock, walked a chain of slots that grew with the number of
   threads (7 to 150 steps in a model of it); now 1 or 2. `debug.xegfx_threads` shows it. Not measured on a running system yet.
 - **Decoded video goes straight into the client's surface** (off by default: the file `/Library/GPUBundles/nvmtl-xe/video-direct`, or
