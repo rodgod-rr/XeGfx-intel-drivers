@@ -4968,7 +4968,8 @@ static void nvmtl_self_tex_barrier(nvk_cmdbuf *c)
 {
     // A draw that samples its own pass's attachment must see the earlier draws: Intel's render cache is not coherent
     // with the sampler, so without this WindowServer's software cursor read stale display pixels (a square trail).
-    if (!c->self_tex || !c->in_rp || !nvmtl_fbfetch_on()) return;
+    // WindowServer has framebuffer fetch off, so there this runs only for an encoder with no copy (nvmtl_self_live_on)
+    if (!c->self_tex || !c->in_rp || (!nvmtl_fbfetch_on() && !c->self_live)) return;
     VkMemoryBarrier mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT };
     pvkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                           VK_DEPENDENCY_BY_REGION_BIT, 1, &mb, 0, NULL, 0, NULL);
@@ -7464,7 +7465,7 @@ void nvmtl_vk_cmd_dispatch(nvk_cmdbuf *c, nvk_pipeline *p, uint32_t gx, uint32_t
         c->skipped++; return;
     }
     nvmtl_fx_note_dispatch(c, p);
-    pvkCmdDispatch(c->cb, gx, gy, gz);
+    c->pb_disp++; pvkCmdDispatch(c->cb, gx, gy, gz);
     nvmtl_order_barrier(c);
     nvmtl_dwit_mark(c, c->fx.total);
 }
@@ -8001,6 +8002,7 @@ int nvmtl_vk_cmd_begin_pass(nvk_cmdbuf *c, const nvk_pass *ps, nvk_pipeline *p)
               c->pt_w[c->pt_n] = ps->w; c->pt_h[c->pt_n] = ps->h; c->pt_f[c->pt_n] = ncol ? cf[0] : (p->has_depth ? 1000u + p->dfmt : 0u); c->pt_open = 1;
               memset(c->pt_fs[c->pt_n], 0, sizeof c->pt_fs[c->pt_n]);
               c->pt_draws[c->pt_n] = 0;
+              { const uint32_t bt[4] = { c->pb_copies, c->pb_kpx, c->pb_disp, c->pb_bars }; memcpy(c->pt_btw[c->pt_n], bt, sizeof bt); c->pb_copies = c->pb_kpx = c->pb_disp = c->pb_bars = 0; }
               c->pt_kind[c->pt_n] = (uint8_t)(((ps->load & NVMTL_LOAD_COLOUR(0)) ? 1 : 0) | (ncol && ps->col[0] && ps->col[0]->linear ? 2 : 0));
               if (!c->pt_n) c->pt_px = 0;
               if (!c->pt_n && nvmtl_pt_pixels()) {   // for the whole command buffer: every pass gets a query, so all are available
@@ -8012,7 +8014,7 @@ int nvmtl_vk_cmd_begin_pass(nvk_cmdbuf *c, const nvk_pass *ps, nvk_pipeline *p)
     atomic_fetch_add(&g_bars[NVMTL_BARS_PASS], 1);
     if (hzs && hz_nodep && nvmtl_hz_mode() == 1) nvmtl_hz_begin_rendering(c, ps, p, ncol, cf);
     else pvkCmdBeginRenderPass(c->cb, &rbi, VK_SUBPASS_CONTENTS_INLINE);
-    c->in_rp = 1; c->self_tex = 0;
+    c->in_rp = 1; c->self_tex = c->self_live;
     if (lsh) { c->lsh = lsh; c->lsh_dst = lsh_dst; }
     for (uint32_t i = 0; i < NVMTL_NCOL; i++) c->fetchview[i] = (i < ncol && cf[i]) ? ps->colview[i] : NULL;
     if (p->pipe) nvmtl_vk_cmd_bind_pipeline(c, p);
@@ -9075,9 +9077,10 @@ int nvmtl_vk_submit_finish(nvmtl_inflight *f)
             for (unsigned i = 0; pf && i < n; i++) {
                 const double gpu = (double)((r[2 * i + 1] - r[2 * i]) & mask) * us;
                 const double gap = i ? (double)((r[2 * i] - r[2 * i - 1]) & mask) * us : 0.0;
-                fprintf(pf, "cb %llu pass %u %ux%u fmt %u gpu_us %.1f gap_us %.1f fs %08x %08x %08x %08x draws %u load %u linear %u px %lld at_us %.1f\n", (unsigned long long)seq, i, c->pt_w[i], c->pt_h[i], c->pt_f[i], gpu, gap,
+                fprintf(pf, "cb %llu pass %u %ux%u fmt %u gpu_us %.1f gap_us %.1f fs %08x %08x %08x %08x draws %u load %u linear %u px %lld at_us %.1f btw copies %u kpx %u disp %u bars %u\n", (unsigned long long)seq, i, c->pt_w[i], c->pt_h[i], c->pt_f[i], gpu, gap,
                         c->pt_fs[i][0], c->pt_fs[i][1], c->pt_fs[i][2], c->pt_fs[i][3], c->pt_draws[i], c->pt_kind[i] & 1u, (c->pt_kind[i] >> 1) & 1u,
-                        havepx ? (long long)px[i] : -1ll, (double)(r[2 * i] & mask) * us);   // at_us: the GPU clock, wraps with the timestamp
+                        havepx ? (long long)px[i] : -1ll, (double)(r[2 * i] & mask) * us,   // at_us: the GPU clock, wraps with the timestamp
+                        c->pt_btw[i][0], c->pt_btw[i][1], c->pt_btw[i][2], c->pt_btw[i][3]);   // recorded between the pass before and this one
             }
             if (pf) fflush(pf);
         }
@@ -10174,7 +10177,7 @@ void nvmtl_vk_cmd_dispatch_indirect(nvk_cmdbuf *c, nvk_pipeline *p, nvk_buffer *
 
 void nvmtl_vk_cmd_barrier(nvk_cmdbuf *c)
 {
-    atomic_fetch_add(&g_bars[t_bar_site], 1); t_bar_site = NVMTL_BARS_LAYER;
+    c->pb_bars++; atomic_fetch_add(&g_bars[t_bar_site], 1); t_bar_site = NVMTL_BARS_LAYER;
     VkMemoryBarrier mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL,
         VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT };
     pvkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
@@ -11352,7 +11355,7 @@ int nvmtl_vk_cmd_copy_buffer_to_image_level_layer(nvk_cmdbuf *c, nvk_buffer *b, 
            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
     VkBufferImageCopy bic = { off, row_bytes / bpp * bw, 0, { nvmtl_copy_aspect(img), level, img->mtl_type == 7 ? 0u : layer, 1 },
                               { (int32_t)x, (int32_t)y, img->mtl_type == 7 ? (int32_t)layer : 0 }, { w, h, 1 } };
-    pvkCmdCopyBufferToImage(c->cb, (VkBuffer)b->buf, (VkImage)img->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bic);
+    c->pb_copies++; c->pb_kpx += w * h / 1000u; pvkCmdCopyBufferToImage(c->cb, (VkBuffer)b->buf, (VkImage)img->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bic);
     img_to(c, img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
     nvmtl_vk_cmd_barrier(c);
@@ -11382,7 +11385,7 @@ int nvmtl_vk_cmd_copy_image_to_buffer_level_layer(nvk_cmdbuf *c, nvk_image *img,
            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
     VkBufferImageCopy bic = { off, row_bytes / bpp * bw, 0, { nvmtl_copy_aspect(img), level, img->mtl_type == 7 ? 0u : layer, 1 },
                               { (int32_t)x, (int32_t)y, img->mtl_type == 7 ? (int32_t)layer : 0 }, { w, h, 1 } };
-    pvkCmdCopyImageToBuffer(c->cb, (VkImage)img->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, (VkBuffer)b->buf, 1, &bic);
+    c->pb_copies++; c->pb_kpx += w * h / 1000u; pvkCmdCopyImageToBuffer(c->cb, (VkImage)img->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, (VkBuffer)b->buf, 1, &bic);
     nvmtl_vk_cmd_barrier(c);
     return 0;
 }
@@ -12199,7 +12202,7 @@ int nvmtl_vk_cmd_copy_image_sub3(nvk_cmdbuf *c, nvk_image *src, uint32_t sl, uin
            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
     img_to(c, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
-    pvkCmdCopyImage(c->cb, (VkImage)src->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+    c->pb_copies++; c->pb_kpx += w * h / 1000u; pvkCmdCopyImage(c->cb, (VkImage)src->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                    (VkImage)dst->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, count, regions);
     img_to(c, dst, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);

@@ -53,6 +53,15 @@ static int nvmtl_self_snap_off(void) {
     static int env = -1; if (env < 0) { const char *e = getenv("NVMTL_NO_SELF_SNAP"); env = e && e[0] == '1'; }
     return env || (nvmtl_xe_live_mask_r(1) & 256);
 }
+// <wtl> xe-live bit 67108864 (WindowServer) or NVMTL_SELF_LIVE=1 (this process), off by default: a pass that samples its own target
+// reads the target itself from the first draw, behind the per-draw barrier, as it already does after a texture barrier. The copy
+// is of the whole target: on leaving full screen it was 3 or 4 copies of the 1920x1080 display a request, ~0.65 ms each, for
+// draws that cover less than a tenth of it.
+static int nvmtl_self_live_on(void) {
+    static int env = -1, ws; if (env < 0) { ws = getprogname() && !strcmp(getprogname(), "WindowServer"); const char *e = getenv("NVMTL_SELF_LIVE"); env = e && e[0] == '1'; }
+    return env || (ws && (nvmtl_xe_live_mask_r(1) & 67108864u));
+}
+// </wtl>
 // A private lock, not @synchronized on the object: the object is the app's (a command buffer, an encoder), and an app that
 // holds @synchronized on it while it waits for the scheduled handler deadlocked against the Metal HUD, which asks for the ID
 // from that handler (Unity games with MetalForceHudEnabled: Soulstone Survivors hung on a black screen at start).
@@ -4336,6 +4345,7 @@ static BOOL nvmtl_pixel_sampler_update(NSMutableDictionary *states, NSString *in
     if ((_pass.depth_store_options | _pass.stencil_store_options) & ~MTLStoreActionOptionCustomSamplePositions)
         return [self nvmtlSamplePositionError:@"sample positions: unknown depth/stencil store options"];
 
+    cb->_c.self_live = 0;
     if (!cb->_resources) cb->_resources = [NVMTLResSet new];
     uint32_t load = 0, w = UINT32_MAX, h = UINT32_MAX; BOOL any = NO;
     const uint32_t NL = d.renderTargetArrayLength > 1 ? (uint32_t)d.renderTargetArrayLength : 1u;
@@ -4727,11 +4737,12 @@ static NVMTLBuffer *nvmtl_bytes_ring(NVMTLCommandBuffer *cb, NSUInteger len, siz
         // <wtl> the copy is taken here, the first time THIS pass reads its target. Taken before every later pass of a
         // target that had read itself once, it was 73% of WindowServer's GPU time while scrolling (70 of 81 full-screen
         // passes never read it; ~590 us per 1920x1080 copy): 66 ms a request, 25 frames/s, against 13.6 ms and 60 without.
-        if (!_snap && !nt->_parent) [self nvmtlTakeSnap];
+        if (!_snap && !nt->_parent && !nvmtl_self_live_on()) [self nvmtlTakeSnap];
         // </wtl>
         if (_snap && !nt->_parent) { nt = _snap; if (i < NVMTL_SNAPSLOTS) _snapSlots[i >> 6] |= 1ull << (i & 63); }
         else { if (_cb->_c.lsh) [self nvmtlHzRestart:NO];   // what was drawn so far has to be in the target itself
-               _cb->_c.self_tex = 1; nvmtl_self_snap(_target->_parent ?: _target, YES); }
+               if (nvmtl_self_live_on()) _cb->_c.self_live = 1;
+               _cb->_c.self_tex = 1; if (!nvmtl_self_live_on()) nvmtl_self_snap(_target->_parent ?: _target, YES); }
     }
     { NVMTLTexture *rt = nt->_parent ? nt->_parent : nt; nvtrace("FTEX[%lu] %ux%u surf %u view %d", (unsigned long)i, [nt nvi]->w, [nt nvi]->h,
         rt->_surf ? (unsigned)IOSurfaceGetID(rt->_surf) : 0u, nt->_parent != nil); }

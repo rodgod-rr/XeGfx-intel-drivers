@@ -101,6 +101,8 @@ typedef struct { void *cb; void *fb; void *pool; void *dset[2]; void *depth_view
                  void *fcopyview[NVMTL_NCOL];   /* copies of the colour attachments, for fetch_copy pipelines */
                  void **fcp; unsigned nfcp, capfcp;   /* copy images this command buffer holds until it retires */
                  unsigned fetch_draw, topo;   /* the bound pipeline reads [[color(n)]] in this pass; last MTLPrimitiveType set */
+                 unsigned self_live;  /* this encoder reads its own target with no copy: a barrier before each draw, also after the pass is begun again */
+                 unsigned pb_copies, pb_kpx, pb_disp, pb_bars;   /* passtime: what was recorded since the last pass ended */
                  unsigned self_tex;   /* a texture bound in the open pass is also its colour attachment */
                  /* the last framebuffer fetch set made in this command buffer and what it points at: a draw whose pass
                     and mask are the same reuses it (Core Animation draws hundreds of fetch draws per pass) */
@@ -116,7 +118,7 @@ typedef struct { void *cb; void *fb; void *pool; void *dset[2]; void *depth_view
                  /* tiled stand-in of a linear target (nvmtl_lsh_*): the open pass's one with its real target, and all this command buffer holds */
                  void *lsh; void *lsh_dst; void *lshs[8]; unsigned nlshs;
                  /* passtime extras: draws, colour 0 (1 load, 2 linear memory), and a pipeline statistics pool for shaded pixels */
-                 uint32_t pt_draws[128]; uint8_t pt_kind[128]; void *pt_spool; uint8_t pt_px;
+                 uint32_t pt_draws[128], pt_btw[128][4]; uint8_t pt_kind[128]; void *pt_spool; uint8_t pt_px;
                  /* NVMTL_DISPATCH_TIME: per-dispatch timestamps, allocated on first use */
                  void *dt_pool; unsigned dt_n; struct nvmtl_dt_rec *dt;
                  void *counter_recording; unsigned counter_error;
