@@ -63,7 +63,7 @@ New:
 Laptops other than the G15:
 - **Screen stuck at the Apple logo with only the cursor moving** (issue #1): when the EDID has no detailed timing close to the measured
   rate, the timing now comes from the display hardware. Without one macOS never sent a frame. Confirmed on an Alder Lake
-  laptop (`46a8`); issue #2 (Tiger Lake `9a49`) looks the same and waits for a test. `-xeintelfbnopipetiming` turns it off.
+  laptop (`46a8`) and on a Tiger Lake one (`9a49`, issue #2). `-xeintelfbnopipetiming` turns it off.
 - **Firmware for every family** is in the kext: ADL-P/RPL-P, MTL/ARL and TGL/RKL (GuC 70.1.1, the version i915 asks for there)
   beside the one ADL-S and RPL-S use. The HuC also answers to the name Tiger and Rocket Lake ask for. No rebuild needed.
   Only the ADL-S/RPL-S one was tested with this build.

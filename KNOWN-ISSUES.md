@@ -16,8 +16,8 @@ As of 0.1.5. Seen on the G15 unless the row says otherwise.
 | Vision | Text recognition on the GPU is sometimes wrong. Cause not found. |
 | First start | Every update compiles the shaders again, so the first start after it can be slow. Also, the first time an app or web page draws something new, its shaders are translated and compiled, so it can take a few seconds and heat the CPU. After that they come from the disk caches. |
 | Signing | Release binaries are signed ad hoc. With AMFI fully on, the Metal plugin does not load and the screen may stay black. |
-| Testing | Only two machines are known to show a desktop with this driver: the Dell G15 5530 (`a78b`) and an ASUS Vivobook 15 X1504ZA (`46a8`). |
-| Tiger Lake | On an IdeaPad 5 (`9a49`, macOS 15.8.4) 0.1.3 stayed at the Apple logo ([#2](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/2)). 0.1.5 has a likely fix, not confirmed yet. |
+| Testing | Only three machines are known to show a desktop with this driver: the Dell G15 5530 (`a78b`), an ASUS Vivobook 15 X1504ZA (`46a8`) and a Lenovo IdeaPad 5 14ITL05 (`9a49`). |
+| Tiger Lake | 0.1.5 works on an IdeaPad 5 (`9a49`, macOS 15.8.4, [#2](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/2)). Its owner still reports long stalls, a Geekbench 6 Metal run that does not advance, glitches in Steam and a Memoji preview that does not update. |
 | Camera RAW | Developing a 60 MP photo takes longer on a 16 EU GPU than on the CPU (about 18 s against 12 s in our test). On the NVIDIA GPU, NullMoth's Metal plugin has the same code that crashed Preview; the fix here covers only the Intel GPU. |
 | HiDPI modes | Off by default. Sharper, but heavy for a 16 EU GPU. The first switch to one can take a moment to settle. |
 | Full screen | Electron and Chrome windows show the old size, or grey, for a moment when entering or leaving full screen. Chrome does the same with its GPU use off. |

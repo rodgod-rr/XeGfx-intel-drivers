@@ -117,7 +117,7 @@ video decoder ranks above NVIDIA's, so playing a video does not wake the NVIDIA 
 | Raptor Lake-HX `a78b` | **works on one machine** (Dell G15 5530, macOS 26) |
 | Meteor Lake, Arrow Lake | not tested here; [WTLIntelGfx reports](docs/README-WTLIntelGfx.md) working desktops |
 | Alder Lake-U `46a8` | works on one machine (ASUS Vivobook 15, macOS 26, [issue 1](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/1)) |
-| Tiger Lake `9a49` | on 0.1.3 the driver came up but the screen stayed at the boot logo ([issue 2](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/2)); a likely fix is in 0.1.5, waiting for a test |
+| Tiger Lake `9a49` | works on one machine since 0.1.5 (Lenovo IdeaPad 5 14ITL05, macOS 15.8.4, [issue 2](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/2)) |
 | Other Alder and Raptor Lake, Rocket Lake | not tested |
 
 A GPU is marked as working only after someone has run it. [Tell us about yours](CONTRIBUTING.md), also when it failed:
