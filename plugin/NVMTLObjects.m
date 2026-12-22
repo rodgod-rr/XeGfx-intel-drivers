@@ -8068,6 +8068,7 @@ static unsigned nvmtl_xe_live_mask_r(int raw) {
     return m;
 }
 static unsigned nvmtl_xe_live_raw(void) { return nvmtl_xe_live_mask_r(1); }
+unsigned nvmtl_xe_live_bits(void) { return nvmtl_xe_live_mask_r(1); }
 // The pre-pass copy of each target that was sampled inside its own pass, made the first time that happens.
 static NVMTLTexture *nvmtl_self_snap(NVMTLTexture *root, BOOL make) {
     static NSMapTable *map; static os_unfair_lock lk = OS_UNFAIR_LOCK_INIT;

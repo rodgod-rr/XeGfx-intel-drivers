@@ -2327,6 +2327,41 @@ static int nvmtl_vk_3d_slice_ok(VkFormat fmt, VkImageUsageFlags usage)
               (unsigned)fmt, (unsigned)usage, (int)r);
     return r == VK_SUCCESS;
 }
+// <wtl> ANV compresses a colour image (CCS) only if every format it may be viewed as can be compressed, and a mutable image that
+// does not name its formats may be viewed as any: so no 8, 16 or 32-bit colour image of this plugin was compressed. On this
+// generation every format of these sizes can be, except E5B9G9R9. An image with storage usage stays as it was: R32 views of it allow
+// atomics, which compressed memory does not carry. Off by default: xe-live bit 16384 (every process, images made from then on) or
+// NVMTL_CCS=1 (this process; 0 keeps it off).
+extern unsigned nvmtl_xe_live_bits(void);   // NVMTLObjects.m
+void nvlog_raw(const char *fmt, ...);
+static int nvmtl_ccs_on(void)
+{
+    static int env = -2;
+    if (env == -2) { const char *e = getenv("NVMTL_CCS"); env = e && *e ? e[0] == '1' : -1; }
+    return nvmtl_vk_vendor() == 0x8086 && (env >= 0 ? env : (nvmtl_xe_live_bits() & 16384u) != 0);
+}
+static int nvmtl_ccs_format_ok(uint32_t fmt, VkImageUsageFlags usage)
+{
+    static PFN_vkGetPhysicalDeviceFormatProperties gfp;
+    if (!gfp) gfp = (PFN_vkGetPhysicalDeviceFormatProperties)pvkGetInstanceProcAddr(g_inst, "vkGetPhysicalDeviceFormatProperties");
+    if (!gfp || fmt == VK_FORMAT_E5B9G9R9_UFLOAT_PACK32) return 0;
+    VkFormatProperties pp; memset(&pp, 0, sizeof pp); gfp(g_pdev, (VkFormat)fmt, &pp);
+    const VkFormatFeatureFlags need = nvmtl_vk_usage_features(usage);
+    return (pp.optimalTilingFeatures & need) == need;
+}
+static void nvmtl_ccs_formats(VkImageCreateInfo *ici, nvk_image *out)   // the list lives until this thread's next image
+{
+    static _Thread_local VkFormat list[32]; static _Thread_local VkImageFormatListCreateInfo fl;
+    const VkFormat *t = NULL; uint32_t n = 0; int self = 0;
+    if (ici->pNext || ici->samples != VK_SAMPLE_COUNT_1_BIT || (ici->usage & VK_IMAGE_USAGE_STORAGE_BIT) || out->bpp > 4 || out->bw > 1 || !nvmtl_ccs_on()) return;
+    const uint32_t tn = nvmtl_vk_view_group(out->bpp, &t);
+    for (uint32_t i = 0; i < tn; i++) if (nvmtl_ccs_format_ok(t[i], ici->usage)) { self |= t[i] == ici->format; list[n++] = t[i]; }
+    if (!self) return;
+    fl = (VkImageFormatListCreateInfo){ VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, NULL, n, list };
+    ici->pNext = &fl; out->ccs = 1;
+    static _Atomic int said; if (!atomic_exchange(&said, 1)) nvlog_raw("colour compression: on for 8, 16 and 32-bit images");
+}
+// </wtl>
 static void nvmtl_vk_image_mutable(VkImageCreateInfo *ici, nvk_image *out)
 {
     ici->flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
@@ -2360,6 +2395,8 @@ static int nvmtl_vk_view_guard(const nvk_image *img, uint32_t vkfmt, int a8, VkI
     if (img->vfl && !nvmtl_vk_view_listed(img, vkfmt)) {
         nvlog("%s: view format %u of a buffer texture (format %u, %u B) refused - its image's format list (mask 0x%x) does not carry it",
               who, vkfmt, img->fmt, img->bpp, img->vfl); return -1; }
+    if (img->ccs && !nvmtl_ccs_format_ok(vkfmt, (VkImageUsageFlags)img->usage)) {   // <wtl> not a format the image named </wtl>
+        nvlog_raw("%s: view format %u of a compressed format-%u image refused", who, vkfmt, img->fmt); return -1; }
     uint32_t bw = 1, bh = 1, bb = 0;
     if (img->bw > 1 && !nvmtl_vk_format_block(vkfmt, &bw, &bh, &bb) && levelCount != 1) {
         nvlog("%s: uncompressed view of a block-compressed image over %u levels refused (NVK allows 1)", who, levelCount); return -1; }
@@ -2882,6 +2919,7 @@ static int nvmtl_vk_image_create_typed_lifetime_body(uint32_t w, uint32_t h, uin
         VK_SHARING_MODE_EXCLUSIVE, 0, NULL, VK_IMAGE_LAYOUT_UNDEFINED };
     if (viewStorage) ici.flags |= VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
     nvmtl_vk_image_mutable(&ici, out);
+    nvmtl_ccs_formats(&ici, out);
     VKCK(nvmtl_opaque_CreateImage(g_dev, &ici, NULL, &out->img), "vkCreateImage");
     if (viewStorage && nvmtl_storage_view_add((VkImage)out->img, ici.usage | (nvmtl_fbfetch_on() ? VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT : 0))) {
         pvkDestroyImage(g_dev, (VkImage)out->img, NULL); out->img = NULL; return -1;

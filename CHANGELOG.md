@@ -46,6 +46,11 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   In WindowServer on the G15, with a video playing: the check found nothing missing in 5085 lists; then, two 9 s runs each, the kernel
   time per submission went from 402 to 275 us with it, and to 179 us with the shared blocks as well (180, 82 and 64 objects), no frame lost.
   The CPU use of WindowServer varied too much between runs to compare. Longer use has not been tested.
+- **Colour compression (CCS) for 8, 16 and 32-bit images** (off by default: `xe-live` bit 16384 for every process, images made from then on;
+  `NVMTL_CCS=1` for one process). The plugin made every image viewable in any format, and ANV then leaves it uncompressed; it now names the
+  formats. Images with shader write usage and heap images stay uncompressed. On the G15, same pixels in every bench: drawing a 4K R8 mask
+  3.2 to 1.8 ms, scaling 4K down to 1080p 1.07 to 0.90 ms, most other scenes within 4 %, and one window-sized blended pass slower
+  (0.23 to 0.27 ms). Not run in WindowServer or in apps yet.
 - **Cheaper locks in the kernel**: finding the current thread, done on every lock, walked a chain of slots that grew with the number of
   threads (7 to 150 steps in a model of it); now 1 or 2. `debug.xegfx_threads` shows it. Not measured on a running system yet.
 - **Decoded video goes straight into the client's surface** (off by default: the file `/Library/GPUBundles/nvmtl-xe/video-direct`, or
