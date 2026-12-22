@@ -44,6 +44,7 @@ Fixed:
 - Cursor: a cursor changing size (shake to locate) showed parts of old images (issue #1). Every image is now 256x256, goes
   to the half of the memory that is not on screen and is flushed from the CPU cache before it is shown.
 - The boot logo no longer shows for a moment when the refresh rate changes: the firmware's surface is cleared first.
+  The progress bar jumping back to half before the desktop is gone on the G15 too, probably for the same reason.
 - Camera RAW photos (Sony ARW and others) crashed Preview: the Metal plugin gave Core Image's RAW kernels their neighbours'
   parameter types. The translator also learned `llvm.copysign`, which the sharpening kernel uses. A 60 MP ARW now matches the
   CPU's picture at 56 dB.
