@@ -13,6 +13,10 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   XeGfxIntelFB off until NVRAM was cleared by hand, and XeGfx then counted a failed start of its own. Now a boot with it off that stays
   up 2 minutes (3 for XeGfx's own count) allows one more try at the next boot; a failed try keeps it off. The counting was tested outside the
   kernel (`g15/teste_guarda.cpp`); the recovery has not been run on a Mac.
+- **Test switch for smaller resolutions on Alder Lake-P/H** (issue #6), off by default and not run on that hardware: `debug.xefb_scaler_fix`
+  (or the boot-arg `xeintelfbscalerfix=<n>`) makes, while the picture is enlarged, up to three settings that Linux makes there: 1 underrun
+  recovery off, 2 programmed pipe slots, 4 plane slots; 7 is all. Each change of size now also records in `XeFBUnderrun` whether the
+  display ran out of data in the new size.
 - **Chromium browsers (Brave, Chrome 159) fell back to software rendering** when the Intel GPU is the only one (issue #3): ANV made a
   temporary file for its state table, and the browser's GPU sandbox refuses that file, so no Vulkan device came up. The table
   now lives in reserved memory. Checked on the G15 with Chrome 159, sandbox on: compositing, WebGL, WebGPU and video

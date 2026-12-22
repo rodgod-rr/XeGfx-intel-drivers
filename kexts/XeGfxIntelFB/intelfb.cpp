@@ -366,6 +366,17 @@ static const uint8_t xifbBlCurve[] = {
 #define XIFB_PS_VPHASE  0x68188
 #define XIFB_PS_HPHASE  0x68194
 #define XIFB_PS2_CTRL   0x68280
+#define XIFB_PIPE_ARB   0x70028
+#define XIFB_CHICKEN    0x70038
+// debug.xefb_scaler_fix (boot-arg xeintelfbscalerfix=<n>), display 13 only (Alder/Raptor Lake-P), 0 by default: settings i915
+// makes for every pipe there and the firmware may not, tried while the scaler enlarges the picture (issue 6: the lines slip
+// further to the right down the screen). They apply at the next change of size and are put back in the panel's own size.
+//   1  underrun recovery off (icl_set_pipe_chicken)
+//   2  the pipe uses the programmed memory slots (Wa_22012358565)
+//   4  one more slot for plane 1, as for any 32-bit picture (adlp_plane_ctl_arb_slots)
+#define XIFB_FIX_RECOVERY 1
+#define XIFB_FIX_PIPE_ARB 2
+#define XIFB_FIX_SLOTS    4
 // the scaler's initial phase for one axis (skl_scaler_calc_phase, sub 1)
 static uint32_t xifbPhase(uint32_t src, uint32_t dst)
 {
@@ -500,6 +511,8 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         const uint16_t d = fDevice & 0xfff0;
         return (fDevice & 0xff00) == 0x9a00 || (fDevice & 0xff00) == 0x4c00 || d == 0x4680 || d == 0x4690 || d == 0xa780;
     }
+    // Alder Lake-P/H/N and Raptor Lake-P/H/U
+    bool isDisplay13() const { const uint16_t f = fDevice & 0xff00; return (f == 0x4600 || f == 0xa700) && !isDisplay12(); }
     uint32_t rd(uint32_t o) { return fR[o / 4]; }
     void wr(uint32_t o, uint32_t v) { fR[o / 4] = v; }
     void waitFrame() { uint32_t a = rd(0x70040); for (int i = 0; i < 50 && rd(0x70040) == a; i++) IODelay(500); }
@@ -1298,7 +1311,7 @@ public:
     // framebuffer gone first its display sleep never completes: no lock screen, and a 30 s PM timeout at system sleep.
     // Going down from 2 therefore waits on a thread call for WindowServer's WSAA sleep, at most xefb_down_wait_ms;
     // PM gets an ack time now and the acknowledgement afterwards.
-    static int gDownWaitMs;
+    static int gDownWaitMs, gScalerFix;
     thread_call_t fDownCall = nullptr; unsigned long fDownOrd = 0; IOService *fDownDev = nullptr;
     volatile uint32_t fWsaa = 0; volatile bool fWsAsleep = false;
     uint32_t fDownWaits = 0, fDownTimeouts = 0, fDownLastMs = 0, fDownMaxMs = 0, fDownNow = 0;
@@ -1479,6 +1492,17 @@ private:
     }
     IODisplayModeID idOf(uint32_t m) const { return m ? (IODisplayModeID)(XIFB_MODE_ID + m) : fBase; }
     bool framesRun() { const uint32_t a = rd(0x70040); for (int i = 0; i < 120; i++) { if (rd(0x70040) - a >= 2) return true; IODelay(500); } return false; }
+    // see XIFB_FIX_*: the firmware's values are kept the first time and come back when the scaler goes off
+    uint32_t fFixOld[3] = {}; bool fFixed = false;
+    void scalerFix(bool scaled) {
+        const int v = scaled && isDisplay13() ? gScalerFix : 0;
+        if (!v && !fFixed) return;
+        if (!fFixed) { fFixOld[0] = rd(XIFB_CHICKEN); fFixOld[1] = rd(XIFB_PIPE_ARB); fFixOld[2] = rd(XIFB_P1_CTL) & (7u << 28); }
+        wr(XIFB_CHICKEN, fFixOld[0] | (v & XIFB_FIX_RECOVERY ? 1u << 30 : 0));
+        wr(XIFB_PIPE_ARB, fFixOld[1] | (v & XIFB_FIX_PIPE_ARB ? 1u << 13 : 0));
+        wr(XIFB_P1_CTL, (rd(XIFB_P1_CTL) & ~(7u << 28)) | (v & XIFB_FIX_SLOTS ? 1u << 28 : fFixOld[2]));   // armed by PLANE_SURF
+        fFixed = v != 0;
+    }
     // everything here latches at the next vertical blank, so it is written well before one, without interruption
     void modeProgram(uint32_t m) {
         const uint32_t W = fSize[0].w, H = fSize[0].h, w = fSize[m >> 4].w, h = fSize[m >> 4].h, vt = fRate[m & 15].vtot;
@@ -1490,6 +1514,7 @@ private:
         wr(XIFB_PS_POS, 0);
         wr(XIFB_PS_SIZE, w == W ? 0 : (W << 16) | H);             // arms the scaler
         wr(XIFB_P1_SIZE, ((h - 1) << 16) | (w - 1));
+        scalerFix(w != W);
         wr(XIFB_P1_SURF, rd(XIFB_P1_SURF));                       // arms the plane
         wr(XIFB_VBLANK, (rd(XIFB_VBLANK) & 0xffffu) | ((vt - 1) << 16));
         wr(XIFB_VTOTAL, ((vt - 1) << 16) | (H - 1));
@@ -1504,6 +1529,12 @@ private:
     void scalerNote(const char *when, uint32_t m) {
         note("XeFBScaler", "%s %ux%u: %s (source %08x plane %08x scaler %08x at %08x size %08x)", when, fSize[m >> 4].w, fSize[m >> 4].h,
              scalerOk(m) ? "ok" : "WRONG", rd(XIFB_PIPESRC), rd(XIFB_P1_SIZE), rd(XIFB_PS_CTRL), rd(XIFB_PS_POS), rd(XIFB_PS_SIZE));
+        // did the pipe run out of data in this size: the sticky bit is cleared, then read after a few frames
+        wr(XIFB_PIPE_STATUS, 1u << 31); (void)rd(XIFB_PIPE_STATUS);
+        for (int i = 0; i < 6; i++) waitFrame();
+        const uint32_t st = rd(XIFB_PIPE_STATUS);
+        note("XeFBUnderrun", "%ux%u: %s in 6 frames (status %08x recovery %08x arb %08x plane %08x fix %d)", fSize[m >> 4].w, fSize[m >> 4].h,
+             st >> 31 ? "OUT OF DATA" : "none", st, rd(XIFB_CHICKEN), rd(XIFB_PIPE_ARB), rd(XIFB_P1_CTL), fFixed ? gScalerFix : 0);
     }
     IOReturn modeSet(uint32_t m) {
         const uint32_t old = fMode;
@@ -2226,10 +2257,13 @@ public:
 OSDefineMetaClassAndStructors(XeGfxIntelFramebuffer, IONDRVFramebuffer)
 XeGfxIntelFramebuffer *XeGfxIntelFramebuffer::gFb;
 int XeGfxIntelFramebuffer::gDownWaitMs = 2000;
+int XeGfxIntelFramebuffer::gScalerFix = 0;
 int XeGfxIntelFramebuffer::gColSets, XeGfxIntelFramebuffer::gColFlags, XeGfxIntelFramebuffer::gColUs;
 SYSCTL_INT(_debug, OID_AUTO, xefb_colour_sets, CTLFLAG_RD | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gColSets, 0, "times the pipe's colour stages were set");
 SYSCTL_INT(_debug, OID_AUTO, xefb_colour_flags, CTLFLAG_RD | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gColFlags, 0, "in use: 1 linearization, 2 gamma, 4 matrix");
 SYSCTL_INT(_debug, OID_AUTO, xefb_colour_us, CTLFLAG_RD | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gColUs, 0, "last write of the colour stages, us");
+SYSCTL_INT(_debug, OID_AUTO, xefb_scaler_fix, CTLFLAG_RW | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gScalerFix, 0,
+           "display 13, at the next change of size: 1 underrun recovery off, 2 programmed pipe slots, 4 plane slots");
 SYSCTL_INT(_debug, OID_AUTO, xefb_down_wait_ms, CTLFLAG_RW | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gDownWaitMs, 0,
            "longest wait, ms, for WindowServer to blank the display before the framebuffer powers down (0: no wait)");
 int XeGfxIntelFramebuffer::powerCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
@@ -2295,6 +2329,8 @@ void XeGfxIntelFramebuffer::powerStart()
     gFb = this; fFwClkreq = rd(XIFB_CLKREQ); fFwDcpr2 = rd(XIFB_DCPR2); fFwWells = rd(XIFB_PWR_DRIVER);
     sysctl_register_oid(&sysctl__debug_xefb_power); sysctl_register_oid(&sysctl__debug_xefb_power_info); sysctl_register_oid(&sysctl__debug_xefb_reg);
     sysctl_register_oid(&sysctl__debug_xefb_sleep_info); sysctl_register_oid(&sysctl__debug_xefb_panel_test);
+    PE_parse_boot_argn("xeintelfbscalerfix", &gScalerFix, sizeof gScalerFix);
+    sysctl_register_oid(&sysctl__debug_xefb_scaler_fix);
     sysctl_register_oid(&sysctl__debug_xefb_down_wait_ms);
     sysctl_register_oid(&sysctl__debug_xefb_colour_sets); sysctl_register_oid(&sysctl__debug_xefb_colour_flags); sysctl_register_oid(&sysctl__debug_xefb_colour_us);
     uint32_t v = 0;
