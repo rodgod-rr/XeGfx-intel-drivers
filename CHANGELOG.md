@@ -11,7 +11,8 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   of each draw that way, so whole draws disappeared. On Intel such a buffer can now start at any byte. In Chromium 126 on OpenGL, the version
   Steam uses, a page of 32 drawings had 7 to 10 missing in every photo and now has none, and the Steam store with a video preview open while
   scrolling is clean. In a bench of 1, 2, 4, 8 and 16-byte elements, 110 of 140 buffer positions gave wrong data before, 0 now. Confirmed
-  in Steam itself on the G15.
+  in Steam itself on the G15. The same limit kept a Memoji preview on its default shape: in a bench on the G15 eight changes of head shape
+  gave eight identical pictures with the old limit and follow the change with the fix (3 of 3 runs each). Not yet confirmed on `9a49`.
 - **Core ML and Vision can stay on the Intel GPU** (off by default: the file `/Library/GPUBundles/nvmtl-xe/ml-on-intel`; apps read it when
   they start). With a second GPU, Apple's `MPSGetPreferredDevice` always takes the one that is not low-power, so the models woke the NVIDIA
   GPU even when the app asked for Intel. Checked with the real function on the G15: with the switch it returns the Intel GPU, and apps still

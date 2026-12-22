@@ -1,0 +1,10 @@
+// Memoji: troca de forma e 6 fotos seguidas; mostra se o rosto sai sem luz (0.65/0.397) ou certo (1.09/0.793). Uso: memoji-forma <pasta> <pausa>
+#import <AppKit/AppKit.h>
+#import <Metal/Metal.h>
+#import <dlfcn.h>
+@interface NSObject (P) + (id)neutralMemoji; - (void)setAvatar:(id)a; - (id)imageWithSize:(CGSize)s scale:(double)k options:(id)o; + (NSArray *)availablePresetsForCategory:(long)c; - (void)setPreset:(id)p forCategory:(long)c animated:(BOOL)a; + (NSArray *)colorPresetsForCategory:(long)c; - (void)setColorPreset:(id)p forCategory:(long)c; @end
+static void luz(id b, const char *n, NSString *arq) { NSImage *i = [b imageWithSize:CGSizeMake(200, 200) scale:1 options:nil]; NSBitmapImageRep *r = [NSBitmapImageRep imageRepWithData:i.TIFFRepresentation]; if (arq) [[r representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:arq atomically:YES];
+  double s = 0, q = 0; int k = 0; for (int y = 30; y < 60; y++) for (int x = 60; x < 140; x++) { NSColor *c = [r colorAtX:x y:y]; double l = c.redComponent + c.greenComponent; s += l; q += l * l; k++; } s /= k; printf(" %s %.2f/%.3f", n, s, sqrt(MAX(0, q / k - s * s))); }
+int main(int c, char **v) { @autoreleasepool { dlopen("/System/Library/PrivateFrameworks/AvatarKit.framework/AvatarKit", RTLD_NOW); id b = [NSClassFromString(@"AVTSnapshotBuilder") new], m = [NSClassFromString(@"AVTMemoji") neutralMemoji]; [b setAvatar:m]; NSString *d = @(v[1]); NSArray *p = [NSClassFromString(@"AVTPreset") colorPresetsForCategory:0];
+  for (int i = 0; i < 3; i++) luz(b, "n", nil); long cat[] = { 0, 1, 1, 4 }; int qual[] = { 9, 30, 70, 20 }; double pausa = c > 2 ? atof(v[2]) : 0;
+  for (int k = 0; k < 4; k++) { NSArray *f = [NSClassFromString(@"AVTPreset") availablePresetsForCategory:cat[k]]; [m setPreset:f[qual[k]] forCategory:cat[k] animated:NO]; if (pausa > 0) [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:pausa]]; printf(" |"); for (int i = 0; i < 6; i++) luz(b, "", [d stringByAppendingFormat:@"/k%d%d.png", k, i]); } puts(""); } }
