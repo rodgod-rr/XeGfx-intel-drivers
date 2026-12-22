@@ -26,10 +26,11 @@ Booted on the G15 on 2026-12-21 in hybrid mode, in discrete-only mode, and back 
   - Discord 2.0 (`path_tile_vertex`): a `float2` read of a local struct of two ints. Tested on an equivalent shader, not in
     Discord itself.
 - H.264 and HEVC (8 and 10 bit) encoding on the Intel video engine, as VideoToolbox encoders. Booted on the G15.
-- In the kexts, off by default and not tried on a panel yet:
+- Off by default:
   - `xeintelfbhidpi=1` (off by default): desktops larger than the panel, for HiDPI modes. The pipe's scaler shrinks them; the
-    display clock is raised with the panel off, as i915 does, and the watermarks follow the mode.
+    display clock is raised with the panel off, as i915 does, and the watermarks follow the mode. Not booted yet.
   - `xegfxagdc_fbcapex=7` (off by default): the pipe applies the matrix, gamma and linearization of the display transaction.
+    Booted on the G15: macOS sends the gamma table, Night Shift included, and it survives display sleep.
 - Switches to measure, both off by default: `debug.xeaccel_boost=1` raises the GPU's minimum clock while WindowServer's
   composites are late (4 ms or more) and lowers it 200 ms after the last one; `debug.xegfx_agdc_bgra=1` (boot-arg
   `xegfxagdc_bgra=1`) tells CoreDisplay that the plane shows BGRA, which should save a full-screen pass per frame.
