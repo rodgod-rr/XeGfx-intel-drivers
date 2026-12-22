@@ -199,6 +199,10 @@ XeGfxResident::callPlatformFunction(const OSSymbol *name, bool wait, void *p1, v
 		    xg_i915_gt_min((unsigned int)(uintptr_t)p1, (unsigned int *)p2, (unsigned int *)p3);
 		return kIOReturnSuccess;
 	}
+	/* "xgBusy" (u64 *now_ns, u64 busy_ns[5], u64 *mem): engine busy time, for XeGfxAccel's utilization */
+	if (name && name->isEqualTo("xgBusy") && p1 && p2 && p3)
+		return !gRunning && gStage >= 4 && xg_i915_busy((unsigned long long *)p1, (unsigned long long *)p2, (unsigned long long *)p3) == 0 ?
+		    kIOReturnSuccess : kIOReturnNotReady;
 	/* "xgVblank" (void (*fn)(void *), void *arg, int on): pipe A's vblank interrupt for XeGfxIntelFB */
 	if (name && name->isEqualTo("xgVblank"))
 		return xg_vblank_set((void (*)(void *))p1, p2, (int)(uintptr_t)p3) == 0 ? kIOReturnSuccess : kIOReturnNotReady;
@@ -1161,6 +1165,21 @@ xegfx_freq_set_sysctl(struct sysctl_oid *, void *arg1, int, struct sysctl_req *r
 		return EINVAL;
 	return xg_i915_set_freq((int)(uintptr_t)arg1, (unsigned int)v) ? EINVAL : 0;
 }
+static int
+xegfx_busy_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+	char b[224];
+	unsigned long long now = 0, t[5] = {}, mem = 0;
+
+	if (gRunning || gStage < 4 || xg_i915_busy(&now, t, &mem) != 0)
+		snprintf(b, sizeof(b), "i915 not attached");
+	else
+		snprintf(b, sizeof(b), "now %llu render %llu copy %llu video %llu enhance %llu compute %llu mem %llu", now, t[0], t[1], t[2],
+		    t[3], t[4], mem);
+	return SYSCTL_OUT(req, b, strlen(b) + 1);
+}
+SYSCTL_PROC(_debug, OID_AUTO, xegfx_busy, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, xegfx_busy_sysctl, "A",
+    "ns each kind of GPU engine was busy since boot, and bytes of unpinned GPU memory");
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_freq, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, xegfx_freq_sysctl, "A",
     "GPU frequencies in MHz, as Linux's gt_*_freq_mhz files");
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_freq_min, CTLTYPE_INT | CTLFLAG_WR | CTLFLAG_LOCKED, (void *)0, 0, xegfx_freq_set_sysctl, "I",
@@ -1281,7 +1300,7 @@ static struct sysctl_oid *const gOids[] = {
 	&sysctl__debug_xegfx_spin,
 	&sysctl__debug_xegfx_eb,
 	&sysctl__debug_xegfx_pages, &sysctl__debug_xegfx_threads, &sysctl__debug_xegfx_vm_chunk, &sysctl__debug_xegfx_vm_pool, &sysctl__debug_xegfx_vm_guard,
-	&sysctl__debug_xegfx_freq, &sysctl__debug_xegfx_freq_min, &sysctl__debug_xegfx_freq_max, &sysctl__debug_xegfx_freq_boost,
+	&sysctl__debug_xegfx_busy, &sysctl__debug_xegfx_freq, &sysctl__debug_xegfx_freq_min, &sysctl__debug_xegfx_freq_max, &sysctl__debug_xegfx_freq_boost,
 };
 
 /* Linux's struct va_format, the argument of "%pV" */

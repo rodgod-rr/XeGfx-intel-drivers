@@ -336,6 +336,37 @@ xg_i915_freq(char *buf, unsigned long len)
 	return (0);
 }
 
+/* Time each kind of engine was busy since boot, from the GuC's own accounting (what intel_gpu_top shows). A sleeping GPU is
+ * not woken: its counters do not move. busy_ns: render, copy, video, video enhance, compute. mem = pages held by GEM objects
+ * that are not pinned (i915's shrinker count), in bytes. */
+int
+xg_i915_busy(unsigned long long *now_ns, unsigned long long busy_ns[5], unsigned long long *mem)
+{
+	struct drm_i915_private *i915;
+	struct intel_engine_cs *engine;
+	enum intel_engine_id id;
+	struct pci_dev *pdev;
+	struct intel_gt *gt;
+	unsigned int i;
+	ktime_t now;
+
+	if ((i915 = xg_i915_find(&pdev)) == NULL)
+		return (-ENODEV);
+	memset(busy_ns, 0, 5 * sizeof(*busy_ns));
+	for_each_gt(gt, i915, i)
+		for_each_engine(engine, gt, id) {
+			static const signed char slot[] = { [RENDER_CLASS] = 0, [COPY_ENGINE_CLASS] = 1, [VIDEO_DECODE_CLASS] = 2,
+			    [VIDEO_ENHANCEMENT_CLASS] = 3, [COMPUTE_CLASS] = 4 };
+
+			if (engine->class < ARRAY_SIZE(slot) && engine->class != OTHER_CLASS && intel_engine_supports_stats(engine))
+				busy_ns[slot[engine->class]] += ktime_to_ns(intel_engine_get_busy_time(engine, &now));
+		}
+	*now_ns = ktime_to_ns(ktime_get());
+	*mem = READ_ONCE(i915->mm.shrink_memory);
+	pci_dev_put(pdev);
+	return (0);
+}
+
 /* XeGfxAccel's floor while the desktop's frames are late: mhz 0 only reads. *was = the minimum before, *top = RP0 (MHz) */
 int
 xg_i915_gt_min(unsigned int mhz, unsigned int *was, unsigned int *top)

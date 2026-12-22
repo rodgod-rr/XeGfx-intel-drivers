@@ -549,6 +549,11 @@ public:
     int                 fTempC      = 0;
     UInt32              fTempFails  = 0;
     bool                fTempLogged = false;
+#ifdef NMX_XEGFX
+    IOService          *fUtilSrc    = nullptr;   // XeGfx's resident service, kept for the boot
+    unsigned            fUtilTick   = 0, fUtilPct[5] = {};
+    unsigned long long  fUtilNow    = 0, fUtilBusy[5] = {};
+#endif
     IONotifier *fFBNote = nullptr;
     IONotifier *fIntelNote = nullptr;
     IONotifier *fBootNote = nullptr;   // NMX_XEGFX: Apple's boot framebuffer on the iGPU
@@ -1223,7 +1228,11 @@ public:
             fTempTimer->release(); fTempTimer = nullptr; return;
         }
         fTempTimer->setTimeoutMS(kNvTempFirstMs);
+#ifdef NMX_XEGFX
+        ALOG("utilization: GPU busy time from XeGfx, published every %u ms", kNvTempIntervalMs);
+#else
         ALOG("temperature: will read TSENS 0x%05x every %u ms", kNvTsensOffset, kNvTempIntervalMs);
+#endif
     }
 
     void stopTemperature() {
@@ -1246,6 +1255,43 @@ public:
         if (me->fTempTimer) me->fTempTimer->setTimeoutMS(kNvTempIntervalMs);
     }
 
+#ifdef NMX_XEGFX
+    // The Intel GPU has no TSENS register; this timer publishes how busy the GPU is instead, under the names activity
+    // monitors read. The figure covers about 1 s; in between, the last one goes back if the family replaced the dictionary.
+    void sampleTemperature() {
+        unsigned long long now = 0, busy[5] = {}, mem = 0;
+        if (!fUtilSrc)
+            if (OSDictionary *m = serviceMatching("XeGfxResident")) { fUtilSrc = copyMatchingService(m); m->release(); }
+        const OSSymbol *fn = fUtilSrc ? OSSymbol::withCStringNoCopy("xgBusy") : nullptr;
+        if (!fn) return;
+        if (++fUtilTick >= 4 || !fUtilNow) {
+            fUtilTick = 0;
+            if (fUtilSrc->callPlatformFunction(fn, false, &now, busy, &mem, nullptr) == kIOReturnSuccess) {
+                if (fUtilNow && now > fUtilNow)
+                    for (unsigned i = 0; i < 5; i++) {
+                        const unsigned long long d = busy[i] > fUtilBusy[i] ? (busy[i] - fUtilBusy[i]) * 100 / (now - fUtilNow) : 0;
+                        fUtilPct[i] = d > 100 ? 100 : (unsigned)d;
+                    }
+                fUtilNow = now;
+                for (unsigned i = 0; i < 5; i++) fUtilBusy[i] = busy[i];
+            }
+        }
+        fn->release();
+        unsigned dev = 0;
+        for (unsigned i = 0; i < 5; i++) if (fUtilPct[i] > dev) dev = fUtilPct[i];
+        OSDictionary *cur = OSDynamicCast(OSDictionary, getProperty("PerformanceStatistics"));
+        OSNumber *old = cur ? OSDynamicCast(OSNumber, cur->getObject("Device Utilization %")) : nullptr;
+        if (old && fUtilTick) return;
+        OSDictionary *d = cur ? OSDynamicCast(OSDictionary, cur->copyCollection()) : OSDictionary::withCapacity(8);
+        if (!d) return;
+        const struct { const char *key; unsigned v; } k[] = { {"Device Utilization %", dev},
+            {"Renderer Utilization %", fUtilPct[0] > fUtilPct[4] ? fUtilPct[0] : fUtilPct[4]},
+            {"GPU Video Engine Utilization %", fUtilPct[2] > fUtilPct[3] ? fUtilPct[2] : fUtilPct[3]} };
+        for (const auto &e : k) if (OSNumber *n = OSNumber::withNumber((unsigned long long)e.v, 32)) { d->setObject(e.key, n); n->release(); }
+        setProperty("PerformanceStatistics", d);
+        d->release();
+    }
+#else
     void sampleTemperature() {
         if (!fTempRegs) {
             fTempMap = fPCI->mapDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0, 0);
@@ -1268,6 +1314,7 @@ public:
         fTempC = (int)val;
         publishTemperature((unsigned)fTempC);
     }
+#endif
 
     // Read-copy-modify-write: the family keeps 70-odd keys in this dictionary and replaces it
     // wholesale every 0.25-2 s, so the copy is taken from whatever is in it at this moment.

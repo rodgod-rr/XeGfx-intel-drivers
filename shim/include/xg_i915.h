@@ -45,6 +45,7 @@ int xg_i915_gtawake(int level);
 /* Linux's gt_*_freq_mhz sysfs files: a one-line report, and writes to min (0), max (1) or boost (2), in MHz */
 int xg_i915_freq(char *buf, unsigned long len);
 int xg_i915_set_freq(int which, unsigned int mhz);
+int xg_i915_busy(unsigned long long *now_ns, unsigned long long busy_ns[5], unsigned long long *mem);
 int xg_i915_gt_min(unsigned int mhz, unsigned int *was, unsigned int *top);
 /* one kernel-context request per uabi engine, each waited for at most timeout_ms; sleeps */
 int xg_i915_exec(struct xg_i915_exec *ex, int timeout_ms);
