@@ -28,7 +28,8 @@ Booted on the G15 on 2026-12-21 in hybrid mode, in discrete-only mode, and back 
 - H.264 and HEVC (8 and 10 bit) encoding on the Intel video engine, as VideoToolbox encoders. Booted on the G15.
 - Boot stopped at the logo: arming the display pipe took the accelerator's lock before the framebuffer controller's gate,
   WindowServer's `open()` the other way round. It needed the arming to fall inside `open()`, so it was rare; the longer
-  `open()` with `xeintelfbhidpi=1` hit it. The gate now comes first. Built, not booted yet.
+  `open()` with `xeintelfbhidpi=1` hit it. The gate now comes first. Booted on the G15 with the
+  arming inside `open()`.
 - Off by default:
   - `xeintelfbhidpi=1` (off by default): desktops larger than the panel, for HiDPI modes. The pipe's scaler shrinks them; the
     display clock is raised with the panel off, as i915 does, and the watermarks follow the mode. Not booted yet.
