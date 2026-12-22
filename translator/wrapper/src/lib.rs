@@ -111,7 +111,7 @@ pub extern "C" fn nvmtl_translate_set_kernel_stage_in(words: *const u32, count: 
             28 => F::Float, 29 => F::Float2, 30 => F::Float3, 31 => F::Float4,
             32 => F::Int, 33 => F::Int2, 34 => F::Int3, 35 => F::Int4,
             36 => F::UInt, 37 => F::UInt2, 38 => F::UInt3, 39 => F::UInt4,
-            _ => return 0,
+            f => match F::packed(f) { Some(f) => f, None => return 0 },
         };
         out.attributes[i] = Some(StageInAttribute { attribute, buffer_index, offset, format });
     }

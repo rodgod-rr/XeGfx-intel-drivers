@@ -2422,6 +2422,85 @@ mod tests {
     }
 }
 
+/// One stage-in value of an 8- or 16-bit format. Each component is cut out of the word that holds it, so any stride that keeps
+/// the components aligned to their own size works. Integers reach 16- and 32-bit shader parameters; normalized ones are floats.
+#[allow(clippy::too_many_arguments)]
+fn packed_stage_in(
+    ctx: &mut Ctx,
+    loads: &mut Vec<Instruction>,
+    var: Word,
+    value_ty: Word,
+    element: Word,
+    attribute: crate::passes::StageInAttribute,
+    layout: crate::passes::StageInLayout,
+    (bits, count, signed, normalized): (u32, u32, bool, bool),
+) -> Result<Word, String> {
+    use crate::passes::air_calls::GLSLstd450;
+    let (uint_ty, sint_ty, float_ty) = (ctx.ty_uint(), ctx.ty_sint(), ctx.ty_float());
+    let emit = |ctx: &mut Ctx, loads: &mut Vec<Instruction>, op: Op, ty: Word, operands: Vec<Operand>| {
+        let id = ctx.module.fresh_id();
+        loads.push(Instruction::new(op, Some(ty), Some(id), operands));
+        id
+    };
+    let (element_ty, lanes) = scalar_or_vector_component_live(ctx, value_ty)
+        .ok_or_else(|| format!("kernel stage_in attribute {} has a parameter type that is not a scalar or vector", attribute.attribute))?;
+    let want_float = element_ty == float_ty;
+    if want_float != normalized {
+        return Err(format!("kernel stage_in attribute {} is {:?} but the shader takes {}", attribute.attribute, attribute.format, if want_float { "floats" } else { "integers" }));
+    }
+    if layout.stride % (bits / 8) != 0 || attribute.offset % (bits / 8) != 0 {
+        return Err(format!("kernel stage_in attribute {}: components are not aligned", attribute.attribute));
+    }
+    let id = Operand::IdRef;
+    let stride = ctx.const_uint(layout.stride);
+    let start = emit(ctx, loads, Op::IMul, uint_ty, vec![id(element), id(stride)]);
+    let ptr_ty = ctx.ty_ptr(StorageClass::StorageBuffer, uint_ty);
+    let (zero, two, three) = (ctx.const_uint(0), ctx.const_uint(2), ctx.const_uint(3));
+    let width = ctx.const_uint(bits);
+    let wanted = lanes.unwrap_or(1);
+    let mut components = Vec::new();
+    for lane in 0..wanted {
+        if lane >= count {
+            let fill = u32::from(lane == 3);
+            components.push(if want_float { ctx.const_float(fill as f32) } else { ctx.const_int_of(element_ty, fill as _) });
+            continue;
+        }
+        let at = ctx.const_uint(attribute.offset + lane * bits / 8);
+        let byte = emit(ctx, loads, Op::IAdd, uint_ty, vec![id(start), id(at)]);
+        let index = emit(ctx, loads, Op::ShiftRightLogical, uint_ty, vec![id(byte), id(two)]);
+        let pointer = emit(ctx, loads, Op::AccessChain, ptr_ty, vec![id(var), id(zero), id(index)]);
+        let word = emit(ctx, loads, Op::Load, uint_ty, vec![id(pointer)]);
+        let rest = emit(ctx, loads, Op::BitwiseAnd, uint_ty, vec![id(byte), id(three)]);
+        let shift = emit(ctx, loads, Op::ShiftLeftLogical, uint_ty, vec![id(rest), id(three)]);
+        let raw = if signed {
+            let word = emit(ctx, loads, Op::Bitcast, sint_ty, vec![id(word)]);
+            emit(ctx, loads, Op::BitFieldSExtract, sint_ty, vec![id(word), id(shift), id(width)])
+        } else {
+            emit(ctx, loads, Op::BitFieldUExtract, uint_ty, vec![id(word), id(shift), id(width)])
+        };
+        components.push(if normalized {
+            let value = emit(ctx, loads, if signed { Op::ConvertSToF } else { Op::ConvertUToF }, float_ty, vec![id(raw)]);
+            let max = ctx.const_float(((1u32 << (bits - u32::from(signed))) - 1) as f32);
+            let scaled = emit(ctx, loads, Op::FDiv, float_ty, vec![id(value), id(max)]);
+            if signed {
+                let (ext, low) = (ctx.glsl(), ctx.const_float(-1.0));
+                emit(ctx, loads, Op::ExtInst, float_ty, vec![id(ext), Operand::LiteralExtInstInteger(GLSLstd450::FMax as u32), id(scaled), id(low)])
+            } else {
+                scaled
+            }
+        } else if element_ty == uint_ty || element_ty == sint_ty {
+            if (element_ty == sint_ty) == signed { raw } else { emit(ctx, loads, Op::Bitcast, element_ty, vec![id(raw)]) }
+        } else {
+            // a 16-bit parameter (ushort3 in the shader): the value fits, so the narrowing keeps it
+            emit(ctx, loads, if signed { Op::SConvert } else { Op::UConvert }, element_ty, vec![id(raw)])
+        });
+    }
+    if lanes.is_none() {
+        return Ok(components[0]);
+    }
+    Ok(emit(ctx, loads, Op::CompositeConstruct, value_ty, components.into_iter().map(Operand::IdRef).collect()))
+}
+
 /// The value of one kernel stage-in attribute for the invocation: the words of its element, read from the application's
 /// buffer at `element * stride + offset` and converted from the attribute format to the parameter's type. A lane the
 /// format lacks is 0, and a missing fourth lane is 1, as Metal fills a vertex-style fetch.
@@ -2466,6 +2545,12 @@ fn load_stage_in_attribute(
             }
         }
     };
+    if let F::Packed { bits, count, signed, normalized } = attribute.format {
+        return packed_stage_in(ctx, loads, var, value_ty, element, attribute, layout, (u32::from(bits), u32::from(count), signed, normalized));
+    }
+    if layout.stride % 4 != 0 || attribute.offset % 4 != 0 {
+        return Err(format!("kernel stage_in attribute {}: stride {} and offset {} are not multiples of 4", attribute.attribute, layout.stride, attribute.offset));
+    }
     let stride_words = ctx.const_uint(layout.stride / 4);
     let scaled = emit(ctx, loads, Op::IMul, uint_ty, vec![Operand::IdRef(element), Operand::IdRef(stride_words)]);
     let offset_words = ctx.const_uint(attribute.offset / 4);
@@ -2551,6 +2636,7 @@ fn load_stage_in_attribute(
                 components.push(emit(ctx, loads, Op::CompositeExtract, float_ty, vec![Operand::IdRef(quad), Operand::LiteralBit32(lane)]));
             }
         }
+        F::Packed { .. } => unreachable!("read above"),
     }
     let wanted = lanes.unwrap_or(1) as usize;
     while components.len() < wanted {

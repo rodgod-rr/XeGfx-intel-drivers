@@ -43,11 +43,25 @@ pub enum StageInFormat {
     Half3,
     Half4,
     UChar4Normalized,
+    /// The 8- and 16-bit formats: `count` components of `bits` each.
+    Packed { bits: u8, count: u8, signed: bool, normalized: bool },
 }
 
 impl StageInFormat {
+    /// `MTLAttributeFormat` 1 to 24 (vectors) and 45 to 52 (scalars); 9 keeps its own case above.
+    pub fn packed(metal: u32) -> Option<Self> {
+        let (bits, count, kind) = match metal {
+            1..=12 => (8, 2 + (metal - 1) % 3, (metal - 1) / 3),
+            13..=24 => (16, 2 + (metal - 13) % 3, (metal - 13) / 3),
+            45..=48 => (8, 1, metal - 45),
+            49..=52 => (16, 1, metal - 49),
+            _ => return None,
+        };
+        Some(Self::Packed { bits, count: count as u8, signed: kind % 2 == 1, normalized: kind >= 2 })
+    }
     pub fn bytes(self) -> u32 {
         match self {
+            Self::Packed { bits, count, .. } => u32::from(bits) / 8 * u32::from(count),
             Self::Half => 2,
             Self::Half3 => 6,
             Self::Float | Self::Int | Self::UInt | Self::Half2 | Self::UChar4Normalized => 4,
@@ -99,7 +113,10 @@ impl KernelStageIn {
     pub fn attribute(&self, index: u32) -> Option<(StageInAttribute, StageInLayout)> {
         let attribute = self.attributes.iter().flatten().find(|a| a.attribute == index).copied()?;
         let layout = self.layouts.iter().flatten().find(|l| l.buffer_index == attribute.buffer_index).copied()?;
-        Some((attribute, layout))
+        // four normalized bytes are unpacked from one word, unless the layout does not keep them in one
+        let split = attribute.format == StageInFormat::UChar4Normalized && (attribute.offset % 4 != 0 || layout.stride % 4 != 0);
+        let format = StageInFormat::packed(9).filter(|_| split).unwrap_or(attribute.format);
+        Some((StageInAttribute { format, ..attribute }, layout))
     }
 }
 

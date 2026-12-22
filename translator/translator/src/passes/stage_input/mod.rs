@@ -649,7 +649,9 @@ pub(super) fn build_stage_input(
             _ => None,
         };
         if let Some((attribute, layout)) = described_stage_in {
-            if attribute.offset % 4 != 0 || layout.stride % 4 != 0 || layout.stride == 0 {
+            // the packed formats check their own component alignment where they are read
+            let packed = matches!(attribute.format, crate::passes::StageInFormat::Packed { .. });
+            if layout.stride == 0 || !packed && (attribute.offset % 4 != 0 || layout.stride % 4 != 0) {
                 return Err(format!(
                     "kernel stage_in attribute {} at offset {} with stride {}: only 4-byte aligned layouts are supported",
                     attribute.attribute, attribute.offset, layout.stride

@@ -4,6 +4,11 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 ## Unreleased
 
+- **Human Memoji crash on macOS 15** ([#2](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/2)). SceneKit's wrap deformer, which
+  fits hair and accessories to a head, reads its weights as `ushort2Normalized`. The translator refused every 8- and 16-bit format in a compute
+  stage-in but one, so the pipeline was not made and SceneKit divided by its zero width. All 32 of them are accepted now, at any
+  stride that keeps the components aligned. On the G15's GPU: 1 of 96 format tests right before, 96 of 96 after; SceneKit's four wrap kernels failed
+  before and build now. The Memoji itself on macOS 15 has not been run: the G15 has macOS 26, which draws Memoji another way.
 - **GPU usage for activity monitors (issue 7).** `PerformanceStatistics` has `Device Utilization %`, `Renderer Utilization %` and
   `GPU Video Engine Utilization %`, from the GuC's engine busy time; `sysctl debug.xegfx_busy` has the raw counters. There is no separate
   tiler figure. It takes the place of a timer inherited from the NVIDIA driver, which read an NVIDIA temperature register on the Intel GPU

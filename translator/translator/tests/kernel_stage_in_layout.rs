@@ -135,3 +135,32 @@ fn a_half3_in_an_8_byte_stride_reads_two_words_and_keeps_three_lanes() {
     assert_eq!(asm.matches("UnpackHalf2x16").count(), 2, "{asm}");
     spirv_val(&spv);
 }
+
+// SceneKit's and VFX's deformers describe indices and weights in 8- and 16-bit formats, which were refused as a whole.
+#[test]
+fn packed_formats_have_the_size_metal_gives_them() {
+    for (metal, bytes) in [(1, 2), (3, 4), (6, 4), (9, 4), (12, 4), (13, 4), (14, 6), (15, 8), (18, 8), (21, 8), (22, 4), (24, 8), (45, 1), (48, 1), (49, 2), (52, 2)] {
+        assert_eq!(StageInFormat::packed(metal).unwrap_or_else(|| panic!("format {metal}")).bytes(), bytes, "format {metal}");
+    }
+    for metal in [0, 25, 40, 41, 44, 53, 54, 55] {
+        assert!(StageInFormat::packed(metal).is_none(), "format {metal}");
+    }
+}
+
+#[test]
+fn a_ushort3_normalized_in_a_6_byte_stride_is_cut_out_of_its_words() {
+    for (metal, extract) in [(20u32, "OpBitFieldUExtract"), (23, "OpBitFieldSExtract")] {
+        let mut s = KernelStageIn::default();
+        s.attributes[0] = Some(StageInAttribute { attribute: 0, buffer_index: 1, offset: 0, format: StageInFormat::packed(metal).unwrap() });
+        s.layouts[0] = Some(StageInLayout { buffer_index: 1, stride: 6, step: StageInStep::GridX, rate: 1 });
+        let spv = translate_native_no_retry_constructed_with_options(
+            ONE_FLOAT3,
+            Stage::Kernel,
+            TransformOptions { kernel_stage_in: s, ..TransformOptions::default() },
+        )
+        .unwrap_or_else(|e| panic!("format {metal} must translate: {e}"));
+        let asm = disassemble(&spv).expect("disassemble");
+        assert_eq!(asm.matches(extract).count(), 3, "{asm}");
+        spirv_val(&spv);
+    }
+}
