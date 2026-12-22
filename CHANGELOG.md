@@ -11,6 +11,10 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   now lives in reserved memory. Checked on the G15 with Chrome 159, sandbox on: compositing, WebGL, WebGPU and video
   are accelerated on the Intel GPU. On this laptop with two GPUs, Chrome used to land on the NVIDIA GPU for the same reason; it now
   takes the Intel one by itself.
+- **Freezes when memory is nearly full** (experimental, off by default, not booted yet): `debug.xegfx_vm_guard=1` keeps the driver from
+  searching for contiguous memory inside a frame when its store of ready pages runs out, and refills the store earlier. The boot-arg
+  `-xegfxvmguard` turns it on from the start and sizes the store by the memory (64 to 256 MB). `debug.xegfx_pages` now also counts
+  what was allocated outside the store (`chunk_direct`, `page_single`).
 
 ## rodgod-rr 0.1.5 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
 

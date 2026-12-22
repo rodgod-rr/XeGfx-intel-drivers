@@ -23,6 +23,8 @@ enum {
 	XG_PG_POOL_TAKE,	/* chunk taken from the zeroed pool (no IOKit, no zeroing in the caller) */
 	XG_PG_POOL_ZERO,	/* pool thread: a recycled chunk zeroed */
 	XG_PG_POOL_NEW,		/* pool thread: a new chunk allocated and zeroed */
+	XG_PG_CHUNK_DIRECT,	/* pool empty: contiguous chunk searched by the caller, inside its execbuf (tries, NULL too) */
+	XG_PG_PAGE_SINGLE,	/* one page for an object, no chunk (also counts its fallback use) */
 	XG_PG_N
 };
 
@@ -52,10 +54,30 @@ xg_pgstat_add(int k, unsigned long long t0, unsigned long long pages)
 
 /* pages per object page chunk (debug.xegfx_vm_chunk; 0 or 1 = one IOKit allocation per page, the old way) */
 extern int xg_vm_chunk;
+/*
+ * debug.xegfx_vm_guard (0 = off, the default): with the pool on, a caller that finds it empty takes single pages and
+ * never searches for contiguous memory, and the pool thread refills from 3/4 of the cap instead of half. With memory
+ * nearly full that search held WindowServer's execbuf for seconds (G15, 16 GB, 15.7 s without a frame).
+ */
+extern int xg_vm_guard;
+static inline unsigned long
+xg_vm_pool_low(unsigned long cap, int guard)
+{
+	return (guard ? cap - cap / 4 : cap / 2);
+}
+/* pool size with -xegfxvmguard: 1/64 of the memory, 64 to 256 MB */
+static inline int
+xg_vm_pool_auto_mb(unsigned long long mem)
+{
+	unsigned long long mb = mem >> 26;
+
+	return (mb < 64 ? 64 : mb > 256 ? 256 : (int)mb);
+}
 /* zeroed chunk pool (debug.xegfx_vm_pool, MB; 0 = off): set the cap, read the state */
 int xg_vm_pool_set(int mb);
 void xg_vm_pool_info(int *mb, unsigned long *clean, unsigned long *dirty);
-/* boot defaults: chunk 16 and pool 64 MB, both off with the boot-arg -xegfxnochunk (start stage 1) */
+/* boot defaults: chunk 16 and pool 64 MB, both off with the boot-arg -xegfxnochunk (start stage 1);
+ * -xegfxvmguard turns xg_vm_guard on and sizes the pool by the memory */
 void xg_vm_defaults(void);
 int xg_vm_x_boot_flag(const char *name);
 

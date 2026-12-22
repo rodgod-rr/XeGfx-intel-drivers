@@ -1130,7 +1130,8 @@ static int
 xegfx_pages_sysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
 {
 	static const char *const name[XG_PG_N] = {"vp_shmem", "vp_userptr", "vp_other", "up_hold", "up_sg",
-	    "hold_iokit", "hold_runs", "obj_alloc", "run_free", "pool_take", "pool_zero", "pool_new"};
+	    "hold_iokit", "hold_runs", "obj_alloc", "run_free", "pool_take", "pool_zero", "pool_new",
+	    "chunk_direct", "page_single"};
 	char b[2048];
 	int mb;
 	unsigned long clean, dirty;
@@ -1174,6 +1175,8 @@ xegfx_vm_pool_sysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *re
 }
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_vm_pool, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0,
     xegfx_vm_pool_sysctl, "I", "MB of zeroed GEM page chunks kept ready off the frame path (needs xegfx_vm_chunk; 0 = off)");
+SYSCTL_INT(_debug, OID_AUTO, xegfx_vm_guard, CTLFLAG_RW | CTLFLAG_LOCKED, &xg_vm_guard, 0,
+    "1 = no contiguous memory search inside a frame when the pool is empty, and an earlier refill");
 /* </wtl> */
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_fd, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, xegfx_fd_sysctl, "A",
     "XeGfx node instances by state and the fd lock holder");
@@ -1198,7 +1201,7 @@ static struct sysctl_oid *const gOids[] = {
 	&sysctl__debug_xegfx_trace,
 	&sysctl__debug_xegfx_spin,
 	&sysctl__debug_xegfx_eb,
-	&sysctl__debug_xegfx_pages, &sysctl__debug_xegfx_vm_chunk, &sysctl__debug_xegfx_vm_pool,
+	&sysctl__debug_xegfx_pages, &sysctl__debug_xegfx_vm_chunk, &sysctl__debug_xegfx_vm_pool, &sysctl__debug_xegfx_vm_guard,
 	&sysctl__debug_xegfx_freq, &sysctl__debug_xegfx_freq_min, &sysctl__debug_xegfx_freq_max, &sysctl__debug_xegfx_freq_boost,
 };
 

@@ -58,6 +58,7 @@ static MALLOC_DEFINE(M_XGVM, "xgvm", "XeGfx VM shim");
 
 struct xg_pgstat xg_pgstat[XG_PG_N];	/* debug.xegfx_pages */
 int xg_vm_chunk;			/* debug.xegfx_vm_chunk: pages per object page chunk, 0 = off */
+int xg_vm_guard;			/* debug.xegfx_vm_guard: 1 = no contiguous search in the caller, earlier refill */
 
 /* ---- globals FreeBSD and LinuxKPI read directly ---- */
 struct kva_layout_s kva_layout;
@@ -1024,7 +1025,7 @@ xg_vm_pool_take(int c, vm_memattr_t ma)
 			xg_pool_clean = r->pnext;
 			xg_pool_nclean--;
 		}
-		low = xg_pool_nclean < xg_pool_cap_runs() / 2;
+		low = xg_pool_nclean < xg_vm_pool_low(xg_pool_cap_runs(), atomic_load_int(&xg_vm_guard));
 	}
 	mtx_unlock(&xg_pool_mtx);
 	if (low)
@@ -1068,7 +1069,8 @@ xg_vm_pool_work(void *arg __unused, int pending __unused)
 		} else if ((r = xg_pool_dirty) != NULL) {
 			xg_pool_dirty = r->pnext;
 			xg_pool_ndirty--;
-		} else if (xg_pool_mb > 0 && xg_pool_nclean < xg_pool_cap_runs() / 2)
+		} else if (xg_pool_mb > 0 && xg_pool_nclean <
+		    xg_vm_pool_low(xg_pool_cap_runs(), atomic_load_int(&xg_vm_guard)))
 			make = c;
 		mtx_unlock(&xg_pool_mtx);
 		if (drop != NULL) {
@@ -1128,12 +1130,19 @@ xg_vm_pool_set(int mb)
 void
 xg_vm_defaults(void)
 {
+	int mb = 64;
+
 	if (xg_vm_x_boot_flag("-xegfxnochunk")) {
 		printf("xegfx: vm: -xegfxnochunk: one IOKit allocation per object page, no pool\n");
 		return;
 	}
 	atomic_store_rel_int(&xg_vm_chunk, 16);
-	if (xg_vm_pool_set(64) != 0)
+	if (xg_vm_x_boot_flag("-xegfxvmguard")) {
+		atomic_store_rel_int(&xg_vm_guard, 1);
+		mb = xg_vm_pool_auto_mb(xg_vm_x_memsize());
+		printf("xegfx: vm: -xegfxvmguard: no contiguous search in the frame, pool %d MB\n", mb);
+	}
+	if (xg_vm_pool_set(mb) != 0)
 		printf("xegfx: vm: page chunk pool did not start\n");
 }
 
@@ -1159,6 +1168,7 @@ static vm_page_t
 xg_vm_alloc_chunk(vm_object_t object, vm_pindex_t pindex, int req, u_long *np)
 {
 	int c = atomic_load_int(&xg_vm_chunk);
+	unsigned long long xt;
 	vm_page_t m, n;
 
 	if (c < 2 || c > 512 || (c & (c - 1)) != 0 || object->type != OBJT_SWAP || (pindex & (c - 1)) != 0 ||
@@ -1167,9 +1177,15 @@ xg_vm_alloc_chunk(vm_object_t object, vm_pindex_t pindex, int req, u_long *np)
 	n = vm_radix_lookup_ge(&object->rtree, pindex);
 	if (n != NULL && n->pindex < pindex + c)
 		return (NULL);
-	if ((m = xg_vm_pool_take(c, object->memattr)) == NULL)
+	if ((m = xg_vm_pool_take(c, object->memattr)) == NULL) {
+		/* the pool thread was woken by the take above; the caller goes on with single pages meanwhile */
+		if (atomic_load_int(&xg_vm_guard) != 0 && atomic_load_acq_int(&xg_pool_state) == 2 && xg_pool_mb > 0)
+			return (NULL);
+		xt = xg_pgstat_now();
 		m = vm_page_alloc_noobj_contig_domain(0, VM_ALLOC_ZERO, (u_long)c, 0, ~(vm_paddr_t)0, ptoa(c), 0,
 		    object->memattr);
+		xg_pgstat_add(XG_PG_CHUNK_DIRECT, xt, m == NULL ? 0 : (u_long)c);
+	}
 	if (m == NULL)
 		return (NULL);
 	*np = (u_long)c;
@@ -1193,13 +1209,16 @@ xg_vm_chunk_fill(vm_object_t object, vm_page_t m, vm_pindex_t pindex, u_long np)
 static vm_page_t
 xg_vm_alloc_obj(vm_object_t object, vm_pindex_t pindex, int req, struct pctrie_iter *pages)
 {
-	unsigned long long xt = xg_pgstat_now();
+	unsigned long long xt = xg_pgstat_now(), x1;
 	u_long np = 1;
 	vm_page_t m;
 
-	if ((m = xg_vm_alloc_chunk(object, pindex, req, &np)) == NULL)
+	if ((m = xg_vm_alloc_chunk(object, pindex, req, &np)) == NULL) {
+		x1 = xg_pgstat_now();
 		m = vm_page_alloc_noobj_contig_domain(0, req & (VM_ALLOC_ZERO | VM_ALLOC_NOFREE), 1, 0,
 		    ~(vm_paddr_t)0, PAGE_SIZE, 0, object->memattr);
+		xg_pgstat_add(XG_PG_PAGE_SINGLE, x1, m == NULL ? 0 : 1);
+	}
 	if (m == NULL) {
 		if ((req & VM_ALLOC_WAITFAIL) != 0) {
 			VM_OBJECT_WUNLOCK(object);
