@@ -1023,8 +1023,24 @@ public:
         *handler = uc;
         return kIOReturnSuccess;
     }
+    // Delivering the mode takes the accelerator's lock and then, in getAttributeExt, the framebuffer controller's gate.
+    // WindowServer takes them the other way round: IOFramebuffer::open() holds the gate and its notifications want the
+    // accelerator's lock. When the boot thread landed inside open(), both waited for each other and the boot stopped at the
+    // logo (2026-12-21). So the gate comes first here too.
+    static IOReturn triggerGated(OSObject *, void *how, void *, void *, void *) {
+        triggerLocked((int)(intptr_t)how);
+        return kIOReturnSuccess;
+    }
     static void triggerFromSysctl(int how) {
         if (!gAccel) { ALOG("sysctl debug.xeaccelfb=%d but no NVAccel is running", how); return; }
+#ifdef NMX_XEGFX
+        IOService *fb = gAccel->fFBs[4];
+        IOWorkLoop *wl = fb ? fb->getWorkLoop() : nullptr;
+        if (wl) { wl->runAction(&NVAccel::triggerGated, fb, (void *)(intptr_t)how); return; }
+#endif
+        triggerLocked(how);
+    }
+    static void triggerLocked(int how) {
         if (how >= 4) gNvAperture = 1;
         if (how >= 3) {
             gNvScanout = 1;

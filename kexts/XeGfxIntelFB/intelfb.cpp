@@ -1453,7 +1453,7 @@ private:
             if (IONDRVFramebuffer::getCurrentDisplayMode(&m, &d) == kIOReturnSuccess && m > 0 && (uint32_t)m < XIFB_MODE_ID &&
                 IONDRVFramebuffer::getPixelInformation(m, d, kIOFBSystemAperture, &pi) == kIOReturnSuccess) {
                 if (pi.activeWidth == fSize[0].w && pi.activeHeight == fSize[0].h && pi.bytesPerRow >= pi.activeWidth * 4 &&
-                    pi.bitsPerPixel == 32 && (rd(XIFB_P1_STRIDE) & 0x7ffu) * 64 == pi.bytesPerRow) { fBasePi = pi; gopMap(); hidpiAdopt(); fBase = m; }
+                    pi.bitsPerPixel == 32 && (rd(XIFB_P1_STRIDE) & 0x7ffu) * 64 == pi.bytesPerRow) { fBasePi = pi; gopMap(); hidpiAdopt(); fBase = m; if (fBig) bigShow(); }   // shown at once: without an accelerator nobody asks again
                 else { fSizes = 0; note("XeFBModes", "firmware mode only: boot driver says %ux%u pitch %u", pi.activeWidth, pi.activeHeight, pi.bytesPerRow); }
             }
             fAsking = false;
