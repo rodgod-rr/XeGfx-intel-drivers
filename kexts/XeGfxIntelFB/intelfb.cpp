@@ -1485,6 +1485,16 @@ private:
         wr(XIFB_VTOTAL, ((vt - 1) << 16) | (H - 1));
         IOSimpleLockUnlockEnableInterrupt(fModeLock, is);
     }
+    // what the pipe must hold after modeProgram(); one HiDPI switch showed the picture unscaled with a clean log (2026-12-21)
+    bool scalerOk(uint32_t m) {
+        const uint32_t W = fSize[0].w, H = fSize[0].h, w = fSize[m >> 4].w, h = fSize[m >> 4].h; const bool s = w != W;
+        return rd(XIFB_PIPESRC) == (((w - 1) << 16) | (h - 1)) && rd(XIFB_P1_SIZE) == (((h - 1) << 16) | (w - 1)) &&
+               (rd(XIFB_PS_CTRL) >> 31) == (s ? 1u : 0u) && rd(XIFB_PS_POS) == 0 && rd(XIFB_PS_SIZE) == (s ? (W << 16) | H : 0u);
+    }
+    void scalerNote(const char *when, uint32_t m) {
+        note("XeFBScaler", "%s %ux%u: %s (source %08x plane %08x scaler %08x at %08x size %08x)", when, fSize[m >> 4].w, fSize[m >> 4].h,
+             scalerOk(m) ? "ok" : "WRONG", rd(XIFB_PIPESRC), rd(XIFB_P1_SIZE), rd(XIFB_PS_CTRL), rd(XIFB_PS_POS), rd(XIFB_PS_SIZE));
+    }
     IOReturn modeSet(uint32_t m) {
         const uint32_t old = fMode;
         if (m == old) return kIOReturnSuccess;
@@ -1505,7 +1515,8 @@ private:
         const bool wide = fSize[m >> 4].w > fSize[old >> 4].w;
         if (fBig && wide) { curDdb(); wmFor(m); }                     // the cursor's share first: the levels count on it
         modeProgram(m);
-        const bool ok = framesRun();
+        bool ok = framesRun();
+        if (ok && !scalerOk(m)) { scalerNote("not taken, again:", m); modeProgram(m); ok = framesRun() && scalerOk(m); }
         if (!ok) modeProgram(old);
         if (fBig && (ok ? !wide : wide)) { waitFrame(); waitFrame(); wmFor(ok ? m : old); }
         if ((pw & XIFB_PW_PSR) && !psrEnable()) fPower &= ~(XIFB_PW_PSR | XIFB_PW_DC);
@@ -1515,6 +1526,7 @@ private:
         if (!ok) { scanoutHold(false, ""); note("XeFBMode", "mode %x stopped the pipe, back to %x", m, old); return kIOReturnIOError; }
         fMode = m;
         scanoutHold(false, "");
+        waitFrame(); scalerNote("after", m);                       // PSR and the DC states are back on by now
         uint32_t t[NVK5_TIMING_WORDS]; bcopy(fT, t, sizeof t);
         t[NVK5_T_VTOT] = fRate[m & 15].vtot; t[NVK5_T_REFRESH_MHZ] = (uint32_t)(((uint64_t)fRate[m & 15].hz16 * 1000) >> 16);
         if (OSData *rec = OSData::withBytes(t, sizeof t)) { setProperty("NVRMTiming", rec); rec->release(); }
