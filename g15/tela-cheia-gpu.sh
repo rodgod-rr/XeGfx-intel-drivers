@@ -11,12 +11,36 @@ echo parado > "$FASE"; touch "$REQ"; chmod 666 "$REQ"; sleep 1.5; LOG=$(achar ||
 [ -n "$LOG" ] && [ -r "$LOG" ] || { echo "log de passadas do WindowServer nao encontrado ou sem leitura: rode com sudo"; exit 1; }
 if [ "$(id -u)" = 0 ]; then U=${SUDO_USER:?}; rodar() { launchctl asuser "$(id -u "$U")" sudo -u "$U" env FASE="$FASE" "$@"; }; else rodar() { "$@"; }; fi
 rodar "$T/tela-cheia" nativa "$N" $V > "$T/saida" & P=$!
-ant=parado; echo "$(wc -l < "$LOG") parado" > "$T/marcas"
+agora() { perl -MTime::HiRes=time -e 'printf "%.3f", time'; }
+: > "$T/marcas"   # hora, linhas do log, fase: tambem mostra os trechos cegos (o plugin rearma a cada 400 passadas, ate 250 ms depois)
 while kill -0 $P 2>/dev/null; do [ -e "$REQ" ] || touch "$REQ"
-  f=$(cat "$FASE" 2>/dev/null || true); [ -n "$f" ] && [ "$f" != "$ant" ] && { echo "$(wc -l < "$LOG") $f" >> "$T/marcas"; ant=$f; }; sleep 0.02; done
+  echo "$(agora) $(wc -l < "$LOG") $(cat "$FASE" 2>/dev/null || echo parado)" >> "$T/marcas"; sleep 0.01; done
 rm -f "$REQ"; sleep 0.5
 sed -E 's/ \| (WS|[0-9]+ envios).*//' "$T/saida"
-awk 'NR==FNR { l[++m]=$1; f[m]=$2; next } { while (i<m && FNR>l[i+1]) i++; if (!i || $3!="pass") next; F=f[i]; k=F" "$5" fmt "$7" fs "$13
-    n[k]++; g[k]+=$9; T[F]+=$9; G[F]+=$11; np[F]++; if (!((F,$2) in c)) { c[F,$2]=1; nc[F]++ } }
-  END { for (F in np) printf "== %s: %d command buffers, %.1f passadas e %.2f ms de GPU em cada um (mais %.2f ms entre passadas)\n", F, nc[F], np[F]/nc[F], T[F]/nc[F]/1000, G[F]/nc[F]/1000
-    for (k in n) { split(k,a," "); printf "%-7s %5.1f%% da fase | %6.2f ms cada | %5.2f por cb | %s\n", a[1], 100*g[k]/T[a[1]], g[k]/n[k]/1000, n[k]/nc[a[1]], substr(k,length(a[1])+2) | "sort -k1,1 -k2,2rn | awk \"{if (\\$1!=u) {u=\\$1; j=0} if (++j<=9) print}\"" } }' "$T/marcas" "$LOG"
+python3 -I - "$T/marcas" "$LOG" /tmp/nvmtl.log <<'P'
+import re, sys, collections as C
+M = [(float(a), int(b), c) for a, b, c in (l.split()[:3] for l in open(sys.argv[1])) if c in ("parado", "entrar", "sair")]
+nome = {}
+for l in open(sys.argv[3], errors="replace"):
+    m = re.search(r"pipeline key: fragment (\S+) spv-fnv (\w+) air \w+(?: fc (\S+))?", l)
+    if m: nome[m[2]] = m[1].replace("fixed_frag_lph_cph", "fixo") + (":" + m[3] if m[3] else "")
+L = open(sys.argv[2]).read().split("\n"); D = C.defaultdict(lambda: C.defaultdict(list)); cob = C.Counter(); tot = C.Counter()
+# trecho coberto: o log cresceu ha menos de 60 ms
+ult = None
+for (t0, n0, f), (t1, n1, _) in zip(M, M[1:]):
+    tot[f] += t1 - t0
+    if n1 > n0: ult = t1
+    if ult and t1 - ult < 0.06: cob[f] += t1 - t0
+    for l in L[n0:n1]:
+        w = l.split()
+        if len(w) >= 15 and w[2] == "pass": D[f][w[1]].append((w[4], float(w[8]), float(w[10]), [x for x in w[12:16] if x != "00000000"]))
+for f in ("parado", "entrar", "sair"):
+    if not D[f]: continue
+    cb = D[f].values(); n = len(D[f]); ps = [p for c in cb for p in c]; g = sum(p[1] for p in ps) / 1000; v = sum(p[2] for p in ps) / 1000
+    print("\n== %s: %d envios, %.1f passadas, %.2f ms em passadas + %.2f entre elas por envio | coberto %.1f de %.1f s: %.0f envios/s, WindowServer ocupa a GPU ~%.0f%%" %
+          (f, n, len(ps) / n, g / n, v / n, cob[f], tot[f], n / max(cob[f], .01), (g + v) / 10 / max(cob[f], .01)))
+    k = C.defaultdict(list)
+    for p in ps: k[p[0], tuple(p[3])].append(p[1] / 1000)
+    for (tam, fs), t in sorted(k.items(), key=lambda x: -sum(x[1]))[:9]:
+        print("%5.1f%% | %5.2f ms cada | %5.2f por envio | %-9s | %s" % (100 * sum(t) / g, sum(t) / len(t), len(t) / n, tam, " + ".join(nome.get(x, x) for x in fs) or "(limpeza)"))
+P
