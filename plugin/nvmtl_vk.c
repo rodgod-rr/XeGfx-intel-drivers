@@ -3351,7 +3351,7 @@ static void nvmtl_np_pass_end(VkCommandBuffer cb, int narrow, int wrote)
     if (narrow && wrote) { nvmtl_np_full(cb); atomic_fetch_add(&g_np_stat[3], 1); narrow = 0; }
     for (int k = 0; i < 0 && k < NVMTL_NP_MAX; k++) { void *none = NULL; if (atomic_compare_exchange_strong(&g_np[k].cb, &none, (void *)cb)) { i = k; atomic_fetch_add(&g_np_n, 1); } }
     if (i >= 0) g_np[i].debt |= narrow; else if (narrow) nvmtl_np_full(cb);   // no room to remember it: pay now
-    if (n == 999 || n == 99999) nvlog("vk: narrow pass dependencies: %llu passes narrow, %llu general; full barriers paid: %llu before other work, %llu after draws that may write memory",
+    if (n == 999 || n == 9999 || n == 99999) nvlog_raw("vk: narrow pass dependencies: %llu passes narrow, %llu general; full barriers paid: %llu before other work, %llu after draws that may write memory",
         (unsigned long long)atomic_load(&g_np_stat[1]), (unsigned long long)atomic_load(&g_np_stat[0]), (unsigned long long)atomic_load(&g_np_stat[2]), (unsigned long long)atomic_load(&g_np_stat[3]));
 }
 // </wtl>
