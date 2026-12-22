@@ -415,7 +415,7 @@ void nvmtl_vk_counts(uint64_t *bm, uint64_t *bg, uint64_t *im, uint64_t *ig, siz
     X(vkDestroyPipeline) X(vkDestroyRenderPass) X(vkCreateGraphicsPipelines) X(vkCreateComputePipelines) X(vkCmdDispatch) X(vkCmdPushConstants) X(vkCreateCommandPool) X(vkAllocateCommandBuffers) X(vkBeginCommandBuffer) \
     X(vkCmdBeginRenderPass) X(vkCmdBindPipeline) X(vkCmdDraw) X(vkCmdEndRenderPass) X(vkEndCommandBuffer) \
     X(vkQueueSubmit) X(vkQueueBindSparse) X(vkGetImageSparseMemoryRequirements) X(vkCreateFence) X(vkWaitForFences) X(vkResetFences) X(vkDestroyFence) X(vkCmdCopyImageToBuffer) X(vkCmdCopyBufferToImage) X(vkCmdCopyBuffer) \
-    X(vkCmdPipelineBarrier) X(vkCmdClearColorImage) X(vkCmdClearDepthStencilImage) X(vkDeviceWaitIdle) X(vkFreeCommandBuffers) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdSetPrimitiveTopology) X(vkCmdSetPrimitiveRestartEnable) X(vkCmdBindVertexBuffers) X(vkCreateDescriptorSetLayout) X(vkCreateDescriptorPool) X(vkDestroyDescriptorPool) X(vkDestroyDescriptorSetLayout) X(vkAllocateDescriptorSets) X(vkUpdateDescriptorSets) X(vkCmdBindDescriptorSets) X(vkCreateSampler) X(vkDestroySampler) X(vkFreeDescriptorSets) X(vkCmdSetBlendConstants) X(vkCmdSetStencilReference) X(vkCmdSetDepthBias) X(vkCmdFillBuffer) X(vkCmdBindIndexBuffer) X(vkCmdDrawIndexed) X(vkCmdCopyImage) X(vkCmdBlitImage) X(vkGetBufferDeviceAddress) X(vkCmdWriteTimestamp) X(vkCreateQueryPool) X(vkCmdResetQueryPool) X(vkCmdBeginQuery) X(vkCmdEndQuery) X(vkCmdCopyQueryPoolResults) X(vkGetQueryPoolResults) X(vkDestroyQueryPool) X(vkResetQueryPool) X(vkCmdDrawIndirect) X(vkCmdDrawIndexedIndirect) X(vkCmdDispatchIndirect) X(vkCmdSetCullMode) X(vkCmdSetFrontFace) X(vkCmdSetDepthTestEnable) X(vkCmdSetDepthWriteEnable) X(vkCmdSetDepthCompareOp) \
+    X(vkCmdPipelineBarrier) X(vkCmdClearColorImage) X(vkCmdClearAttachments) X(vkCmdClearDepthStencilImage) X(vkDeviceWaitIdle) X(vkFreeCommandBuffers) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdSetPrimitiveTopology) X(vkCmdSetPrimitiveRestartEnable) X(vkCmdBindVertexBuffers) X(vkCreateDescriptorSetLayout) X(vkCreateDescriptorPool) X(vkDestroyDescriptorPool) X(vkDestroyDescriptorSetLayout) X(vkAllocateDescriptorSets) X(vkUpdateDescriptorSets) X(vkCmdBindDescriptorSets) X(vkCreateSampler) X(vkDestroySampler) X(vkFreeDescriptorSets) X(vkCmdSetBlendConstants) X(vkCmdSetStencilReference) X(vkCmdSetDepthBias) X(vkCmdFillBuffer) X(vkCmdBindIndexBuffer) X(vkCmdDrawIndexed) X(vkCmdCopyImage) X(vkCmdBlitImage) X(vkGetBufferDeviceAddress) X(vkCmdWriteTimestamp) X(vkCreateQueryPool) X(vkCmdResetQueryPool) X(vkCmdBeginQuery) X(vkCmdEndQuery) X(vkCmdCopyQueryPoolResults) X(vkGetQueryPoolResults) X(vkDestroyQueryPool) X(vkResetQueryPool) X(vkCmdDrawIndirect) X(vkCmdDrawIndexedIndirect) X(vkCmdDispatchIndirect) X(vkCmdSetCullMode) X(vkCmdSetFrontFace) X(vkCmdSetDepthTestEnable) X(vkCmdSetDepthWriteEnable) X(vkCmdSetDepthCompareOp) \
     X(vkDestroyBuffer) X(vkFreeMemory) X(vkDestroyImage) X(vkDestroyImageView) X(vkDestroyFramebuffer) X(vkDestroyCommandPool) \
     X(vkCmdSetStencilTestEnable) X(vkCmdSetStencilOp) X(vkCmdSetStencilCompareMask) X(vkCmdSetStencilWriteMask) X(vkCmdSetDepthBiasEnable) \
     X(vkCmdSetDepthBoundsTestEnable) X(vkCmdSetDepthBounds)
@@ -5133,7 +5133,7 @@ int nvmtl_vk_fetch_copy(nvk_cmdbuf *c, const nvk_pass *ps, uint32_t mask)
                 VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, (VkImage)e->img.img, dr };
             pvkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &b0);
             VkClearColorValue zero; memset(&zero, 0, sizeof zero);
-            pvkCmdClearColorImage(c->cb, (VkImage)e->img.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &dr);
+            nvmtl_hz_work(c->cb, 0); (pvkCmdClearColorImage)(c->cb, (VkImage)e->img.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zero, 1, &dr);
             VkImageMemoryBarrier b1 = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, (VkImage)e->img.img, dr };
             pvkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, NULL, 0, NULL, 1, &b1);
@@ -7749,6 +7749,44 @@ static int nvmtl_lsh_on(void)
     if (env < 0) { ws = getprogname() && !strcmp(getprogname(), "WindowServer"); const char *e = getenv("NVMTL_LINEAR_SHADOW"); env = e && e[0] == '1'; }
     return env || (ws && (nvmtl_xe_live_raw() & 33554432u));
 }
+// <wtl> A pass that clears a texture larger than its render area must leave all of it cleared, and that was one clear of the whole texture
+// before each such pass: WindowServer draws small steps of its blurs in pieces of large pooled textures, 1.3 ms a request on leaving full
+// screen. When the texture was already cleared whole to the same colour in this command buffer, only the part drawn since needs it.
+// Known only inside one command buffer, and dropped at any image write outside a pass (g_img_wrote). Not for textures a shader can write
+// or whose memory something else may share. Off by default: xe-live bit 134217728 for WindowServer, or NVMTL_PART_CLEAR=1.
+static pthread_mutex_t g_pclr_lock = PTHREAD_MUTEX_INITIALIZER;
+static int nvmtl_pclr_on(void)
+{
+    static int env = -1, ws;
+    if (env < 0) { ws = getprogname() && !strcmp(getprogname(), "WindowServer"); const char *e = getenv("NVMTL_PART_CLEAR"); env = e && e[0] == '1'; }
+    return env || (ws && (nvmtl_xe_live_raw() & 134217728u));
+}
+static int nvmtl_pclr_can(const nvk_image *i)
+{ return !i->linear && !i->placed && !i->sparse && !i->storage && !(i->usage & VK_IMAGE_USAGE_STORAGE_BIT) && i->mips <= 1 && i->layers <= 1 && i->samples <= 1 && i->mtl_type == 2; }
+static int nvmtl_pclr_known(nvk_cmdbuf *c, nvk_image *i, const float col[4], uint32_t *w, uint32_t *h)
+{
+    pthread_mutex_lock(&g_pclr_lock);
+    const int ok = c->fcid && i->fc_cb == c->fcid && i->fc_wrote == atomic_load(&g_img_wrote) && !memcmp(i->fc_col, col, sizeof i->fc_col);
+    *w = i->fc_w; *h = i->fc_h;
+    pthread_mutex_unlock(&g_pclr_lock);
+    return ok;
+}
+static void nvmtl_pclr_cleared(nvk_cmdbuf *c, nvk_image *i, const float col[4])   // all of it is col now
+{
+    static uint64_t ids;
+    pthread_mutex_lock(&g_pclr_lock);
+    if (!c->fcid) c->fcid = ++ids;
+    i->fc_cb = c->fcid; i->fc_wrote = atomic_load(&g_img_wrote); i->fc_w = i->fc_h = 0; memcpy(i->fc_col, col, sizeof i->fc_col);
+    pthread_mutex_unlock(&g_pclr_lock);
+}
+static void nvmtl_pclr_drawn(nvk_cmdbuf *c, nvk_image *i, uint32_t w, uint32_t h)
+{
+    if (!i || !c->fcid) return;
+    pthread_mutex_lock(&g_pclr_lock);
+    if (i->fc_cb == c->fcid) { if (w > i->fc_w) i->fc_w = w; if (h > i->fc_h) i->fc_h = h; }
+    pthread_mutex_unlock(&g_pclr_lock);
+}
+// </wtl>
 static nvmtl_lsh_entry *nvmtl_lsh_get(uint32_t fmt, uint32_t bpp, uint32_t w, uint32_t h)
 {
     static struct { uint32_t fmt, w, h, n; } seen[16]; static unsigned at;
@@ -7786,7 +7824,7 @@ static void nvmtl_lsh_release(nvk_cmdbuf *c)
 static nvmtl_lsh_entry *nvmtl_lsh_for(nvk_cmdbuf *c, const nvk_pass *ps, const nvk_pipeline *p, uint32_t ncol, const uint32_t *cf)
 {
     nvk_image *t = ps->col[0];
-    if (!t || !t->linear || t->self_read || ncol != 1 || !cf[0] || p->samples > 1 || p->has_depth || p->view_mask || ps->layers > 1) return NULL;
+    if (!t || !t->linear || c->self_early || ncol != 1 || !cf[0] || p->samples > 1 || p->has_depth || p->view_mask || ps->layers > 1) return NULL;
     if ((ps->load & NVMTL_LOAD_COLOUR(0)) || ps->col_level[0] || ps->col_layer[0] || ps->colview[0] != t->view || cf[0] != t->fmt) return NULL;
     if ((ps->colfmt[0] && ps->colfmt[0] != t->fmt) || ps->colw[0] != ps->w || ps->colh[0] != ps->h || t->w != ps->w || t->h != ps->h) return NULL;
     for (uint32_t i = 1; i < NVMTL_NCOL; i++) if (ps->col[i]) return NULL;
@@ -7806,7 +7844,7 @@ static void nvmtl_lsh_finish(nvk_cmdbuf *c)
           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, (VkImage)t->img, r } };
     pvkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 2, pre);
     VkImageCopy rg = { { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { 0, 0, 0 }, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { 0, 0, 0 }, { t->w, t->h, 1 } };
-    pvkCmdCopyImage(c->cb, (VkImage)e->img.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, (VkImage)t->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rg);
+    nvmtl_hz_work(c->cb, 0); (pvkCmdCopyImage)(c->cb, (VkImage)e->img.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, (VkImage)t->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rg);
     VkImageMemoryBarrier post = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, (VkImage)t->img, r };
     pvkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &post);
@@ -7860,7 +7898,7 @@ int nvmtl_vk_cmd_begin_pass(nvk_cmdbuf *c, const nvk_pass *ps, nvk_pipeline *p)
         if (ds_s != p_s) { nvlog("begin_render: apps2 pipeline has %u samples but the depth target has %u — pass REFUSED", p_s, ds_s); return -1; }
         if (ps->ds->fmt != p->dfmt) { static int said; if (said++ < 4) nvlog("begin_render: apps2 depth: the pipeline's format %u on a format-%u texture (census)", p->dfmt, ps->ds->fmt); }
     }
-    nvk_pass full;
+    nvk_pass full; uint32_t pcw = 0, pch = 0;   // pcw x pch: what this pass clears itself, with a draw, in a texture known to be clear outside it
     {
         uint32_t add = 0;
         const uint32_t nl = ps->layers > 1 ? ps->layers : 1u;
@@ -7872,12 +7910,21 @@ int nvmtl_vk_cmd_begin_pass(nvk_cmdbuf *c, const nvk_pass *ps, nvk_pipeline *p)
                     i, ps->colw[i], ps->colh[i], ps->w, ps->h, c->in_rp ? "pass in progress" : img->mtl_type == 7 ? "3D slice" : "format view");
                 continue;
             }
+            const int pc = nvmtl_pclr_on() && ncol == 1 && p->samples <= 1 && !p->view_mask && nl == 1 && !hz_nodep && nvmtl_pclr_can(img);
+            if (pc && nvmtl_pclr_known(c, img, ps->clear[i], &pcw, &pch)) {
+                static int said; if (!said++) nvlog("begin_render: part clear: %ux%u of a %ux%u texture", pcw, pch, img->w, img->h);
+                if (pcw < ps->w) pcw = ps->w; if (pch < ps->h) pch = ps->h;
+                add |= NVMTL_LOAD_COLOUR(i); continue;
+            }
+            pcw = pch = 0;
             VkImageSubresourceRange r = { VK_IMAGE_ASPECT_COLOR_BIT, ps->col_level[i], 1, ps->col_layer[i], nl };
             VkImageMemoryBarrier b0 = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                 VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, (VkImage)img->img, r };
             pvkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &b0);
             VkClearColorValue cv; nvmtl_clear_colour(&cv, img->fmt, ps->clear[i]);
-            pvkCmdClearColorImage(c->cb, (VkImage)img->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &cv, 1, &r);
+            if (pc) { nvmtl_hz_work(c->cb, 0); (pvkCmdClearColorImage)(c->cb, (VkImage)img->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &cv, 1, &r); nvmtl_pclr_cleared(c, img, ps->clear[i]); }
+            else pvkCmdClearColorImage(c->cb, (VkImage)img->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &cv, 1, &r);
+            c->pb_copies++; c->pb_kpx += (uint32_t)((uint64_t)img->w * img->h / 1000);
             VkImageMemoryBarrier b1 = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, VK_ACCESS_TRANSFER_WRITE_BIT,
                 VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, (VkImage)img->img, r };
@@ -7957,7 +8004,7 @@ int nvmtl_vk_cmd_begin_pass(nvk_cmdbuf *c, const nvk_pass *ps, nvk_pipeline *p)
     const char *mvwhy = NULL; const uint32_t fblayers = nvmtl_mv_framebuffer_layers(p->view_mask, ps->layers, &mvwhy);
     if (!fblayers) { nvlog("begin_render: vertex amplification: %s (%u layer(s), views 0x%x) - pass REFUSED", mvwhy, ps->layers, p->view_mask); return -1; }
     VkFramebufferCreateInfo fci = { VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, NULL, 0, rpShape ? (VkRenderPass)rpShape : p->rp,
-        nviews, views, ps->w, ps->h, fblayers };
+        nviews, views, pcw ? pcw : ps->w, pch ? pch : ps->h, fblayers };
     VkFramebuffer fb = VK_NULL_HANDLE;
     VKCK(pvkCreateFramebuffer(g_dev, &fci, NULL, &fb), "vkCreateFramebuffer");
     c->fb = fb;
@@ -7979,7 +8026,7 @@ int nvmtl_vk_cmd_begin_pass(nvk_cmdbuf *c, const nvk_pass *ps, nvk_pipeline *p)
     void *rpUse = rpShape ? rpShape : nvmtl_rp_variant(p, ps->load, was);
     if (!rpUse) rpUse = p->rp;
     VkRenderPassBeginInfo rbi = { VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, NULL, (VkRenderPass)rpUse, c->fb,
-        { { 0, 0 }, { ps->w, ps->h } }, ncv, cv };
+        { { 0, 0 }, { pcw ? pcw : ps->w, pch ? pch : ps->h } }, ncv, cv };
     c->sample_pattern = pattern;
     VkSampleLocationEXT vkpos[8];
     VkSampleLocationsInfoEXT locations = nvmtl_sample_info(&pattern, vkpos);
@@ -8014,6 +8061,11 @@ int nvmtl_vk_cmd_begin_pass(nvk_cmdbuf *c, const nvk_pass *ps, nvk_pipeline *p)
     atomic_fetch_add(&g_bars[NVMTL_BARS_PASS], 1);
     if (hzs && hz_nodep && nvmtl_hz_mode() == 1) nvmtl_hz_begin_rendering(c, ps, p, ncol, cf);
     else pvkCmdBeginRenderPass(c->cb, &rbi, VK_SUBPASS_CONTENTS_INLINE);
+    if (pcw) {   // cleared to pcw x pch; from here on this pass draws only in its own area
+        VkClearAttachment ca = { VK_IMAGE_ASPECT_COLOR_BIT, 0, cv[0] }; VkClearRect cr = { { { 0, 0 }, { pcw, pch } }, 0, 1 };
+        pvkCmdClearAttachments(c->cb, 1, &ca, 1, &cr); nvmtl_pclr_cleared(c, ps->col[0], ps->clear[0]);
+    }
+    for (uint32_t i = 0; i < NVMTL_NCOL; i++) { nvmtl_pclr_drawn(c, ps->col[i], ps->w, ps->h); nvmtl_pclr_drawn(c, ps->res[i], ps->w, ps->h); }
     c->in_rp = 1; c->self_tex = c->self_live;
     if (lsh) { c->lsh = lsh; c->lsh_dst = lsh_dst; }
     for (uint32_t i = 0; i < NVMTL_NCOL; i++) c->fetchview[i] = (i < ncol && cf[i]) ? ps->colview[i] : NULL;

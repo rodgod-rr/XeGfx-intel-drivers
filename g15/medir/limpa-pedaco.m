@@ -1,0 +1,28 @@
+// Sequencias aleatorias de passadas que limpam so um pedaco de texturas grandes, misturadas com desenhos, copias e leituras; imprime a soma de
+// cada textura inteira. Compare: NVMTL_PROCESS_ENV=1 [NVMTL_PART_CLEAR=1] [PLUGIN=...] out/limpa-pedaco [sementes]
+#import <Metal/Metal.h>
+#include <dlfcn.h>
+int main(int ac, char **av) { @autoreleasepool { if (getenv("PLUGIN") && !dlopen(getenv("PLUGIN"), RTLD_NOW | RTLD_GLOBAL)) { puts(dlerror()); return 1; }
+  id<MTLDevice> dev = nil; for (id<MTLDevice> d in MTLCopyAllDevices()) if ([d.name containsString:@"Intel"]) dev = d; if (!dev) return 1; id<MTLCommandQueue> q = [dev newCommandQueue]; NSError *e = nil;
+  id<MTLLibrary> lib = [dev newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal; struct O { float4 p [[position]]; float2 t; };"
+    "vertex O v(uint i [[vertex_id]]) { float2 c = float2(i & 1, i >> 1); O o; o.p = float4(c * 2 - 1, 0, 1); o.t = c; return o; }"
+    "fragment float4 f(O o [[stage_in]], texture2d<float> t [[texture(0)]], constant float &k [[buffer(0)]]) { constexpr sampler s(filter::nearest, address::clamp_to_edge); float4 a = t.sample(s, o.t * 1.3); return fract(a * 0.5 + float4(o.t, k, 0.5)); }"
+    "kernel void w(texture2d<float, access::write> t [[texture(0)]], uint2 p [[thread_position_in_grid]]) { t.write(float4(0.3, 0.6, 0.1, 1), p + 100); }" options:nil error:&e]; if (!lib) { NSLog(@"%@", e); return 1; }
+  MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new]; pd.vertexFunction = [lib newFunctionWithName:@"v"]; pd.fragmentFunction = [lib newFunctionWithName:@"f"]; pd.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+  id<MTLRenderPipelineState> ps = [dev newRenderPipelineStateWithDescriptor:pd error:&e]; id<MTLComputePipelineState> cp = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"w"] error:&e]; if (!ps || !cp) return 1;
+  enum { N = 512, T = 5 }; id<MTLBuffer> out = [dev newBufferWithLength:N * N * 4 * T options:MTLResourceStorageModeShared]; int S = ac > 1 ? atoi(av[1]) : 60;
+  for (int s = 0; s < S; s++) @autoreleasepool { srandom(s + 1); id<MTLTexture> t[T];
+    for (int i = 0; i < T; i++) { MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:N height:N mipmapped:NO]; d.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget | (i == 4 ? MTLTextureUsageShaderWrite : 0); d.storageMode = MTLStorageModePrivate; t[i] = [dev newTextureWithDescriptor:d]; }
+    double ms = 0; for (int b = 0; b < 3; b++) { id<MTLCommandBuffer> c = [q commandBuffer];
+      if (!b) for (int i = 0; i < T; i++) { MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor]; rp.colorAttachments[0].texture = t[i]; rp.colorAttachments[0].loadAction = MTLLoadActionClear; rp.colorAttachments[0].clearColor = MTLClearColorMake(0.2 * i, 0.5, 1, 1); rp.colorAttachments[0].storeAction = MTLStoreActionStore; [[c renderCommandEncoderWithDescriptor:rp] endEncoding]; }
+      for (int k = 0; k < 40; k++) { int a = random() % T, o = (a + 1 + random() % (T - 1)) % T, op = random() % 20;
+        if (op == 0) { id<MTLBlitCommandEncoder> bl = [c blitCommandEncoder]; int z = 1 + random() % 200, x = random() % 300, y = random() % 300; [bl copyFromTexture:t[o] sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(x, y, 0) sourceSize:MTLSizeMake(z, z, 1) toTexture:t[a] destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(y, x, 0)]; [bl endEncoding]; continue; }
+        if (op == 1) { id<MTLComputeCommandEncoder> ce = [c computeCommandEncoder]; [ce setComputePipelineState:cp]; [ce setTexture:t[4] atIndex:0]; [ce dispatchThreads:MTLSizeMake(150, 90, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)]; [ce endEncoding]; continue; }
+        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor]; int whole = random() % 8 == 0, w = whole ? N : 1 + random() % 250, h = whole ? N : 1 + random() % 250, col = random() % 5 == 0;
+        rp.colorAttachments[0].texture = t[a]; rp.colorAttachments[0].loadAction = op < 5 ? MTLLoadActionLoad : MTLLoadActionClear; rp.colorAttachments[0].clearColor = MTLClearColorMake(col, 0.25 * col, 0, col); rp.colorAttachments[0].storeAction = MTLStoreActionStore; if (!whole) { rp.renderTargetWidth = w; rp.renderTargetHeight = h; }
+        id<MTLRenderCommandEncoder> en = [c renderCommandEncoderWithDescriptor:rp]; float kk = (random() % 100) / 100.f;
+        if (random() % 6) { [en setRenderPipelineState:ps]; [en setFragmentTexture:t[o] atIndex:0]; [en setFragmentBytes:&kk length:4 atIndex:0]; if (random() % 3 == 0) [en setScissorRect:(MTLScissorRect){ w / 4, h / 4, w / 2 + 1 > w - w / 4 ? w - w / 4 : w / 2 + 1, h - h / 4 }];
+          [en drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4]; } [en endEncoding]; }
+      if (b == 2) { id<MTLBlitCommandEncoder> bl = [c blitCommandEncoder]; for (int i = 0; i < T; i++) [bl copyFromTexture:t[i] sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(N, N, 1) toBuffer:out destinationOffset:N * N * 4 * i destinationBytesPerRow:N * 4 destinationBytesPerImage:N * N * 4]; [bl endEncoding]; }
+      [c commit]; [c waitUntilCompleted]; if (c.error) { NSLog(@"%@", c.error); return 1; } ms += (c.GPUEndTime - c.GPUStartTime) * 1000; }
+    printf("semente %d", s); for (int i = 0; i < T; i++) { uint64_t x = 1469598103934665603ull; const uint32_t *p = (const uint32_t *)((char *)out.contents + N * N * 4 * i); for (int j = 0; j < N * N; j++) x = (x ^ p[j]) * 1099511628211ull; printf(" %016llx", x); } printf("\n"); fprintf(stderr, "tempo %.2f\n", ms); } } }

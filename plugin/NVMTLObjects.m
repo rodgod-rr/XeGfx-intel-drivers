@@ -4345,7 +4345,7 @@ static BOOL nvmtl_pixel_sampler_update(NSMutableDictionary *states, NSString *in
     if ((_pass.depth_store_options | _pass.stencil_store_options) & ~MTLStoreActionOptionCustomSamplePositions)
         return [self nvmtlSamplePositionError:@"sample positions: unknown depth/stencil store options"];
 
-    cb->_c.self_live = 0;
+    cb->_c.self_live = cb->_c.self_early = 0;
     if (!cb->_resources) cb->_resources = [NVMTLResSet new];
     uint32_t load = 0, w = UINT32_MAX, h = UINT32_MAX; BOOL any = NO;
     const uint32_t NL = d.renderTargetArrayLength > 1 ? (uint32_t)d.renderTargetArrayLength : 1u;
@@ -4733,7 +4733,7 @@ static NVMTLBuffer *nvmtl_bytes_ring(NVMTLCommandBuffer *cb, NSUInteger len, siz
     // the pass samples its own target: read the copy taken before the pass (nvmtl_self_snap), else put a barrier before
     // its draws (nvmtl_self_tex_barrier); xe-live bit 256 or NVMTL_NO_SELF_SNAP=1 turns both off
     if (_target && (nt->_parent ?: nt) == (_target->_parent ?: _target) && !nvmtl_self_snap_off()) {
-        [(_target->_parent ?: _target) nvi]->self_read = 1; [_target nvi]->self_read = 1;   // no tiled stand-in for it from now on
+        if (!_begun) _cb->_c.self_early = 1;   // the pass about to begin draws straight into its target, not into a tiled stand-in
         // <wtl> the copy is taken here, the first time THIS pass reads its target. Taken before every later pass of a
         // target that had read itself once, it was 73% of WindowServer's GPU time while scrolling (70 of 81 full-screen
         // passes never read it; ~590 us per 1920x1080 copy): 66 ms a request, 25 frames/s, against 13.6 ms and 60 without.

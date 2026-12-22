@@ -569,14 +569,18 @@ static void nvmtl_hz_forget(VkCommandBuffer cb) { if (hzm() > 0) hz_free(hz_take
 
 // Draws are not wrapped: Vulkan records a draw only inside a pass, where the wrapper returned at once (an old render
 // pass orders itself; a pass begun without a barrier checks its draws in nvmtl_hz_draw). That was ~2700 calls a frame.
+// Counts every image write recorded outside a render pass, by any thread: nvmtl_pclr_* trusts what it knows of a texture only while
+// this has not moved. A write that cannot touch a tracked texture calls the function in parentheses, past the macro.
+static atomic_uint g_img_wrote;
+#define NVMTL_IMG_WROTE() ((void)atomic_fetch_add(&g_img_wrote, 1))
 #define pvkCmdDispatch(cb, ...) (nvmtl_hz_work((cb), 1), pvkCmdDispatch((cb), __VA_ARGS__))
 #define pvkCmdDispatchIndirect(cb, ...) (nvmtl_hz_work((cb), 1), pvkCmdDispatchIndirect((cb), __VA_ARGS__))
 #define pvkCmdCopyBuffer(cb, ...) (nvmtl_hz_work((cb), 0), pvkCmdCopyBuffer((cb), __VA_ARGS__))
-#define pvkCmdCopyImage(cb, ...) (nvmtl_hz_work((cb), 0), pvkCmdCopyImage((cb), __VA_ARGS__))
-#define pvkCmdCopyBufferToImage(cb, ...) (nvmtl_hz_work((cb), 0), pvkCmdCopyBufferToImage((cb), __VA_ARGS__))
+#define pvkCmdCopyImage(cb, ...) (NVMTL_IMG_WROTE(), nvmtl_hz_work((cb), 0), pvkCmdCopyImage((cb), __VA_ARGS__))
+#define pvkCmdCopyBufferToImage(cb, ...) (NVMTL_IMG_WROTE(), nvmtl_hz_work((cb), 0), pvkCmdCopyBufferToImage((cb), __VA_ARGS__))
 #define pvkCmdCopyImageToBuffer(cb, ...) (nvmtl_hz_work((cb), 0), pvkCmdCopyImageToBuffer((cb), __VA_ARGS__))
-#define pvkCmdBlitImage(cb, ...) (nvmtl_hz_work((cb), 0), pvkCmdBlitImage((cb), __VA_ARGS__))
-#define pvkCmdClearColorImage(cb, ...) (nvmtl_hz_work((cb), 0), pvkCmdClearColorImage((cb), __VA_ARGS__))
+#define pvkCmdBlitImage(cb, ...) (NVMTL_IMG_WROTE(), nvmtl_hz_work((cb), 0), pvkCmdBlitImage((cb), __VA_ARGS__))
+#define pvkCmdClearColorImage(cb, ...) (NVMTL_IMG_WROTE(), nvmtl_hz_work((cb), 0), pvkCmdClearColorImage((cb), __VA_ARGS__))
 #define pvkCmdClearDepthStencilImage(cb, ...) (nvmtl_hz_work((cb), 0), pvkCmdClearDepthStencilImage((cb), __VA_ARGS__))
 #define pvkCmdFillBuffer(cb, ...) (nvmtl_hz_work((cb), 0), pvkCmdFillBuffer((cb), __VA_ARGS__))
 #define pvkCmdCopyQueryPoolResults(cb, ...) (nvmtl_hz_work((cb), 0), pvkCmdCopyQueryPoolResults((cb), __VA_ARGS__))

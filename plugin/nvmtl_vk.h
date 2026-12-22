@@ -33,7 +33,8 @@ typedef struct { void *img; void *mem; void *view; uint32_t w, h; size_t alloc; 
                  void *pool; size_t poff, poollen; /* NVMTL_IMAGE_POOL: the pool block this image lives in and its reserved range */
                  size_t hz_off, hz_len;   /* placed: the image's byte range of mem, for the hazard model (0 = all of mem) */
                  void *sparse;   /* a sparse image (NVMTL_SPARSE_TEXTURES=1): its nvmtl_vk_sparse_info, freed with the image */
-                 uint8_t linear; /* a linear image over a buffer (IOSurface pages) */ uint8_t self_read; /* a pass sampled it while drawing into it */
+                 uint8_t linear; /* a linear image over a buffer (IOSurface pages) */
+                 uint64_t fc_cb; uint32_t fc_wrote, fc_w, fc_h; float fc_col[4];   /* nvmtl_pclr_*: cleared whole to fc_col in command buffer fc_cb, only fc_w x fc_h drawn since */
                  uint8_t hz_ut; } nvk_image;   /* hazard model: 0 not yet known, 1 tracked, 2 untracked (Metal hazardTrackingMode) */
 #define NVMTL_NVAR 16
 #define NVMTL_NVAR_MAX 4096
@@ -101,6 +102,7 @@ typedef struct { void *cb; void *fb; void *pool; void *dset[2]; void *depth_view
                  void *fcopyview[NVMTL_NCOL];   /* copies of the colour attachments, for fetch_copy pipelines */
                  void **fcp; unsigned nfcp, capfcp;   /* copy images this command buffer holds until it retires */
                  unsigned fetch_draw, topo;   /* the bound pipeline reads [[color(n)]] in this pass; last MTLPrimitiveType set */
+                 unsigned self_early; /* this encoder bound its own target as a texture before its pass began: no tiled stand-in */
                  unsigned self_live;  /* this encoder reads its own target with no copy: a barrier before each draw, also after the pass is begun again */
                  unsigned pb_copies, pb_kpx, pb_disp, pb_bars;   /* passtime: what was recorded since the last pass ended */
                  unsigned self_tex;   /* a texture bound in the open pass is also its colour attachment */
@@ -116,6 +118,7 @@ typedef struct { void *cb; void *fb; void *pool; void *dset[2]; void *depth_view
                  void *timing_pool; nvmtl_gpu_interval timing;
                  void *pt_pool; unsigned pt_n, pt_open; uint32_t pt_w[128], pt_h[128], pt_f[128]; uint32_t pt_fs[128][4];
                  /* tiled stand-in of a linear target (nvmtl_lsh_*): the open pass's one with its real target, and all this command buffer holds */
+                 uint64_t fcid;   /* nvmtl_pclr_*: this command buffer, 0 until it needs a number */
                  void *lsh; void *lsh_dst; void *lshs[8]; unsigned nlshs;
                  /* passtime extras: draws, colour 0 (1 load, 2 linear memory), and a pipeline statistics pool for shaded pixels */
                  uint32_t pt_draws[128], pt_btw[128][4]; uint8_t pt_kind[128]; void *pt_spool; uint8_t pt_px;
