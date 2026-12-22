@@ -152,7 +152,7 @@ static int (*pxe_set_priority)(VkDevice, int);   // XeGfx's ANV only
 static void (*pxe_set_points)(int);
 static int g_dlss_exts;   // the device was created with the extensions DLSS needs (nvmtl_dlss_device_exts)
 static int g_hz_dynr;   // the device enabled dynamicRendering (hazard-model passes begin with vkCmdBeginRendering)
-static int g_host_query_reset, g_occlusion_precise;
+static int g_host_query_reset, g_occlusion_precise, g_pt_stats;
 static int g_atomic64_buffer, g_atomic64_shared;
 static int g_coop_matrix, g_float16, g_vulkan_memory_model, g_vulkan_memory_device_scope, g_storage16, g_uniform_storage16;
 static int g_bindless;
@@ -1450,6 +1450,7 @@ static int nvmtl_vk_initialize(void)
     enabled.occlusionQueryPrecise = supported.occlusionQueryPrecise;
     g_occlusion_precise = supported.occlusionQueryPrecise == VK_TRUE;
     enabled.samplerAnisotropy = supported.samplerAnisotropy;
+    enabled.pipelineStatisticsQuery = supported.pipelineStatisticsQuery; g_pt_stats = supported.pipelineStatisticsQuery == VK_TRUE;   // passtime only
     enabled.imageCubeArray = supported.imageCubeArray;   // texturecube_array storage writes / sampled cube arrays (ImageCubeArray, SampledCubeArray)
     // Metal apps read past buffer ends and Apple GPUs tolerate it; on NVK an unchecked load off the end of a
     // mapping is an MMU FAULT_PTE that kills the channel (WoW at the login screen). Bounds-checked buffer and
@@ -7910,13 +7911,20 @@ int nvmtl_vk_cmd_begin_pass(nvk_cmdbuf *c, const nvk_pass *ps, nvk_pipeline *p)
         rbi.pNext = &location_begin;
         pvkCmdSetSampleLocationsEXT(c->cb, &locations);
     }
-    { extern int nvmtl_pt_armed(void);
+    { extern int nvmtl_pt_armed(void), nvmtl_pt_pixels(void);
       if (nvmtl_pt_armed() && c->pt_n < 128 && g_timestamp_bits) {
           if (!c->pt_pool) { VkQueryPoolCreateInfo qi = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, NULL, 0, VK_QUERY_TYPE_TIMESTAMP, 256, 0 };
               VkQueryPool qp; if (pvkCreateQueryPool(g_dev, &qi, NULL, &qp) == VK_SUCCESS) { pvkCmdResetQueryPool(c->cb, qp, 0, 256); c->pt_pool = (void *)qp; } }
           if (c->pt_pool) { pvkCmdWriteTimestamp(c->cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, (VkQueryPool)c->pt_pool, 2 * c->pt_n);
               c->pt_w[c->pt_n] = ps->w; c->pt_h[c->pt_n] = ps->h; c->pt_f[c->pt_n] = ncol ? cf[0] : (p->has_depth ? 1000u + p->dfmt : 0u); c->pt_open = 1;
-              memset(c->pt_fs[c->pt_n], 0, sizeof c->pt_fs[c->pt_n]); }
+              memset(c->pt_fs[c->pt_n], 0, sizeof c->pt_fs[c->pt_n]);
+              c->pt_draws[c->pt_n] = 0;
+              c->pt_kind[c->pt_n] = (uint8_t)(((ps->load & NVMTL_LOAD_COLOUR(0)) ? 1 : 0) | (ncol && ps->col[0] && ps->col[0]->linear ? 2 : 0));
+              if (!c->pt_n) c->pt_px = 0;
+              if (!c->pt_n && nvmtl_pt_pixels()) {   // for the whole command buffer: every pass gets a query, so all are available
+                  VkQueryPoolCreateInfo si = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, NULL, 0, VK_QUERY_TYPE_PIPELINE_STATISTICS, 128, VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT };
+                  VkQueryPool sp; if (pvkCreateQueryPool(g_dev, &si, NULL, &sp) == VK_SUCCESS) { pvkCmdResetQueryPool(c->cb, sp, 0, 128); c->pt_spool = (void *)sp; c->pt_px = 1; } }
+              if (c->pt_spool) pvkCmdBeginQuery(c->cb, (VkQueryPool)c->pt_spool, c->pt_n, 0); }
       } }
     if (hzs) hz_pass_enter(c, hzs, hz_nodep);
     atomic_fetch_add(&g_bars[NVMTL_BARS_PASS], 1);
@@ -8337,6 +8345,7 @@ int nvmtl_vk_cmd_clear_image(nvk_cmdbuf *c, nvk_image *img, const float clear[4]
  */
 #define NVMTL_SEMU_DRAW(c, DRAW) do { \
     if ((c)->skip_group) break; \
+    if ((c)->pt_open) (c)->pt_draws[(c)->pt_n]++; \
     if (!(c)->semu_layout) { if (g_cbuf_stats) nvmtl_uniform_cbuf_stats_draw(c); DRAW; break; } \
     uint32_t z_ = 0; const uint32_t m_ = (c)->st_wmask[0] | (c)->st_wmask[1]; \
     pvkCmdPushConstants((c)->cb, (VkPipelineLayout)(c)->semu_layout, VK_SHADER_STAGE_FRAGMENT_BIT, NVMTL_STENCIL_EMU_OFFSET, 4, &z_); \
@@ -8557,7 +8566,8 @@ int nvmtl_vk_fill_buffer(nvk_queue *q, nvk_buffer *b, size_t offset, size_t size
 static int nvmtl_counter_flush(nvk_cmdbuf *c);
 static void nvmtl_counter_retire(nvk_cmdbuf *c);
 static int nvmtl_counter_reset_finish(nvk_cmdbuf *c, VkCommandBuffer *reset);
-static int g_pt_left; static uint64_t g_pt_seq;
+static int g_pt_left, g_pt_pix; static uint64_t g_pt_seq;
+int nvmtl_pt_pixels(void) { return g_pt_pix && g_pt_stats; }
 void nvmtl_vk_pt_note(nvk_cmdbuf *c, uint32_t fs)
 {
     if (!c || !c->pt_open || !c->pt_pool || c->pt_n >= 128 || !fs) return;
@@ -8567,7 +8577,15 @@ int nvmtl_pt_armed(void)
 {
     static uint64_t next; uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
     if (g_pt_left <= 0 && now >= next) { next = now + 250000000ull;
-        if (access(NVMTL_DEVTMP("/tmp/nvmtl-passtime-request"), F_OK) == 0) { unlink(NVMTL_DEVTMP("/tmp/nvmtl-passtime-request")); g_pt_left = 400; nvlog("passtime: ARMED for 400 passes"); } }
+        if (access(NVMTL_DEVTMP("/tmp/nvmtl-passtime-request"), F_OK) == 0) {
+            // the request may say "<passes> pixels pid <n>": how many passes to time before looking again, to count shaded pixels too, and the one process it is for
+            char rq[64] = {0}; int fd = open(NVMTL_DEVTMP("/tmp/nvmtl-passtime-request"), O_RDONLY | O_NOFOLLOW);
+            if (fd >= 0) { (void)!read(fd, rq, sizeof rq - 1); close(fd); }
+            const char *who = strstr(rq, "pid ");
+            if (who && atoi(who + 4) != (int)getpid()) return 0;   // left for the process it names
+            const int want = atoi(rq);
+            unlink(NVMTL_DEVTMP("/tmp/nvmtl-passtime-request")); g_pt_pix = strstr(rq, "pixels") != NULL;
+            g_pt_left = want > 0 && want <= 20000 ? want : 400; nvlog("passtime: ARMED for %d passes%s", g_pt_left, g_pt_pix ? ", with pixels" : ""); } }
     return g_pt_left > 0;
 }
 void nvmtl_vk_cmd_end_render(nvk_cmdbuf *c) {
@@ -8575,6 +8593,7 @@ void nvmtl_vk_cmd_end_render(nvk_cmdbuf *c) {
     nvmtl_order_barrier(c);
     nvmtl_dwit_mark(c, 0x8000u | (c->fx.total & 0x7FFFu));   // a render pass end: marked, not counted as a dispatch
     c->in_rp = 0; nvmtl_hz_pass_exit(c);
+    if (c->pt_open && c->pt_spool) pvkCmdEndQuery(c->cb, (VkQueryPool)c->pt_spool, c->pt_n);
     if (c->pt_open && c->pt_pool) { pvkCmdWriteTimestamp(c->cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, (VkQueryPool)c->pt_pool, 2 * c->pt_n + 1); c->pt_n++; c->pt_open = 0; g_pt_left--; }
     (void)nvmtl_counter_flush(c); }
 
@@ -8963,7 +8982,8 @@ int nvmtl_vk_submit_finish(nvmtl_inflight *f)
     }
     nvmtl_dt_collect(c);
     if (c->pt_pool && c->pt_n) {
-        uint64_t r[256] = {0}; const unsigned n = c->pt_n;
+        uint64_t r[256] = {0}, px[128] = {0}; const unsigned n = c->pt_n;
+        const int havepx = c->pt_spool && pvkGetQueryPoolResults(g_dev, (VkQueryPool)c->pt_spool, 0, n, sizeof(uint64_t) * n, px, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS;
         if (pvkGetQueryPoolResults(g_dev, (VkQueryPool)c->pt_pool, 0, 2 * n, sizeof(uint64_t) * 2 * n, r, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
             static FILE *pf; if (!pf) { char fp[512]; const char *td = getenv("TMPDIR"); snprintf(fp, sizeof fp, "%s/nvmtl-passtime-%d.log", td && *td ? td : "/tmp", (int)getpid()); pf = fopen(fp, "a"); }
             const double us = g_lim.timestampPeriod / 1000.0; const uint64_t mask = g_timestamp_bits >= 64 ? ~0ull : ((1ull << g_timestamp_bits) - 1);
@@ -8971,13 +8991,15 @@ int nvmtl_vk_submit_finish(nvmtl_inflight *f)
             for (unsigned i = 0; pf && i < n; i++) {
                 const double gpu = (double)((r[2 * i + 1] - r[2 * i]) & mask) * us;
                 const double gap = i ? (double)((r[2 * i] - r[2 * i - 1]) & mask) * us : 0.0;
-                fprintf(pf, "cb %llu pass %u %ux%u fmt %u gpu_us %.1f gap_us %.1f fs %08x %08x %08x %08x\n", (unsigned long long)seq, i, c->pt_w[i], c->pt_h[i], c->pt_f[i], gpu, gap,
-                        c->pt_fs[i][0], c->pt_fs[i][1], c->pt_fs[i][2], c->pt_fs[i][3]);
+                fprintf(pf, "cb %llu pass %u %ux%u fmt %u gpu_us %.1f gap_us %.1f fs %08x %08x %08x %08x draws %u load %u linear %u px %lld at_us %.1f\n", (unsigned long long)seq, i, c->pt_w[i], c->pt_h[i], c->pt_f[i], gpu, gap,
+                        c->pt_fs[i][0], c->pt_fs[i][1], c->pt_fs[i][2], c->pt_fs[i][3], c->pt_draws[i], c->pt_kind[i] & 1u, (c->pt_kind[i] >> 1) & 1u,
+                        havepx ? (long long)px[i] : -1ll, (double)(r[2 * i] & mask) * us);   // at_us: the GPU clock, wraps with the timestamp
             }
             if (pf) fflush(pf);
         }
         pvkDestroyQueryPool(g_dev, (VkQueryPool)c->pt_pool, NULL); c->pt_pool = NULL; c->pt_n = 0;
     }
+    if (c->pt_spool) { pvkDestroyQueryPool(g_dev, (VkQueryPool)c->pt_spool, NULL); c->pt_spool = NULL; }
     pvkDestroyFence(g_dev, fence, NULL);
     if (c->nsets > g_peak_sets) { g_peak_sets = c->nsets; nvlog("vk: commit high-water: %u descriptor sets = %u draws in one command buffer (%u pools open)", c->nsets, c->nsets / 2, g_ndescPools); }
     if (c->nfb > g_peak_fbs) g_peak_fbs = c->nfb;
@@ -11502,7 +11524,7 @@ static int nvmtl_vk_image_create_buffer_alias_lifetime_body(uint32_t w, uint32_t
     render = render && (lf & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT);
     if (wantS != storage || wantR != render)
         nvlog("buffer texture: VkFormat %u linear features 0x%x drop%s%s", vkfmt, (unsigned)lf, wantS != storage ? " ShaderWrite" : "", wantR != render ? " RenderTarget" : "");
-    memset(out, 0, sizeof *out); out->w = w; out->h = h; out->mips = 1; out->fmt = vkfmt; out->bpp = bpp;
+    memset(out, 0, sizeof *out); out->w = w; out->h = h; out->mips = 1; out->fmt = vkfmt; out->bpp = bpp; out->linear = 1;
     out->storage = storage ? 1 : 0; out->mtl_type = 2; out->layers = 1;
     VkSubresourceLayout pl = { 0, 0, (VkDeviceSize)row_pitch, 0, 0 };
     VkImageDrmFormatModifierExplicitCreateInfoEXT eci = { VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT, NULL,

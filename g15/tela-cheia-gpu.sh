@@ -7,13 +7,15 @@ R=$(cd "$(dirname "$0")/.." && pwd); N=${1:-4}; V=${2:-}; REQ=/tmp/nvmtl-passtim
 swiftc -O "$R/g15/medir/tela-cheia.swift" -o "$T/tela-cheia" 2>/dev/null; chmod -R a+rwX "$T"
 WS=$(pgrep -x WindowServer | head -1); fim() { rm -f "$REQ"; rm -rf "$T"; }; trap fim EXIT
 achar() { ls "/tmp/nvmtl-passtime-$WS.log" 2>/dev/null || find /private/var/folders -name "nvmtl-passtime-$WS.log" 2>/dev/null | head -1; }
-echo parado > "$FASE"; touch "$REQ"; chmod 666 "$REQ"; sleep 1.5; LOG=$(achar || true)
+# 2000 passadas por pedido, com pixels, so para o WindowServer; mv para o plugin nunca ler o pedido pela metade
+pedir() { echo "2000 pixels pid $WS" > "$T/pedido"; chmod 666 "$T/pedido"; mv -f "$T/pedido" "$REQ"; }
+echo parado > "$FASE"; pedir; sleep 1.5; LOG=$(achar || true)
 [ -n "$LOG" ] && [ -r "$LOG" ] || { echo "log de passadas do WindowServer nao encontrado ou sem leitura: rode com sudo"; exit 1; }
 if [ "$(id -u)" = 0 ]; then U=${SUDO_USER:?}; rodar() { launchctl asuser "$(id -u "$U")" sudo -u "$U" env FASE="$FASE" "$@"; }; else rodar() { "$@"; }; fi
 rodar "$T/tela-cheia" nativa "$N" $V > "$T/saida" & P=$!
 agora() { perl -MTime::HiRes=time -e 'printf "%.3f", time'; }
-: > "$T/marcas"   # hora, linhas do log, fase: tambem mostra os trechos cegos (o plugin rearma a cada 400 passadas, ate 250 ms depois)
-while kill -0 $P 2>/dev/null; do [ -e "$REQ" ] || touch "$REQ"
+: > "$T/marcas"   # hora, linhas do log, fase: tambem mostra os trechos cegos (o plugin rearma a cada pedido, ate 250 ms depois)
+while kill -0 $P 2>/dev/null; do [ -e "$REQ" ] || pedir
   echo "$(agora) $(wc -l < "$LOG") $(cat "$FASE" 2>/dev/null || echo parado)" >> "$T/marcas"; sleep 0.01; done
 rm -f "$REQ"; sleep 0.5
 sed -E 's/ \| (WS|[0-9]+ envios).*//' "$T/saida"
@@ -33,14 +35,20 @@ for (t0, n0, f), (t1, n1, _) in zip(M, M[1:]):
     if ult and t1 - ult < 0.06: cob[f] += t1 - t0
     for l in L[n0:n1]:
         w = l.split()
-        if len(w) >= 15 and w[2] == "pass": D[f][w[1]].append((w[4], float(w[8]), float(w[10]), [x for x in w[12:16] if x != "00000000"]))
+        if len(w) >= 15 and w[2] == "pass": D[f][w[1]].append((w[4], float(w[8]), float(w[10]), [x for x in w[12:16] if x != "00000000"],
+            [int(w[i]) for i in (17, 19, 21, 23)] if len(w) >= 26 else None))   # desenhos, carrega, linear, pixels
 for f in ("parado", "entrar", "sair"):
     if not D[f]: continue
     cb = D[f].values(); n = len(D[f]); ps = [p for c in cb for p in c]; g = sum(p[1] for p in ps) / 1000; v = sum(p[2] for p in ps) / 1000
     print("\n== %s: %d envios, %.1f passadas, %.2f ms em passadas + %.2f entre elas por envio | coberto %.1f de %.1f s: %.0f envios/s, WindowServer ocupa a GPU ~%.0f%%" %
           (f, n, len(ps) / n, g / n, v / n, cob[f], tot[f], n / max(cob[f], .01), (g + v) / 10 / max(cob[f], .01)))
     k = C.defaultdict(list)
-    for p in ps: k[p[0], tuple(p[3])].append(p[1] / 1000)
-    for (tam, fs), t in sorted(k.items(), key=lambda x: -sum(x[1]))[:9]:
-        print("%5.1f%% | %5.2f ms cada | %5.2f por envio | %-9s | %s" % (100 * sum(t) / g, sum(t) / len(t), len(t) / n, tam, " + ".join(nome.get(x, x) for x in fs) or "(limpeza)"))
+    for p in ps: k[p[0], tuple(p[3]), tuple(p[4][1:3]) if p[4] else None].append((p[1] / 1000, p[4]))
+    for (tam, fs, tipo), v in sorted(k.items(), key=lambda x: -sum(y[0] for y in x[1]))[:12]:
+        t = sorted(y[0] for y in v); a, b = map(int, tam.split("x")); ex = ""
+        if tipo is not None:   # menor x mediana x media: a mesma passada variar muito indica espera, nao desenho
+            px = [y[1][3] for y in v if y[1][3] >= 0]
+            ex = " menor %5.2f mediana %5.2f | %4.1f desenhos, %.2fx a area, %s, %s |" % (t[0], t[len(t) // 2], sum(y[1][0] for y in v) / len(v),
+                 sum(px) / max(len(px), 1) / (a * b), "carrega" if tipo[0] else "limpa  ", "linear" if tipo[1] else "comum ")
+        print("%5.1f%% | %5.2f ms cada | %5.2f por envio | %-9s |%s %s" % (100 * sum(t) / g, sum(t) / len(t), len(t) / n, tam, ex, " + ".join(nome.get(x, x) for x in fs) or "(limpeza)"))
 P

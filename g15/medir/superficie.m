@@ -3,6 +3,8 @@
 //   clang -O2 -fobjc-arc -framework Metal -framework Foundation -framework IOSurface g15/medir/superficie.m -o superficie && ./superficie
 #import <Metal/Metal.h>
 #import <IOSurface/IOSurface.h>
+#import <objc/runtime.h>
+#include <dlfcn.h>
 enum { W = 1339, H = 851, N = 10, R = 12 };
 static id<MTLDevice> dev; static id<MTLCommandQueue> q;
 static id<MTLTexture> tex(int ios, MTLTextureUsage u) {
@@ -14,7 +16,9 @@ static id<MTLTexture> tex(int ios, MTLTextureUsage u) {
   return [dev newTextureWithDescriptor:d iosurface:s plane:0]; }
 static int cmp(const void *a, const void *b) { double x = *(double *)a, y = *(double *)b; return x < y ? -1 : x > y; }
 int main(void) { @autoreleasepool {
-  for (id<MTLDevice> d in MTLCopyAllDevices()) if ([d.name containsString:@"Intel"]) dev = d; if (!dev) return 1; q = [dev newCommandQueue]; NSError *e = nil;
+  // PLUGIN=<binario>: usa um plugin compilado a parte, so neste processo (a classe carregada primeiro vale)
+  if (getenv("PLUGIN") && !dlopen(getenv("PLUGIN"), RTLD_NOW | RTLD_GLOBAL)) { puts(dlerror()); return 1; }
+  for (id<MTLDevice> d in MTLCopyAllDevices()) if ([d.name containsString:@"Intel"]) dev = d; if (!dev) return 1; if (getenv("PLUGIN")) printf("plugin: %s\n", class_getImageName(object_getClass(dev))); q = [dev newCommandQueue]; NSError *e = nil;
   id<MTLLibrary> lib = [dev newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal; struct O { float4 p [[position]]; float2 t; };"
     "vertex O v(uint i [[vertex_id]], constant float &k [[buffer(0)]]) { float2 c = float2(i & 1, i >> 1); O o; o.p = float4((c * 2 - 1) * k, 0, 1); o.t = float2(c.x, 1 - c.y); return o; }"
     "fragment float4 f(O o [[stage_in]], texture2d<float> t [[texture(0)]]) { constexpr sampler s(filter::linear); return t.sample(s, o.t); }" options:nil error:&e]; if (!lib) { NSLog(@"%@", e); return 1; }
@@ -23,6 +27,8 @@ int main(void) { @autoreleasepool {
     ps[b] = [dev newRenderPipelineStateWithDescriptor:p error:&e]; if (!ps[b]) { NSLog(@"%@", e); return 1; } }
   id<MTLTexture> src[2], dst[2]; for (int i = 0; i < 2; i++) { src[i] = tex(i, MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget); dst[i] = tex(i, MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget); }
   { id<MTLCommandBuffer> c = [q commandBuffer]; id<MTLBlitCommandEncoder> b = [c blitCommandEncoder]; [b copyFromTexture:src[1] sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0) sourceSize:MTLSizeMake(W,H,1) toTexture:src[0] destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)]; [b endEncoding]; [c commit]; [c waitUntilCompleted]; }
+  // PERFIL=1: pede ao plugin o tempo, os desenhos e os pixels de cada passada deste processo (log nvmtl-passtime-<pid>.log)
+  if (getenv("PERFIL")) { FILE *f = fopen("/tmp/nvmtl-passtime-request", "w"); if (f) { fprintf(f, "5000 pixels pid %d", getpid()); fclose(f); } printf("pid %d\n", getpid()); }
   printf("ms de GPU por passada de %dx%d (menor e mediana de %d envios de %d passadas)\n", W, H, R, N);
   for (int s = 0; s < 2; s++) for (int d = 0; d < 2; d++) for (int z = 0; z < 2; z++) for (int b = 0; b < 2; b++) { double t[R]; float k = z ? 0.93f : 1.0f;
     for (int r = 0; r < R; r++) @autoreleasepool { id<MTLCommandBuffer> c = [q commandBuffer];
