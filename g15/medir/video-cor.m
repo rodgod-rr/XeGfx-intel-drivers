@@ -1,6 +1,6 @@
 // Conversao de cor de video do QuartzCore (a mesma do WindowServer), num processo separado: um CARenderer desenha um IOSurface 420v numa
 // textura comum. O tempo por passada e os shaders saem do passtime do plugin.
-//   NVMTL_PROCESS_ENV=1 [PLUGIN=...] [ESCALA=0.7] [MATRIZ=709|601|2020] out/video-cor
+//   NVMTL_PROCESS_ENV=1 [PLUGIN=...] [ESCALA=0.7] [MATRIZ=709|601|2020] [COR=p3|tela|srgb|2020] out/video-cor
 #import <QuartzCore/QuartzCore.h>
 #import <Metal/Metal.h>
 #import <CoreVideo/CoreVideo.h>
@@ -17,7 +17,7 @@ int main(void) { @autoreleasepool { setvbuf(stdout, NULL, _IOLBF, 0); if (getenv
   CVBufferSetAttachment(pb, kCVImageBufferColorPrimariesKey, k == 2020 ? kCVImageBufferColorPrimaries_ITU_R_2020 : kCVImageBufferColorPrimaries_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
   CVBufferSetAttachment(pb, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
   MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:w height:h mipmapped:NO]; d.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget; d.storageMode = MTLStorageModePrivate; id<MTLTexture> t = [dev newTextureWithDescriptor:d];
-  CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceDisplayP3);
+  const char *co = getenv("COR") ?: "p3"; CGColorSpaceRef cs = !strcmp(co, "tela") ? CGDisplayCopyColorSpace(CGMainDisplayID()) : CGColorSpaceCreateWithName(!strcmp(co, "srgb") ? kCGColorSpaceSRGB : !strcmp(co, "2020") ? kCGColorSpaceITUR_2020 : kCGColorSpaceDisplayP3);
   CARenderer *r = [CARenderer rendererWithMTLTexture:t options:@{ kCARendererColorSpace: (__bridge id)cs, kCARendererMetalCommandQueue: q }];
   [CATransaction begin]; [CATransaction setDisableActions:YES]; CALayer *l = [CALayer layer]; l.frame = CGRectMake(0, 0, w, h); l.contents = (__bridge id)CVPixelBufferGetIOSurface(pb); l.contentsGravity = kCAGravityResize; r.layer = l; r.bounds = l.frame; [CATransaction commit]; [CATransaction flush];
   FILE *f = fopen("/tmp/nvmtl-passtime-request", "w"); if (f) { fprintf(f, "4000 pixels pid %d", getpid()); fclose(f); } printf("pid %d %dx%d\n", getpid(), w, h);
