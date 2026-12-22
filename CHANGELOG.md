@@ -6,6 +6,9 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 **After updating:** the shaders are compiled again, so the first start and the first use of each app can be slow. This is normal.
 
+- **Installer: Apple kexts outside `/Library/Extensions` stay in the auxiliary collection** (issue 5, `com.apple.nke.rvi`). Every kext of the
+  collection in use that lives elsewhere is now passed to `kmutil` by path. Checked by building collections on the G15; not on a machine
+  that has that kext. The installer also keeps the `xe-live` switches when it updates.
 - **Chromium browsers (Brave, Chrome 159) fell back to software rendering** when the Intel GPU is the only one (issue #3): ANV made a
   temporary file for its state table, and the browser's GPU sandbox refuses that file, so no Vulkan device came up. The table
   now lives in reserved memory. Checked on the G15 with Chrome 159, sandbox on: compositing, WebGL, WebGPU and video

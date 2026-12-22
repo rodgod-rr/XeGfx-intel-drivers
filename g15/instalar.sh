@@ -25,10 +25,14 @@ LOG=/private/tmp/g15-xegfx-kmutil.log; FORA=$BASE/retirados/$(date +%Y%m%d-%H%M%
 raiz() { [ "$(id -u)" = 0 ] || { echo "rode com sudo"; exit 1; }; }
 tira() { local i; for i in "$@"; do [ -e "$i" ] || continue; mkdir -p "$FORA" && mv "$i" "$FORA/" || { echo "nao consegui tirar $i"; return 1; }; done; }
 lista() { kmutil inspect -a x86_64 -A "$1" 2>/dev/null | awk -F'\t' '$1 ~ /^[A-Za-z]+\.[A-Za-z0-9.-]+$/ {print $1}' | sort -u; }
+# kexts da colecao em uso que moram fora de /Library/Extensions (ex.: RemoteVirtualInterface.kext, da Apple, em /Library/Apple): o kmutil
+# so le a pasta que recebe, entao estes vao um a um (issue 5)
+de_fora() { kmutil inspect -a x86_64 -A "$KC" 2>/dev/null | awk -F'\t' -v e="$EXT/" '$1 ~ /^[A-Za-z]+\.[A-Za-z0-9.-]+$/ && $3 ~ /^\// && index($3, e) != 1 {print $3}' | sort -u; }
 # $1 = pasta de kexts, $2 = com|sem, $3 = arquivo novo. Confere contra a colecao em uso: nada do dia a dia pode sumir.
 monta() {
-  rm -f "$3"
-  kmutil create -n aux --volume-root / "${KARG[@]}" -B "$KB" -S "$KS" --repository "$1" -A "$3" -z >"$LOG" 2>&1 \
+  rm -f "$3"; local fora=() k
+  while IFS= read -r k; do [ -d "$k" ] && fora+=(--bundle-path "$k"); done < <(de_fora)
+  kmutil create -n aux --volume-root / "${KARG[@]}" -B "$KB" -S "$KS" --repository "$1" "${fora[@]}" -A "$3" -z >"$LOG" 2>&1 \
     || { tail -15 "$LOG"; echo "kmutil falhou"; return 1; }
   local nova velha b; nova=$(lista "$3"); velha=$(lista "$KC")
   [ -n "$nova" ] && [ -n "$velha" ] || { echo "nao consegui ler as colecoes"; return 1; }
@@ -72,10 +76,12 @@ assina_itens() {
   if [ -f "$ASSINA" ]; then bash "$ASSINA" "$@"; else codesign -f -s - "$@" 2>/dev/null || { echo "codesign falhou"; return 1; }; fi
 }
 poe_userland() {
+  local vivo=; [ -f "$GB/nvmtl-xe/xe-live" ] && vivo=$(cat "$GB/nvmtl-xe/xe-live")   # as chaves ligadas continuam depois de atualizar
   tira "$GB/NVMTLDriverXe.bundle" "$GB/nvmtl-xe" || return 1
   ditto "$PACOTE/NVMTLDriverXe.bundle" "$GB/NVMTLDriverXe.bundle" && ditto "$PACOTE/nvmtl-xe" "$GB/nvmtl-xe" || return 1
   echo '!*' > "$GB/nvmtl-xe-allow.txt"; chmod 644 "$GB/nvmtl-xe-allow.txt"
   chown -R root:wheel "$GB/nvmtl-xe"; chmod -R go-w,a+rX "$GB/nvmtl-xe"
+  [ -z "$vivo" ] || { echo "$vivo" > "$GB/nvmtl-xe/xe-live" && chmod 644 "$GB/nvmtl-xe/xe-live" && echo "xe-live mantido: $vivo"; }
   assina_itens "$GB/NVMTLDriverXe.bundle" "$GB"/nvmtl-xe/*.dylib || return 1
   mkdir -p "$GB/nvmtl-xe/aircache" "$GB/nvmtl-xe/spvcache"; chown _windowserver:wheel "$GB/nvmtl-xe/aircache" "$GB/nvmtl-xe/spvcache"
   install -m 755 -o root -g wheel "$A/instalar.sh" "$A/guarda.sh" "$PACOTE/xgprobe" "$PACOTE/mtlprobe" "$PACOTE/mtlbench" "$BASE/"
