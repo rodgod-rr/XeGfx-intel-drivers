@@ -27,7 +27,7 @@ Booted on the G15 on 2026-12-21 in hybrid mode, in discrete-only mode, and back 
     Discord itself.
 - H.264 and HEVC (8 and 10 bit) encoding on the Intel video engine, as VideoToolbox encoders. Booted on the G15.
 - Camera RAW photos (Sony ARW and others): Preview crashed. The Metal plugin gave Core Image's RAW kernels their neighbours'
-  parameter types, because a sampler parameter is four inputs and was counted as one. On both GPUs. Built, not tested yet.
+  parameter types, because a sampler parameter is four inputs and was counted as one. Fixed for the Intel GPU; a 60 MP ARW opens.
 - Boot stopped at the logo: arming the display pipe took the accelerator's lock before the framebuffer controller's gate,
   WindowServer's `open()` the other way round. It needed the arming to fall inside `open()`, so it was rare; the longer
   `open()` with `xeintelfbhidpi=1` hit it. The gate now comes first. Booted on the G15 with the
