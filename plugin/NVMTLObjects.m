@@ -2459,6 +2459,9 @@ static NSDictionary *nvmtl_ci_stitch_entry(NVMTLFunction *fn)
                 ret->_dataType = rtn ? nvmtl_datatype_for_air_name(rtn) : MTLDataTypeFloat4;
                 NSArray *inRefs = nvmtl_ci_refs(ins ?: @""), *siRefs = nvmtl_ci_refs(si);
                 NSMutableArray *args = [NSMutableArray new]; NSMutableString *say = [NSMutableString new];
+                // A struct argument (a sampler: texture, sampler, matrix, position) is one input per field, so the inputs
+                // run ahead of the arguments: counting arguments gave the RAW filters their neighbours' types.
+                NSUInteger pos = 0;
                 for (NSUInteger k = 1; k < siRefs.count; k++) {
                     NSString *sa = nvmtl_ci_body(nodes, siRefs[k]);
                     if (![sa hasPrefix:@"!\"air.stitching_argument\""]) continue;
@@ -2484,11 +2487,13 @@ static NSDictionary *nvmtl_ci_stitch_entry(NVMTLFunction *fn)
                             m->_dataType = nvmtl_ci_air_dtype(nodes, fp.count > 3 ? nvmtl_ci_wtrim(fp[3]) : nil);
                             m->_argIndex = ms.count; [ms addObject:m];
                         }
-                        T->_members = ms; b->_t = T;
+                        T->_members = ms; b->_t = T; pos += MAX(ms.count, (NSUInteger)1);
                     }
                     else {
-                        NSUInteger pos = args.count;
+                        for (NSUInteger i = pos; nm.length && i < inRefs.count; i++)
+                            if ([nvmtl_ci_quoted(nvmtl_ci_body(nodes, inRefs[i]) ?: @"", @"air.arg_name") isEqualToString:nm]) { pos = i; break; }
                         NSString *ib = pos < inRefs.count ? nvmtl_ci_body(nodes, inRefs[pos]) : nil;
+                        pos++;
                         NSString *tn = ib ? nvmtl_ci_quoted(ib, @"air.arg_type_name") : nil;
                         b->_bt = 18; b->_t->_dataType = tn ? nvmtl_datatype_for_air_name(tn) : MTLDataTypeNone;
                     }
