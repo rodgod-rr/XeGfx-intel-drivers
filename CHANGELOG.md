@@ -6,6 +6,12 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 **After updating:** the shaders are compiled again, so the first start and the first use of each app can be slow. This is normal.
 
+- **Core ML and Vision can stay on the Intel GPU** (off by default: the file `/Library/GPUBundles/nvmtl-xe/ml-on-intel`; apps read it when
+  they start). With a second GPU, Apple's `MPSGetPreferredDevice` always takes the one that is not low-power, so the models woke the NVIDIA
+  GPU even when the app asked for Intel. Checked with the real function on the G15: with the switch it returns the Intel GPU, and apps still
+  read it as low-power. A text page takes about 4 s there, against 1 s on the RTX 4050.
+- **Vision text recognition: random wrong readings not seen again.** 26 document pages with the models really on the Intel GPU gave the same
+  answer every time for each page (it was 14 bad pages in 72 in 0.1.0). One page still reads 47 of 69 words, 51 on the RTX.
 - **Installer: Apple kexts outside `/Library/Extensions` stay in the auxiliary collection** (issue 5, `com.apple.nke.rvi`). Every kext of the
   collection in use that lives elsewhere is now passed to `kmutil` by path. Checked by building collections on the G15; not on a machine
   that has that kext. The installer also keeps the `xe-live` switches when it updates.
@@ -82,7 +88,8 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   `XEVIDEO_DIRECT=1`). The GPU copied each picture into a buffer and the CPU copied it again. CPU time per picture in a bench: AV1 1440p
   1.35 to 0.77 ms, H.264 1080p 0.89 to 0.63, HEVC 1080p 0.93 to 0.67, with the same bytes in 690 pictures. The VP9 decoder has the same
   change but was not compared. Not run in Safari yet. **Keep it off for now**: in one of the bench runs with it on, the GPU stalled for
-  about 1 s and the screen lost a frame; the cause is not known.
+  about 1 s and the screen lost a frame; the cause is not known. It did not happen again in 10 alternating runs or in
+  118 decoder starts, three at a time, with the screen scrolling.
 - **GPU time per render pass** (a diagnostic, does nothing unless asked): the request file can now name one process, a number of passes
   and `pixels`; each line also gives the draws, the shaded pixels, whether the target is loaded or cleared, and whether it is linear.
 

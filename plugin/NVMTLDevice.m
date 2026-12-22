@@ -1052,6 +1052,23 @@ static uint64_t nvmtl_rt_gate_working_set(uint64_t ws)
     if (!said++) nvlog("working set: answered %lld MB instead of %llu MB while ray tracing is available (NVMTL_WS_RT_GATE_MB)", floor_mb, (unsigned long long)(ws >> 20));
     return (uint64_t)floor_mb << 20;
 }
+#ifdef XEGFX_OWN_DEVICE_CLASS
+// MPSGetPreferredDevice (what Core ML and Vision run their GPU models on) takes the first device that is not lowPower,
+// whatever device the app asked for, so with a second GPU the models always wake the discrete one. With the switch file
+// nvmtl-xe/ml-on-intel (or NVMTL_ML_ON_INTEL=1) that one caller reads NO and stays on the Intel GPU. Off by default:
+// the models run slower there (a text page 4 s, against 1 s on an RTX 4050).
+#include <dlfcn.h>
+static bool nvmtl_ml_on_intel(const void *caller)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("NVMTL_ML_ON_INTEL"); on = e && *e ? *e == '1' : access("/Library/GPUBundles/nvmtl-xe/ml-on-intel", F_OK) == 0; }
+    if (!on) return false;
+    Dl_info d;
+    if (!dladdr(caller, &d) || !d.dli_fname) return false;
+    const char *f = strrchr(d.dli_fname, '/'); f = f ? f + 1 : d.dli_fname;
+    return !strcmp(f, "MetalPerformanceShaders") || !strcmp(f, "MPSCore");
+}
+#endif
 @implementation NVMTLDevice
 #ifdef XEGFX_OWN_DEVICE_CLASS
 // An Intel integrated GPU next to another GPU (a discrete one in a hybrid laptop, an eGPU) is the low-power device,
@@ -1061,6 +1078,7 @@ static uint64_t nvmtl_rt_gate_working_set(uint64_t ws)
 // debug.xeaccel_dual (boot-arg xegfxdual) overrides it: 0 = never lowPower, 1 = always, -1 = count the GPUs.
 - (BOOL)isLowPower
 {
+    if (nvmtl_ml_on_intel(__builtin_return_address(0))) return NO;
     static int low = -1;
     if (low < 0) {
         int dual = -1; size_t dn = sizeof dual;
