@@ -7,7 +7,7 @@
 set -euo pipefail
 N=${1:-20}; R=${2:-2}; F=/Library/GPUBundles/nvmtl-xe/xe-live; BIT=2097152
 [ "$(id -u)" = 0 ] || { echo "rode com sudo"; exit 1; }
-ANT=$(cat "$F" 2>/dev/null || true); BASE=$(( ${ANT:-0} & ~BIT ))
+ANT=$(cat "$F" 2>/dev/null || true); BASE=$(( ${ANT:-1979736064} & ~BIT ))
 volta() { if [ -n "$ANT" ]; then echo "$ANT" > "$F"; else rm -f "$F"; fi; }
 trap volta EXIT
 eb() { sysctl -n debug.xegfx_eb | awk '{print $2, $6}'; }   # calls binds

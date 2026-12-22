@@ -7,7 +7,7 @@ set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "rode com sudo"; exit 1; }
 R=$(cd "$(dirname "$0")/.." && pwd); V=${1:-}; F=/Library/GPUBundles/nvmtl-xe/xe-live; U=${SUDO_USER:?}; T=$(mktemp -d /tmp/ab-tela.XXXXXX)
 grep -aq NVMTL_PART_CLEAR /Library/GPUBundles/NVMTLDriverXe.bundle/Contents/MacOS/NVMTLDriverXe || { echo "o plugin instalado nao tem os desvios"; exit 1; }
-ANTES=; [ -f "$F" ] && ANTES=$(cat "$F"); BASE=$(( ${ANTES:-0} & ~(33554432 | 67108864 | 134217728) ))
+ANTES=; [ -f "$F" ] && ANTES=$(cat "$F"); BASE=$(( ${ANTES:-1979736064} & ~(33554432 | 67108864 | 134217728) ))
 poe() { echo "$1" > "$F.novo"; chmod 644 "$F.novo"; mv -f "$F.novo" "$F"; }   # inteiro de uma vez
 fim() { if [ -n "$ANTES" ]; then poe "$ANTES"; else rm -f "$F"; sleep 0.1; fi; rm -rf "$T"; }; trap fim EXIT
 swiftc -O "$R/g15/medir/tela-cheia.swift" -o "$T/tela-cheia" 2>/dev/null; chmod -R a+rX "$T"

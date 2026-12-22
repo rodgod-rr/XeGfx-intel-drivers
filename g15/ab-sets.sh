@@ -6,7 +6,7 @@
 set -euo pipefail
 N=${1:-20}; R=${2:-2}; F=/Library/GPUBundles/nvmtl-xe/xe-live; BIT=16777216; PROF=4194304; L=/tmp/nvmtl.log
 [ "$(id -u)" = 0 ] || { echo "rode com sudo"; exit 1; }
-ANT=$(cat "$F" 2>/dev/null || true); BASE=$(( (${ANT:-0} & ~BIT) | PROF ))
+ANT=$(cat "$F" 2>/dev/null || true); BASE=$(( (${ANT:-1979736064} & ~BIT) | PROF ))
 volta() { if [ -n "$ANT" ]; then echo "$ANT" > "$F"; else rm -f "$F"; fi; }
 trap volta EXIT
 WS=$(pgrep -x WindowServer | head -1)

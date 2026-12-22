@@ -12,7 +12,7 @@ volta() { if [ -n "$ANT" ]; then echo "$ANT" > "$F"; else rm -f "$F"; fi; }
 trap volta EXIT
 WS=$(pgrep -x WindowServer | head -1)
 ANTES=$(wc -l < "$L" 2>/dev/null || echo 0)
-echo $(( ${ANT:-0} | BIT )) > "$F"
+echo $(( ${ANT:-1979736064} | BIT )) > "$F"
 read -r -p "Enter e maximize/volte durante $N s... " _
 p=$(sysctl -n debug.xeaccel_pipe_perform); w0=$(sysctl -n debug.xeaccel_surface_gpu_waits)
 S=$(mktemp)

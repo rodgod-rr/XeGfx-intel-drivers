@@ -2,9 +2,16 @@
 
 Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the test laptop (Legion 5 15IAX10, Arrow Lake iGPU `8086:7D67`); "built" means it compiled and has not been run. Prereleases with a binary: v0.0.27, v0.0.35, v0.0.36, v0.0.38, v0.0.45, v0.0.46 and v0.0.47.
 
-## Unreleased
+## rodgod-rr 0.1.6 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
 
 **After updating:** the shaders are compiled again, so the first start and the first use of each app can be slow. This is normal.
+
+Tested on the G15 on 2026-12-22, with NullMoth's NVIDIA driver loaded beside it. Where something was not tested, the entry says so.
+
+**Seven switches that make the desktop cheaper are now on by default** (the entries marked "switch" below). They were used together on the
+G15 for part of one day, with no wrong picture and no lost frame, and on no other GPU. If you see black or missing parts, this turns all seven off at
+once, without a restart: `echo 0 | sudo tee /Library/GPUBundles/nvmtl-xe/xe-live`. Deleting that file turns them on again. If it exists, the
+number in it is used as it is; 1979736064 is all seven. The same ten benches give the same pictures with the seven on and off.
 
 - **One unconfirmed start no longer keeps XeGfx off for good.** After a native start that was never confirmed, every later boot declined,
   and running the stages by hand counted as one more unconfirmed start. A declined boot that stays up 3 minutes now lets the next one try
@@ -51,7 +58,7 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   pages runs out, and refills the store earlier. On by default; no freeze since on the G15 in a morning of normal
   use (2026-12-22); a long session with little free memory was not forced. `-xegfxnovmguard` or `debug.xegfx_vm_guard=0` turns it off; `-xegfxvmguard` also sizes the
   store by the memory (64 to 256 MB). `debug.xegfx_pages` now also counts what was allocated outside the store (`chunk_direct`, `page_single`).
-- **Less GPU work in WindowServer when a window leaves full screen** (three switches, off by default), bits in
+- **Less GPU work in WindowServer when a window leaves full screen** (three switches; the first two on by default), bits in
   `/Library/GPUBundles/nvmtl-xe/xe-live`, read again every 250 ms. In a bench they give the same pixels in every test scene.
   On the G15, with three windows behind, leaving full screen went from 32 to 44 frames/s with the first two on (median of 6 each; longest
   gap 75 to 42 ms). The third added no clear gain there. Longer use has not been tested.
@@ -61,17 +68,17 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
     of the 12.6 ms a request took while leaving full screen.
   - `134217728`: a pass that clears a texture larger than its area clears only the part drawn since the last whole clear in the same command
     buffer. In a bench the wait before such a pass went from 0.39 to 0.01 ms.
-- **Half-precision constants in render shaders are read together** (off by default: `NVMTL_SAFE_ALIGN4=1`, or bit `268435456` of `xe-live` for
+- **Half-precision constants in render shaders are read together** (switch, on by default in WindowServer: `NVMTL_SAFE_ALIGN4=1` for one process, or bit `268435456` of `xe-live` for
   WindowServer). The alignment guard told the compiler such data was only 2-byte aligned, so each 16-bit value was a memory read of its own
   for every pixel. In a bench, with the same pixels, QuartzCore's video colour conversion went from 3.4 to 2.3 ms for 917x516 with a Display P3
   target, and from about 2.1 to 1.8 ms with an sRGB one. In WindowServer, which runs the second kind here, the pass only went from 3.03 to
   2.93 ms, too little to tell from the run-to-run spread.
-- **Shorter object lists** (off by default: `xe-live` bit 536870912 for WindowServer, `NVMTL_SHARE_MEM=1` for one process). Each
+- **Shorter object lists** (switch, on by default: `xe-live` bit 536870912 for WindowServer, `NVMTL_SHARE_MEM=1` for one process). Each
   submission lists every memory the process has allocated, and the kernel spends about 2.5 us on each. Small images and private
   buffers can now share 32 MB blocks, so nothing is left out of the list. In a bench with 150 textures: 68 to 28 objects a submission,
   half the kernel time, same images. In WindowServer it does not help (133-190 objects a submission with it, 194 before): its list is
-  about 290 separate memories, buffers and imported surfaces, which it does not merge. Leave it off there. The pass profile now prints what the list is made of.
-- **Each submission lists only the memory it uses** (off by default: `xe-live` bit 1073741824 for WindowServer, `NVMTL_USE_LIST=1` for one
+  about 290 separate memories, buffers and imported surfaces, which it does not merge. It does help there together with the next entry. The pass profile now prints what the list is made of.
+- **Each submission lists only the memory it uses** (switch, on by default: `xe-live` bit 1073741824 for WindowServer, `NVMTL_USE_LIST=1` for one
   process), as Apple's Intel driver does. Metal says which resources a command buffer uses; the plugin now passes that to ANV
   (`mesa-submit-list.patch`). Heaps, residency sets, acceleration structures and indirect command buffers still list everything.
   In a bench with 150 surfaces and 150 buffers: 165 to 33 objects a submission, 190 to 84 us in the kernel, no wrong colour in 9000
@@ -79,13 +86,13 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   In WindowServer on the G15, with a video playing: the check found nothing missing in 5085 lists; then, two 9 s runs each, the kernel
   time per submission went from 402 to 275 us with it, and to 179 us with the shared blocks as well (180, 82 and 64 objects), no frame lost.
   The CPU use of WindowServer varied too much between runs to compare. Longer use has not been tested.
-- **Colour compression (CCS) for 8, 16 and 32-bit images** (off by default: `xe-live` bit 16384 for every process, images made from then on;
+- **Colour compression (CCS) for 8, 16 and 32-bit images** (switch, on by default: `xe-live` bit 16384 for every process, images made from then on;
   `NVMTL_CCS=1` for one process). The plugin made every image viewable in any format, and ANV then leaves it uncompressed; it now names the
   formats. Images with shader write usage and heap images stay uncompressed. On the G15, same pixels in every bench: drawing a 4K R8 mask
   3.2 to 1.8 ms, scaling 4K down to 1080p 1.07 to 0.90 ms, most other scenes within 4 %, and one window-sized blended pass slower
   (0.23 to 0.27 ms). It is on in WindowServer and in apps on the G15
   since 2026-12-22, with no lost frame in the first 23 minutes; it was measured there only together with the next entry.
-- **Window layers that a later opaque layer covers are not drawn** (off by default: `xe-live` bit 8192 for WindowServer, `NVMTL_COVERED=1` for one
+- **Window layers that a later opaque layer covers are not drawn** (switch, on by default: `xe-live` bit 8192 for WindowServer, `NVMTL_COVERED=1` for one
   process). While a window is animated over a playing video, WindowServer paints the whole window again for each video frame; for Safari, five
   window-sized layers lie under an opaque sixth. Large rectangles are recorded as indirect draws and the covered ones get an instance count of 0
   right before the submission, once the vertices are final. On the bench, that window went from 2.16 to 0.92 ms of GPU time; 600 random scenes gave the

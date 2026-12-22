@@ -100,6 +100,17 @@ Do not run `spindump` or `stackshot` while the driver is loaded: they have panic
 | `-xegfxwebkitoff` | turns off XeGfxWebKit |
 | `-xeintelfbnomodes`, `-xeintelfbnobl`, `-xeintelfboff` | only the firmware's mode / no brightness control / Apple's basic framebuffer |
 
+### If parts of the screen are black or missing
+
+Seven switches that make the desktop cheaper are on by default since 0.1.6, and so far only the G15 has run them. This turns them
+all off, without a restart; then please [tell us](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues):
+
+```
+echo 0 | sudo tee /Library/GPUBundles/nvmtl-xe/xe-live
+```
+
+`sudo rm /Library/GPUBundles/nvmtl-xe/xe-live` turns them on again.
+
 More in [docs/INSTALL.md](docs/INSTALL.md).
 
 ## Dual GPU

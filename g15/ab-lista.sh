@@ -5,7 +5,7 @@
 set -u; R=$(cd "$(dirname "$0")/.." && pwd); F=/Library/GPUBundles/nvmtl-xe/xe-live; [ "$(id -u)" = 0 ] || { echo "rode com sudo"; exit 1; }
 grep -aq xegfx_anv_submit_list /Library/GPUBundles/nvmtl-xe/libvulkan_intel.dylib || { echo "o Mesa instalado nao tem a lista por uso"; exit 1; }
 B=536870912; L=1073741824; C=2147483648; WS=$(pgrep -x WindowServer); I=$(date '+%Y-%m-%d %H:%M:%S')
-ANTES=; [ -f "$F" ] && ANTES=$(cat "$F"); BASE=$(( ${ANTES:-0} & ~(B | L | C) ))
+ANTES=; [ -f "$F" ] && ANTES=$(cat "$F"); BASE=$(( ${ANTES:-1979736064} & ~(B | L | C) ))
 poe() { echo "$1" > "$F.novo"; chmod 644 "$F.novo"; mv -f "$F.novo" "$F"; sleep 1.3; }   # o arquivo tem hora em segundos inteiros
 fim() { if [ -n "$ANTES" ]; then poe "$ANTES"; else rm -f "$F"; fi; echo "xe-live: ${ANTES:-sem arquivo}"; }; trap fim EXIT; trap 'exit 130' INT TERM
 diz() { /usr/bin/log show --start "$I" --style compact --predicate "processID == $WS AND eventMessage CONTAINS 'use list'" 2>/dev/null | grep -o 'use list.*'; }

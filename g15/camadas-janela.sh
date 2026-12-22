@@ -3,7 +3,7 @@
 # Liga o registro do plugin (xe-live 128 + 4096, 400 desenhos por vez) no comeco de cada transicao. No fim o xe-live volta ao que era.
 #   sudo bash g15/camadas-janela.sh [voltas=4]      ~25 s, com o video tocando, sem mexer no Mac
 set -u; R=$(cd "$(dirname "$0")/.." && pwd); F=${XE_LIVE:-/Library/GPUBundles/nvmtl-xe/xe-live}; N=${1:-4}; T=$(mktemp -d /tmp/camadas.XXXXXX); export FASE=$T/fase
-ANTES=; [ -f "$F" ] && ANTES=$(cat "$F"); BASE=$(( ${ANTES:-0} & ~4224 )); H=$(date +%s); I=$(date '+%Y-%m-%d %H:%M:%S'); WS=$(pgrep -x WindowServer)
+ANTES=; [ -f "$F" ] && ANTES=$(cat "$F"); BASE=$(( ${ANTES:-1979736064} & ~4224 )); H=$(date +%s); I=$(date '+%Y-%m-%d %H:%M:%S'); WS=$(pgrep -x WindowServer)
 # o plugin so rele quando a hora do arquivo muda, em segundos inteiros: cada gravacao leva uma hora diferente
 poe() { echo "$1" > "$F.novo" && chmod 644 "$F.novo" && H=$((H + 1)) && touch -t "$(date -r $H +%Y%m%d%H%M.%S)" "$F.novo" && mv -f "$F.novo" "$F"; }
 fim() { if [ -n "$ANTES" ]; then poe "$ANTES"; else rm -f "$F"; fi; rm -rf "$T"; echo "xe-live: ${ANTES:-sem arquivo}"; }; trap fim EXIT; trap 'exit 130' INT TERM

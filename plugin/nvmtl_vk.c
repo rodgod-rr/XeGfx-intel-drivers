@@ -2330,7 +2330,7 @@ static int nvmtl_vk_3d_slice_ok(VkFormat fmt, VkImageUsageFlags usage)
 // <wtl> ANV compresses a colour image (CCS) only if every format it may be viewed as can be compressed, and a mutable image that
 // does not name its formats may be viewed as any: so no 8, 16 or 32-bit colour image of this plugin was compressed. On this
 // generation every format of these sizes can be, except E5B9G9R9. An image with storage usage stays as it was: R32 views of it allow
-// atomics, which compressed memory does not carry. Off by default: xe-live bit 16384 (every process, images made from then on) or
+// atomics, which compressed memory does not carry. On by default: xe-live bit 16384 (every process, images made from then on) or
 // NVMTL_CCS=1 (this process; 0 keeps it off).
 extern unsigned nvmtl_xe_live_bits(void);   // NVMTLObjects.m
 void nvlog_raw(const char *fmt, ...);
@@ -5545,7 +5545,7 @@ static NSData *nvmtl_address_shader_g0(const void *data, size_t len, uint32_t fl
 // data that is 2 bytes, and below 4 the Intel compiler reads each 16-bit value with a message of its own: QuartzCore's video colour
 // conversion re-read ~60 constants for every pixel. A buffer is bound at a multiple of 4 at least, which is all this keeps of the
 // promise; an 8 or 16-byte promise broken by the binding is still not relied on. Same module twice, only the alignment words differ.
-// Off by default: xe-live bit 268435456 for WindowServer (for pipelines made from then on), or NVMTL_SAFE_ALIGN4=1.
+// On by default: xe-live bit 268435456 for WindowServer (for pipelines made from then on), or NVMTL_SAFE_ALIGN4=1.
 static int nvmtl_align4_on(void)
 {
     static int env = -1, ws;
@@ -7845,7 +7845,7 @@ static void nvmtl_clear_colour(VkClearColorValue *cv, uint32_t fmt, const float 
 // times a tiled image. On leaving full screen WindowServer redraws each background window whole, 6 to 8 layers of it, into its
 // surface: 7 ms for one window. A pass that clears such a target draws into a pooled tiled image instead, copied into the
 // surface when the pass ends (8 blended layers of 1339x851: 7.8 ms straight, 2.95 ms this way; one layer: 1.6 and 1.27).
-// Off by default: xe-live bit 33554432 for WindowServer (re-read every 250 ms), or NVMTL_LINEAR_SHADOW=1 for one process.
+// On by default: xe-live bit 33554432 for WindowServer (re-read every 250 ms), or NVMTL_LINEAR_SHADOW=1 for one process.
 enum { NVMTL_LSH_MAX = 8, NVMTL_LSH_SEEN = 3 };
 typedef struct { nvk_image img; uint32_t fmt, w, h; int busy; uint64_t used; } nvmtl_lsh_entry;
 static nvmtl_lsh_entry g_lsh[NVMTL_LSH_MAX];
@@ -8839,7 +8839,7 @@ int nvmtl_pt_armed(void)
 // six window-sized layers and then the page tiles, and the sixth is opaque, so the five below it are never seen. The vertices may
 // still change until the commit, so a large rectangle is recorded as an indirect draw, and right before the submission the instance
 // count of each one that a later opaque rectangle of the same pass covers is set to 0. Anything that reads the target in between
-// (framebuffer fetch, its own target as a texture, the end of the pass) starts a new group. Off by default: xe-live bit 8192 for
+// (framebuffer fetch, its own target as a texture, the end of the pass) starts a new group. On by default: xe-live bit 8192 for
 // WindowServer, NVMTL_COVERED=1 for one process.
 #define NVMTL_COV_MAX 200
 struct nvmtl_cov { nvk_buffer args; unsigned n, nargs, group; struct { nvmtl_cov_quad q; unsigned group; int arg; } e[NVMTL_COV_MAX]; struct nvmtl_cov *next; };
@@ -12153,7 +12153,7 @@ static void pool_buffer_release(nvk_buffer *b)
    shader sees, but an app that makes and frees many small private buffers is the case it was measured for. */
 // <wtl> Every submission lists all the memory the process has allocated, used or not (ANV cannot tell what a shader reaches), and the
 // kernel spends about 2.5 us on each entry. Small images and private buffers sharing blocks make that list shorter and leave nothing
-// out of it. Off by default: xe-live bit 536870912 for WindowServer (images and buffers made from then on), or NVMTL_SHARE_MEM=1.
+// out of it. On by default: xe-live bit 536870912 for WindowServer (images and buffers made from then on), or NVMTL_SHARE_MEM=1.
 static int nvmtl_share_mem_on(void)
 {
     static int env = -1, ws;

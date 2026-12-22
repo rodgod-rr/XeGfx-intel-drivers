@@ -53,7 +53,7 @@ static int nvmtl_self_snap_off(void) {
     static int env = -1; if (env < 0) { const char *e = getenv("NVMTL_NO_SELF_SNAP"); env = e && e[0] == '1'; }
     return env || (nvmtl_xe_live_mask_r(1) & 256);
 }
-// <wtl> xe-live bit 67108864 (WindowServer) or NVMTL_SELF_LIVE=1 (this process), off by default: a pass that samples its own target
+// <wtl> xe-live bit 67108864 (WindowServer, on by default) or NVMTL_SELF_LIVE=1 (this process): a pass that samples its own target
 // reads the target itself from the first draw, behind the per-draw barrier, as it already does after a texture barrier. The copy
 // is of the whole target: on leaving full screen it was 3 or 4 copies of the 1920x1080 display a request, ~0.65 ms each, for
 // draws that cover less than a tenth of it.
@@ -8087,6 +8087,12 @@ static void nvmtl_late_present(void) {
 // I-119 bisect: WindowServer waits for the command buffers whose encoder kinds match the mask in this file (1 blit,
 // 2 compute, 4 render, 8 every one; 16 applies it to other processes, 32 to them only), re-read while it runs, so a
 // wait can be toggled without restarting WindowServer.
+// <wtl> Without the file the seven switches below are on (0.1.6); with it, its number is the whole mask, so a 0 turns all of
+// them off. A process that may not look at the file (sandbox) gets none: there a 0 in it could not be honoured.
+// 8192 covered layers, 16384 colour compression, 33554432 linear stand-in, 67108864 own target read live,
+// 268435456 half constants read together, 536870912 shared blocks, 1073741824 list of the memory in use.
+#define NVMTL_XE_LIVE_DEFAULT (8192u | 16384u | 33554432u | 67108864u | 268435456u | 536870912u | 1073741824u)
+// </wtl>
 static unsigned nvmtl_xe_live_mask_r(int raw) {
     static _Atomic unsigned mask; static _Atomic uint64_t checked; static long mt = -1;
     static int ws = -1; if (ws < 0) ws = getprogname() && !strcmp(getprogname(), "WindowServer");
@@ -8098,7 +8104,7 @@ static unsigned nvmtl_xe_live_mask_r(int raw) {
             if ((long)st.st_mtime == mt) fresh = 0;
             else { mt = (long)st.st_mtime; FILE *f = fopen("/Library/GPUBundles/nvmtl-xe/xe-live", "r");
                    if (f) { if (fscanf(f, "%u", &m) != 1) m = 0; fclose(f); } }
-        } else mt = -1;
+        } else { if (errno == ENOENT) m = NVMTL_XE_LIVE_DEFAULT; mt = -1; }
         if (fresh && m != atomic_exchange(&mask, m)) nvlog("xe-live wait mask %u", m);
     }
     const unsigned m = atomic_load(&mask);
