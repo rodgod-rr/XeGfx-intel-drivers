@@ -45,6 +45,7 @@ The first start after installing, and after every update, is slow while the shad
 Safari's GPU process refuses to map the Metal plugin, so there Safari decodes video on the CPU. `optional/XeGfxWebKit.kext`
 in the zip lets that process map our files, and no others. It needs Lilu. Add it to the stick's EFI only
 (`EFI/OC/Kexts`, and a `Kernel` > `Add` entry after Lilu), never to your daily EFI. To turn it off: `-xegfxwebkitoff`.
+It needs OpenCore 1.0.5 or newer on macOS 26 (tested with 1.0.8); 0.8.8 refused it with `Invalid Parameter`.
 
 ## Going back
 

@@ -1,0 +1,72 @@
+ANV on macOS: the state table lives in reserved private memory, not in a temporary file (Chromium's GPU sandbox refuses the file).
+--- a/src/intel/vulkan/anv_allocator.c
++++ b/src/intel/vulkan/anv_allocator.c
+@@ -134,9 +134,19 @@
+     * with pages until we either map and fault on one of them or we use
+     * userptr and send a chunk of it off to the GPU.
+     */
++#ifdef __APPLE__
++   /* macOS has no memfd, and a temporary file needs a write the browsers'
++    * GPU sandbox refuses (Chromium), so no device came up there. Reserve the
++    * whole range as private memory instead: pages are only backed once
++    * touched, and growing the table never moves it.
++    */
++   table->fd = -1;
++   table->map = NULL;
++#else
+    table->fd = os_create_anonymous_file(BLOCK_POOL_MEMFD_SIZE, "state table");
+    if (table->fd == -1)
+       return vk_error(device, VK_ERROR_INITIALIZATION_FAILED);
++#endif
+ 
+    if (!u_vector_init(&table->cleanups, 8,
+                       sizeof(struct anv_state_table_cleanup))) {
+@@ -158,7 +168,8 @@
+  fail_cleanups:
+    u_vector_finish(&table->cleanups);
+  fail_fd:
+-   close(table->fd);
++   if (table->fd != -1)
++      close(table->fd);
+ 
+    return result;
+ }
+@@ -188,15 +199,28 @@
+     * current map.  MAP_POPULATE seems like the right thing to do, but we
+     * should try to get some numbers.
+     */
++#ifdef __APPLE__
++   if (table->map) {
++      table->size = size;
++      return VK_SUCCESS;
++   }
++   map = mmap(NULL, BLOCK_POOL_MEMFD_SIZE, PROT_READ | PROT_WRITE,
++              MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
++#else
+    map = mmap(NULL, size, PROT_READ | PROT_WRITE,
+               MAP_SHARED | MAP_POPULATE, table->fd, 0);
++#endif
+    if (map == MAP_FAILED) {
+       return vk_errorf(table->device, VK_ERROR_OUT_OF_HOST_MEMORY,
+                        "mmap failed: %m");
+    }
+ 
+    cleanup->map = map;
++#ifdef __APPLE__
++   cleanup->size = BLOCK_POOL_MEMFD_SIZE;
++#else
+    cleanup->size = size;
++#endif
+ 
+    table->map = map;
+    table->size = size;
+@@ -251,7 +275,8 @@
+ 
+    u_vector_finish(&table->cleanups);
+ 
+-   close(table->fd);
++   if (table->fd != -1)
++      close(table->fd);
+ }
+ 
+ VkResult

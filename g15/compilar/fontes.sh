@@ -34,4 +34,6 @@ git -C "$S/xe-userland/drm" apply "$R/package/patches/libdrm-dri-sandbox.patch"
 git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-drm-close-sandbox.patch"
 # AV1: cada referencia com o proprio tamanho (escala entre camadas espaciais / troca de resolucao sem quadro-chave)
 git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-av1-reference-scaling.patch"
+# a tabela de estados sem arquivo temporario: a sandbox da GPU do Chromium nega o arquivo (issue 3)
+git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-state-table-sandbox.patch"
 echo FIM

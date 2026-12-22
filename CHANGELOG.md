@@ -2,6 +2,15 @@
 
 Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the test laptop (Legion 5 15IAX10, Arrow Lake iGPU `8086:7D67`); "built" means it compiled and has not been run. Prereleases with a binary: v0.0.27, v0.0.35, v0.0.36, v0.0.38, v0.0.45, v0.0.46 and v0.0.47.
 
+## Unreleased
+
+**After updating:** the shaders are compiled again, so the first start and the first use of each app can be slow. This is normal.
+
+- **Chromium browsers (Brave, Chrome 159) fell back to software rendering** when the Intel GPU is the only one (issue #3): ANV made a
+  temporary file for its state table, and the browser's GPU sandbox refuses that file, so no Vulkan device came up. The table
+  now lives in reserved memory. Reproduced on the G15 with Chrome 159 and checked with a Vulkan test under the same
+  refusals; not yet run in a browser with the fix.
+
 ## rodgod-rr 0.1.5 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
 
 **After updating:** the shaders are compiled again, so the first start and the first use of each app can be slow. This is normal.
