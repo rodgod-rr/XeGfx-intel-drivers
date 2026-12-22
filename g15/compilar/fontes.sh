@@ -36,4 +36,6 @@ git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-drm-close-sandbox.pa
 git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-av1-reference-scaling.patch"
 # a tabela de estados sem arquivo temporario: a sandbox da GPU do Chromium nega o arquivo (issue 3)
 git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-state-table-sandbox.patch"
+# cada envio lista so a memoria que o plugin diz usar (xegfx_anv_submit_list)
+git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-submit-list.patch"
 echo FIM
