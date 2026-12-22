@@ -8568,8 +8568,10 @@ int nvmtl_vk_cmd_clear_image(nvk_cmdbuf *c, nvk_image *img, const float clear[4]
  * clears the write-masked bits, and writes colour and depth as the draw would), then once per write-mask bit, with only
  * that bit writable, that bit as the reference, and depth writes off.
  */
+static void nvmtl_cov_break(nvk_cmdbuf *c);
 #define NVMTL_SEMU_DRAW(c, DRAW) do { \
     if ((c)->skip_group) break; \
+    if ((c)->cov && ((c)->self_tex || (c)->fetch_draw || (c)->semu_layout)) nvmtl_cov_break(c); \
     if ((c)->pt_open) (c)->pt_draws[(c)->pt_n]++; \
     if (!(c)->semu_layout) { if (g_cbuf_stats) nvmtl_uniform_cbuf_stats_draw(c); DRAW; break; } \
     uint32_t z_ = 0; const uint32_t m_ = (c)->st_wmask[0] | (c)->st_wmask[1]; \
@@ -8813,7 +8815,106 @@ int nvmtl_pt_armed(void)
             g_pt_left = want > 0 && want <= 20000 ? want : 400; nvlog("passtime: ARMED for %d passes%s", g_pt_left, g_pt_pix ? ", with pixels" : ""); if (g_pt_left) nvmtl_mem_census(); } }
     return g_pt_left > 0;
 }
+
+// <wtl> Covered layers. While a window is animated, WindowServer paints it whole into one image for every new frame of it: for Safari,
+// six window-sized layers and then the page tiles, and the sixth is opaque, so the five below it are never seen. The vertices may
+// still change until the commit, so a large rectangle is recorded as an indirect draw, and right before the submission the instance
+// count of each one that a later opaque rectangle of the same pass covers is set to 0. Anything that reads the target in between
+// (framebuffer fetch, its own target as a texture, the end of the pass) starts a new group. Off by default: xe-live bit 8192 for
+// WindowServer, NVMTL_COVERED=1 for one process.
+#define NVMTL_COV_MAX 200
+struct nvmtl_cov { nvk_buffer args; unsigned n, nargs, group; struct { nvmtl_cov_quad q; unsigned group; int arg; } e[NVMTL_COV_MAX]; struct nvmtl_cov *next; };
+static pthread_mutex_t g_cov_lock = PTHREAD_MUTEX_INITIALIZER; static struct nvmtl_cov *g_cov_free;
+static _Atomic uint64_t g_cov_seen, g_cov_cut, g_cov_px;
+int nvmtl_vk_cov_on(void)
+{
+    static int env = -2, ws;
+    if (env == -2) { ws = getprogname() && !strcmp(getprogname(), "WindowServer"); const char *e = getenv("NVMTL_COVERED"); env = e && *e ? e[0] == '1' : -1; }
+    return nvmtl_vk_vendor() == 0x8086 && (env >= 0 ? env : ws && (nvmtl_xe_live_bits() & 8192u));
+}
+static void nvmtl_cov_break(nvk_cmdbuf *c) { if (c->cov) c->cov->group++; }
+int nvmtl_cov_rect(const nvmtl_cov_quad *q, int cover, int32_t out[4])
+{
+    uint32_t ix[6]; float m[16], p[6][2];
+    for (int i = 0; i < 6; i++) { if (q->is32) memcpy(&ix[i], q->idx + 4 * i, 4); else { uint16_t s; memcpy(&s, q->idx + 2 * i, 2); ix[i] = s; } }
+    memcpy(m, q->mtx, sizeof m);
+    for (int i = 0; i < 6; i++) {
+        const int64_t v = (int64_t)ix[i] + q->base; float a[4], r[4];
+        if (v < 0 || (uint64_t)v * q->stride + 16 > q->vmax) return 0;
+        memcpy(a, q->vtx + (size_t)v * q->stride, 16);
+        for (int k = 0; k < 4; k++) r[k] = m[k] * a[0] + m[4 + k] * a[1] + m[8 + k] * a[2] + m[12 + k] * a[3];
+        if (!(fabsf(r[3] - 1.0f) < 1e-6f) || !(r[2] >= 0.0f && r[2] <= 1.0f)) return 0;
+        p[i][0] = q->vp[0] + (r[0] + 1.0f) * 0.5f * q->vp[2]; p[i][1] = q->vp[1] + (1.0f - r[1]) * 0.5f * q->vp[3];
+        if (!(fabsf(p[i][0]) < 65536.0f) || !(fabsf(p[i][1]) < 65536.0f)) return 0;
+    }
+    float x0 = p[0][0], x1 = x0, y0 = p[0][1], y1 = y0;
+    for (int i = 1; i < 6; i++) { x0 = fminf(x0, p[i][0]); x1 = fmaxf(x1, p[i][0]); y0 = fminf(y0, p[i][1]); y1 = fmaxf(y1, p[i][1]); }
+    // both triangles hold three different corners of the box, and the corners they leave out are opposite: together, the whole box
+    const float eps = 1.0f / 64; int miss[2];
+    for (int t = 0; t < 2; t++) { unsigned got = 0;
+        for (int i = 0; i < 3; i++) { const float *v = p[3 * t + i]; const int r = fabsf(v[0] - x1) < eps, b = fabsf(v[1] - y1) < eps;
+            if ((!r && fabsf(v[0] - x0) >= eps) || (!b && fabsf(v[1] - y0) >= eps)) return 0;
+            got |= 1u << (r | b << 1); }
+        if (__builtin_popcount(got) != 3) return 0;
+        miss[t] = __builtin_ctz(~got & 15u); }
+    if ((miss[0] ^ miss[1]) != 3) return 0;
+    // a pixel is drawn when its centre is inside; an edge within 1/50 of a centre counts as out for the cover, in for the covered
+    const float s = cover ? 0.02f : -0.02f;
+    int32_t r[4] = { (int32_t)ceilf(x0 - 0.5f + s), (int32_t)ceilf(y0 - 0.5f + s), (int32_t)floorf(x1 - 0.5f - s) + 1, (int32_t)floorf(y1 - 0.5f - s) + 1 };
+    const float vx0 = q->vp[0], vy0 = q->vp[1], vx1 = vx0 + q->vp[2], vy1 = vy0 + q->vp[3];
+    if (cover) { r[0] = MAX(r[0], (int32_t)ceilf(vx0)); r[1] = MAX(r[1], (int32_t)ceilf(vy0)); r[2] = MIN(r[2], (int32_t)floorf(vx1)); r[3] = MIN(r[3], (int32_t)floorf(vy1)); }
+    r[0] = MAX(r[0], MAX(q->sc[0], 0)); r[1] = MAX(r[1], MAX(q->sc[1], 0));
+    r[2] = MIN(r[2], MIN(q->sc[2], (int32_t)q->w)); r[3] = MIN(r[3], MIN(q->sc[3], (int32_t)q->h));
+    if (r[2] <= r[0] || r[3] <= r[1]) { memset(out, 0, 16); return !cover; }
+    memcpy(out, r, sizeof r); return 1;
+}
+int nvmtl_vk_cmd_draw_covered(nvk_cmdbuf *c, nvk_buffer *idx, size_t offset, int is32, int32_t baseVertex, const nvmtl_cov_quad *q)
+{
+    if (c->nobind || c->skip_group || c->semu_layout || c->fetch_draw || c->self_tex || c->cov_lines || !c->in_rp || !nvmtl_index_range_ok(idx, offset)) return 0;
+    struct nvmtl_cov *v = c->cov;
+    if (!v) {
+        pthread_mutex_lock(&g_cov_lock); v = g_cov_free; if (v) g_cov_free = v->next; pthread_mutex_unlock(&g_cov_lock);
+        if (!v) { v = calloc(1, sizeof *v); if (!v) return 0;
+            if (nvmtl_vk_buffer_create(NVMTL_COV_MAX * 20, 1, &v->args) || !v->args.map) { free(v); return 0; } }
+        v->n = v->nargs = v->group = 0; v->next = NULL; c->cov = v;
+    }
+    if (v->n >= NVMTL_COV_MAX) return 0;
+    v->e[v->n].q = *q; v->e[v->n].group = v->group; v->e[v->n].arg = -1;
+    if (!q->hide) { v->n++; return 0; }   // it can only cover: drawn as before
+    const VkDrawIndexedIndirectCommand a = { 6, 1, 0, baseVertex, 0 };
+    v->e[v->n].arg = (int)v->nargs; memcpy((uint8_t *)v->args.map + 20 * v->nargs, &a, sizeof a);
+    pvkCmdBindIndexBuffer(c->cb, (VkBuffer)idx->buf, offset, is32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
+    NVMTL_SEMU_DRAW(c, pvkCmdDrawIndexedIndirect(c->cb, (VkBuffer)v->args.buf, 20 * v->nargs, 1, 0));
+    v->n++; v->nargs++;
+    return 1;
+}
+static void nvmtl_cov_resolve(nvk_cmdbuf *c)   // right before the submission
+{
+    struct nvmtl_cov *v = c->cov; if (!v) return;
+    uint64_t cut = 0, px = 0; int32_t r[4], k[4];
+    for (unsigned i = 0; i < v->n; i++) {
+        if (v->e[i].arg < 0) continue;
+        int known = -1;
+        for (unsigned j = v->n; j-- > i + 1;) {
+            if (v->e[j].group != v->e[i].group || !v->e[j].q.cover || !nvmtl_cov_rect(&v->e[j].q, 1, k)) continue;
+            if (known < 0) known = nvmtl_cov_rect(&v->e[i].q, 0, r);
+            if (!known) break;
+            if (k[0] > r[0] || k[1] > r[1] || k[2] < r[2] || k[3] < r[3]) continue;
+            ((VkDrawIndexedIndirectCommand *)((uint8_t *)v->args.map + 20 * v->e[i].arg))->instanceCount = 0;
+            cut++; px += (uint64_t)(r[2] - r[0]) * (uint64_t)(r[3] - r[1]); break;
+        }
+    }
+    const uint64_t t = atomic_fetch_add(&g_cov_seen, v->nargs) + v->nargs, n = atomic_fetch_add(&g_cov_cut, cut) + cut, p = atomic_fetch_add(&g_cov_px, px) + px;
+    if (cut && (n == cut || (n >> 12) != ((n - cut) >> 12))) nvlog_raw("covered layers: %llu of %llu large layers skipped, %llu Mpx", (unsigned long long)n, (unsigned long long)t, (unsigned long long)(p / 1000000));
+}
+static void nvmtl_cov_release(nvk_cmdbuf *c)
+{
+    struct nvmtl_cov *v = c->cov; if (!v) return; c->cov = NULL; c->cov_lines = 0;
+    pthread_mutex_lock(&g_cov_lock); v->next = g_cov_free; g_cov_free = v; pthread_mutex_unlock(&g_cov_lock);
+}
+// </wtl>
 void nvmtl_vk_cmd_end_render(nvk_cmdbuf *c) {
+    nvmtl_cov_break(c);
     if (c->hz_dyn) { pvkCmdEndRendering(c->cb); c->hz_dyn = 0; } else pvkCmdEndRenderPass(c->cb);
     if (c->pt_open && c->pt_spool) pvkCmdEndQuery(c->cb, (VkQueryPool)c->pt_spool, c->pt_n);
     if (c->lsh) nvmtl_lsh_finish(c);
@@ -8825,7 +8926,7 @@ void nvmtl_vk_cmd_end_render(nvk_cmdbuf *c) {
 
 static void nvmtl_cmd_retire(nvk_cmdbuf *c)
 {
-    nvmtl_fcopy_release(c); nvmtl_lsh_release(c);
+    nvmtl_fcopy_release(c); nvmtl_lsh_release(c); nvmtl_cov_release(c);
     nvmtl_counter_retire(c);
     nvmtl_vk_cmd_retire_occlusion(c);
     if (c->timing_pool) {
@@ -9077,6 +9178,7 @@ int nvmtl_vk_submit_begin_at(nvk_cmdbuf *c, nvmtl_inflight *f, const char *who)
                                VK_ACCESS_HOST_READ_BIT | VK_ACCESS_MEMORY_READ_BIT };
         pvkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &hb, 0, NULL, 0, NULL);
     }
+    nvmtl_cov_resolve(c);   // <wtl/>
     VkResult result = pvkEndCommandBuffer(c->cb);
     const uint64_t sB = nvmtl_perf_now();
     if (result != VK_SUCCESS) { nvmtl_cmd_retire(c); return -1; }
@@ -9115,7 +9217,8 @@ int nvmtl_vk_submit_begin_at(nvk_cmdbuf *c, nvmtl_inflight *f, const char *who)
     if (pt[0]) { pt[1] = pt[0] + (sA - pt[0]) + (sD - sC); pt[2] = pt[1] + (sB - sA) + (sE - sD); pt[3] = pt[2] + (sC - sB); }
     nvmtl_xe_apply_band(band);
     if (use.m) {   // <wtl> the arrays have room for the 192 of bmem </wtl>
-        for (unsigned k = 0; k < c->nbmem && use.n < use.cap; k++) { use.m[use.n] = c->bmem[k]; use.how[use.n++] = 2; }
+        if (c->cov) { if (use.n < use.cap) { use.m[use.n] = c->cov->args.mem; use.how[use.n++] = 0; } else use.m = NULL; }
+        for (unsigned k = 0; use.m && k < c->nbmem && use.n < use.cap; k++) { use.m[use.n] = c->bmem[k]; use.how[use.n++] = 2; }
         atomic_store(&g_named_any, 1);
         pxe_submit_list(g_dev, (int)use.n, (const VkDeviceMemory *)use.m, use.how);
     }

@@ -5178,6 +5178,7 @@ static NVMTLBuffer *nvmtl_icb_scratch(uint32_t slots) {
               (unsigned long)mode);
 }
 - (void)setTriangleFillMode:(MTLTriangleFillMode)mode { NVPROF(NVP2_BIND);
+    if (mode == MTLTriangleFillModeLines) _cb->_c.cov_lines = 1;   // <wtl/>
     if (nvmtl_vk_cmd_set_polygon_mode(&_cb->_c, mode == MTLTriangleFillModeLines))
         nvlog("setTriangleFillMode:%lu REFUSED — VK_EXT_extended_dynamic_state3 is not enabled on this device",
               (unsigned long)mode);
@@ -5199,6 +5200,42 @@ static NVMTLBuffer *nvmtl_icb_scratch(uint32_t slots) {
     static int said;
     if (map && !said++) nvlog("render encoder setColorAttachmentMap: a Metal 3 pipeline uses the identity mapping, so the map has no effect, as on Apple GPUs (said once)");
 }
+// <wtl> A large rectangle of Core Animation's own shaders, recorded so that it can be left out if a later one covers it (nvmtl_cov_*).
+// _cov of the pipeline: bit 0 known, bit 1 its draws may be left out, bit 2 it covers what is below (no blending, every channel written,
+// no discard and no sample mask in the shader). With framebuffer fetch off, as in WindowServer, fetch_zero reads a dummy image, not the target.
+static uint8_t nvmtl_cov_pipeline(NVMTLRenderPipelineState *p) {
+    if (p->_cov) return p->_cov;
+    uint8_t r = 1; MTLRenderPipelineDescriptor *d = p->_descriptor; NVMTLFunction *f = (NVMTLFunction *)d.fragmentFunction;
+    MTLVertexDescriptor *v = d.vertexDescriptor; MTLVertexAttributeDescriptor *a = v.attributes[0];
+    if ([p->_vname isEqualToString:@"fixed_vert_lph_spc"] && [p->_fname isEqualToString:@"fixed_frag_lph_cph"] && p->_p.ncol == 1 && !p->_p.has_depth && !p->_p.has_stencil
+        && p->_p.samples <= 1 && !p->_p.fetch_mask && !p->_p.fetch_copy && !p->_p.tess && !d.alphaToCoverageEnabled && d.rasterizationEnabled
+        && a.format == MTLVertexFormatFloat4 && a.bufferIndex == 1 && v.layouts[1].stride >= 16 && v.layouts[1].stepFunction == MTLVertexStepFunctionPerVertex
+        && [f isKindOfClass:[NVMTLFunction class]] && f->_spirv.length > 20) {
+        MTLRenderPipelineColorAttachmentDescriptor *c = d.colorAttachments[0]; const uint32_t *w = f->_spirv.bytes; const size_t n = f->_spirv.length / 4; BOOL whole = YES;
+        for (size_t i = 5; i < n; i += w[i] >> 16) { const uint32_t op = w[i] & 0xffff; if (!(w[i] >> 16)) { whole = NO; break; }
+            if (op == 252 || op == 4416 || op == 5380) { whole = NO; break; }   // OpKill, OpTerminateInvocation, OpDemoteToHelperInvocation
+            if (op == 71 && (w[i] >> 16) == 4 && i + 3 < n && w[i + 2] == 11 && (w[i + 3] == 20 || w[i + 3] == 22)) { whole = NO; break; } }   // BuiltIn SampleMask, FragDepth
+        r |= 2; if (whole && !c.blendingEnabled && c.writeMask == MTLColorWriteMaskAll && !p->_a8mask) r |= 4;
+    }
+    p->_cov = r; return r;
+}
+- (BOOL)nvmtlCoveredDraw:(NVMTLBuffer *)ib offset:(NSUInteger)off is32:(BOOL)is32 baseVertex:(NSInteger)base {
+    const uint8_t k = _ps ? nvmtl_cov_pipeline(_ps) : 0; NVMTLBuffer *vb = _vbufAt[1], *mb = _vbufAt[2];
+    if (!(k & 2) || (_cull & 3) || _visActive || _visPending || _refused || _pass.layers > 1 || (uint64_t)_pass.w * _pass.h < 300000 || !vb || !mb) return NO;
+    if (ib->_ropt & MTLResourceStorageModePrivate || vb->_ropt & MTLResourceStorageModePrivate || mb->_ropt & MTLResourceStorageModePrivate) return NO;
+    const uint8_t *ip = [ib contents], *vp = [vb contents], *mp = [mb contents];
+    if (!ip || !vp || !mp || off + (is32 ? 24 : 12) > ib->_b.size || _vbufOff[1] >= vb->_b.size || _vbufOff[2] + 64 > mb->_b.size) return NO;
+    MTLVertexDescriptor *vd = _ps->_descriptor.vertexDescriptor; const NSUInteger ao = vd.attributes[0].offset;
+    if (_vbufOff[1] + ao >= vb->_b.size || ((_vstrideSet >> 1) & 1)) return NO;
+    nvmtl_cov_quad q = { ip + off, vp + _vbufOff[1] + ao, mp + _vbufOff[2], is32, (uint32_t)vd.layouts[1].stride, vb->_b.size - _vbufOff[1] - ao, (int32_t)base,
+        { 0, 0, _pass.w, _pass.h, 0, 1 }, { 0, 0, (int32_t)_pass.w, (int32_t)_pass.h }, _pass.w, _pass.h, 1, (k & 4) != 0 };
+    if (_hasVP) memcpy(q.vp, _vp, sizeof q.vp);
+    if (_hasSC) { q.sc[0] = (int32_t)_sc[0]; q.sc[1] = (int32_t)_sc[1]; q.sc[2] = (int32_t)MIN((uint64_t)_sc[0] + _sc[2], (uint64_t)INT32_MAX); q.sc[3] = (int32_t)MIN((uint64_t)_sc[1] + _sc[3], (uint64_t)INT32_MAX); }
+    int32_t r[4]; if (!nvmtl_cov_rect(&q, 0, r)) return NO;   // as the vertices are now, only to choose the large ones; decided again at the submission
+    if ((uint64_t)(r[2] - r[0]) * (uint64_t)(r[3] - r[1]) * 4 < (uint64_t)_pass.w * _pass.h) return NO;
+    return nvmtl_vk_cmd_draw_covered(&_cb->_c, &ib->_b, off, is32, (int32_t)base, &q) == 1;
+}
+// </wtl>
 - (void)drawIndexedPrimitives:(MTLPrimitiveType)type indexCount:(NSUInteger)count indexType:(MTLIndexType)it
                   indexBuffer:(id<MTLBuffer>)ib indexBufferOffset:(NSUInteger)off
                 instanceCount:(NSUInteger)instances baseVertex:(NSInteger)baseVertex baseInstance:(NSUInteger)baseInstance { NVPROF(NVP2_DRAW);
@@ -5215,6 +5252,8 @@ static NVMTLBuffer *nvmtl_icb_scratch(uint32_t slots) {
     if (nvmtl_vk_cmd_set_topology(&_cb->_c, (unsigned)type)) return;
     if ([self nvmtlVertexInputs]) return;
     nvtrace("  indexed count %lu u32 %d off %lu instances %lu baseVertex %ld", (unsigned long)count, it == MTLIndexTypeUInt32, (unsigned long)off, (unsigned long)instances, (long)baseVertex);
+    if (count == 6 && instances == 1 && !baseInstance && type == MTLPrimitiveTypeTriangle && nvmtl_vk_cov_on()   // <wtl/>
+        && [self nvmtlCoveredDraw:b offset:off is32:it == MTLIndexTypeUInt32 baseVertex:baseVertex]) return;
     nvmtl_vk_cmd_draw_indexed(&_cb->_c, &b->_b, off, (uint32_t)count, it == MTLIndexTypeUInt32,
                               (uint32_t)instances, (int32_t)baseVertex, (uint32_t)baseInstance);
 }

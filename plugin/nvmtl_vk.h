@@ -121,6 +121,7 @@ typedef struct { void *cb; void *fb; void *pool; void *dset[2]; void *depth_view
                  /* tiled stand-in of a linear target (nvmtl_lsh_*): the open pass's one with its real target, and all this command buffer holds */
                  uint64_t fcid;   /* nvmtl_pclr_*: this command buffer, 0 until it needs a number */
                  void *lsh; void *lsh_dst; void *lshs[8]; unsigned nlshs;
+                 struct nvmtl_cov *cov; uint8_t cov_lines;   /* <wtl> covered layers (nvmtl_cov_*) </wtl> */
                  void *bmem[192]; unsigned nbmem;   /* <wtl> use list, checking only: what the buffers and textures bound live in (nvmtl_vk_use_list) </wtl> */
                  /* passtime extras: draws, colour 0 (1 load, 2 linear memory), and a pipeline statistics pool for shaded pixels */
                  uint32_t pt_draws[128], pt_btw[128][4]; uint8_t pt_kind[128]; void *pt_spool; uint8_t pt_px;
@@ -172,6 +173,12 @@ int  nvmtl_vk_buffer_create(size_t size, int host_visible, nvk_buffer *out);
    not every memory of the process (nvmtl_vk_use_list_mode: 0 off, 1 on, 2 check: list everything, count what is missing).
    how: 1 the memory belongs to one Metal resource, 0 it is shared and always listed. The arrays must live until the submit. </wtl> */
 int  nvmtl_vk_use_list_mode(void);
+/* <wtl> Covered layers (nvmtl_vk.c, nvmtl_cov_*): a rectangle Core Animation draws, where the CPU can read its vertices.
+   nvmtl_cov_rect: the pixels it covers, x0 y0 x1 y1, rounded inward (cover) or outward; 0 when it is not an upright rectangle. */
+typedef struct { const uint8_t *idx, *vtx, *mtx; uint32_t is32, stride; size_t vmax; int32_t base; float vp[6]; int32_t sc[4]; uint32_t w, h; uint8_t hide, cover; } nvmtl_cov_quad;
+int  nvmtl_vk_cov_on(void);
+int  nvmtl_cov_rect(const nvmtl_cov_quad *q, int cover, int32_t out[4]);
+int  nvmtl_vk_cmd_draw_covered(nvk_cmdbuf *c, nvk_buffer *idx, size_t offset, int is32, int32_t baseVertex, const nvmtl_cov_quad *q);   /* 1 drawn */
 void nvmtl_vk_use_list(void **mems, unsigned char *how, unsigned n, unsigned cap);
 enum { NVP_BEGIN, NVP_BUFNEW, NVP_BUFPOOL, NVP_BUFDEL, NVP_HEAP, NVP_SYNCIN, NVP_SYNCOUT, NVP_COPY, NVP_N };
 uint64_t nvmtl_perf_now(void);
