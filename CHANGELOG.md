@@ -28,6 +28,10 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
     of the 12.6 ms a request took while leaving full screen.
   - `134217728`: a pass that clears a texture larger than its area clears only the part drawn since the last whole clear in the same command
     buffer. In a bench the wait before such a pass went from 0.39 to 0.01 ms.
+- **Half-precision constants in render shaders are read together** (off by default: `NVMTL_SAFE_ALIGN4=1`, or bit `268435456` of `xe-live` for
+  WindowServer). The alignment guard told the compiler such data was only 2-byte aligned, so each 16-bit value was a memory read of its own
+  for every pixel. QuartzCore's video colour conversion went from 3.4 to 2.3 ms for 917x516 in a bench, with the same pixels. Not run in
+  WindowServer yet.
 - **GPU time per render pass** (a diagnostic, does nothing unless asked): the request file can now name one process, a number of passes
   and `pixels`; each line also gives the draws, the shaded pixels, whether the target is loaded or cleared, and whether it is linear.
 

@@ -5465,6 +5465,36 @@ static NSData *nvmtl_address_shader_g0(const void *data, size_t len, uint32_t fl
     if (info && !nvmtl_align_guard_on()) memset(info, 0, 4 * sizeof *info);
     NSData *result = nvmtl_safe_physical_shader(out, n); xlate_free(out, n); return result;
 }
+// <wtl> The SAFE module of a render shader puts every access whose alignment was only promised at the size of its scalar. For half-precision
+// data that is 2 bytes, and below 4 the Intel compiler reads each 16-bit value with a message of its own: QuartzCore's video colour
+// conversion re-read ~60 constants for every pixel. A buffer is bound at a multiple of 4 at least, which is all this keeps of the
+// promise; an 8 or 16-byte promise broken by the binding is still not relied on. Same module twice, only the alignment words differ.
+// Off by default: xe-live bit 268435456 for WindowServer (for pipelines made from then on), or NVMTL_SAFE_ALIGN4=1.
+static int nvmtl_align4_on(void)
+{
+    static int env = -1, ws;
+    if (env < 0) { ws = getprogname() && !strcmp(getprogname(), "WindowServer"); const char *e = getenv("NVMTL_SAFE_ALIGN4"); env = e && e[0] == '1'; }
+    return env || (ws && (nvmtl_xe_live_raw() & 268435456u));
+}
+static NSData *nvmtl_align4(NSData *fast, NSData *safe)
+{
+    if (!fast || !safe || fast.length != safe.length || fast.length % 4) return safe;
+    NSMutableData *out = [safe mutableCopy]; uint32_t *o = out.mutableBytes; const uint32_t *f = fast.bytes; unsigned n = 0;
+    const size_t nw = safe.length / 4;
+    for (size_t i = 5; i < nw; ) {
+        const uint32_t len = o[i] >> 16, op = o[i] & 0xffffu, at = op == 61 ? 4 : op == 62 ? 3 : 0;   // OpLoad, OpStore: the word of the memory access mask
+        if (!len || i + len > nw || f[i] != o[i]) return safe;
+        for (uint32_t k = 1; k < len; k++) {
+            if (f[i + k] == o[i + k]) continue;
+            if (!at || k != at + 1 || !(o[i + at] & 2u)) return safe;   // anything but an Aligned value differs: not the module this expects
+            if (o[i + k] < 4 && f[i + k] >= 4) { o[i + k] = 4; n++; }
+        }
+        i += len;
+    }
+    static _Atomic unsigned said; if (n && !atomic_fetch_add(&said, 1)) nvlog("align guard: %u half-precision access(es) of a SAFE module kept at 4 bytes", n);
+    return out;
+}
+// </wtl>
 static NSData *nvmtl_address_shader(const void *data, size_t len) {
     uint32_t info[4];
     NSData *d = nvmtl_address_shader_g(data, len, 0, info);
@@ -5472,7 +5502,8 @@ static NSData *nvmtl_address_shader(const void *data, size_t len) {
         const unsigned long long k = atomic_fetch_add(&g_ag_render_safe, 1) + 1;
         if (!(k & (k - 1))) nvlog("align guard: %llu render module(s) built SAFE - %u access(es) rested on a promised %u-byte alignment (bindings %#x%s)",
                                   k, info[3], info[1], info[0], info[2] ? ", untraceable" : "");
-        d = nvmtl_address_shader_g(data, len, 1, NULL);
+        NSData *safe = nvmtl_address_shader_g(data, len, 1, NULL);
+        d = nvmtl_align4_on() ? nvmtl_align4(d, safe) : safe;
     }
     return d;
 }
