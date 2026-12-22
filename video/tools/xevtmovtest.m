@@ -1,18 +1,22 @@
 // xevtmovtest: the video track of a movie (.mov / .mp4, read with AVFoundation, samples as stored) through a
 // VTDecompressionSession, one MD5 per picture (cropped NV12 / P010 planes) keyed by presentation time.
 //   xevtmovtest <movie> ref <out.md5>   Apple's decoder (ours not registered; software if Apple has no hardware one)
+//   xevtmovtest <movie> ours <out.md5>  the MD5s of ours (to compare two builds or two switches)
+//   LIMIT=<n> stops after n samples; NOMD5=1 leaves the pictures alone and prints the CPU time per picture
 //   xevtmovtest <movie> <ref.md5>       with the XeGfx decoders registered (vt/xevt.c): every picture must match
 #import <AVFoundation/AVFoundation.h>
 #include <CommonCrypto/CommonDigest.h>
 #include <VideoToolbox/VideoToolbox.h>
 #include <stdio.h>
 #include <time.h>
+#include <sys/resource.h>
 
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 int32_t NMXVT_Register(int rating);
 
 static NSMutableDictionary<NSNumber *, NSString *> *gGot;
-static int gErrs;
+static int gErrs, gN;
+static double cpu_ms(void) { struct rusage u; getrusage(RUSAGE_SELF, &u); return (u.ru_utime.tv_sec + u.ru_stime.tv_sec) * 1e3 + (u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e3; }
 static double now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
 
 static void out_cb(void *ref, void *src, OSStatus st, VTDecodeInfoFlags fl, CVImageBufferRef img, CMTime pts, CMTime dur)
@@ -20,6 +24,7 @@ static void out_cb(void *ref, void *src, OSStatus st, VTDecodeInfoFlags fl, CVIm
     (void)ref; (void)src; (void)dur;
     if (st) { gErrs++; fprintf(stderr, "frame error %d at %.3f\n", (int)st, CMTimeGetSeconds(pts)); return; }
     if (!img) { if (!(fl & kVTDecodeInfo_FrameDropped)) gErrs++; return; }
+    gN++; if (getenv("NOMD5")) return;
     CVPixelBufferLockBaseAddress(img, kCVPixelBufferLock_ReadOnly);
     const OSType pf = CVPixelBufferGetPixelFormatType(img);
     const size_t b = (pf == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange || pf == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange) ? 2 : 1;
@@ -72,7 +77,8 @@ int main(int argc, char **argv)
         printf("decoder: %s, hardware %s\n", mkref ? "Apple" : "XeGfx registered", hw == kCFBooleanTrue ? "yes" : "no");
         int samples = 0; const double t0 = now_ms();
         CMSampleBufferRef sb;
-        while ((sb = [out copyNextSampleBuffer])) {
+        const int limit = getenv("LIMIT") ? atoi(getenv("LIMIT")) : 0; const double c0 = cpu_ms();
+        while ((!limit || samples < limit) && (sb = [out copyNextSampleBuffer])) {
             if (CMSampleBufferGetNumSamples(sb)) {
                 st = VTDecompressionSessionDecodeFrame(ses, sb, 0, NULL, NULL);
                 if (st) { fprintf(stderr, "DecodeFrame = %d at sample %d\n", (int)st, samples); gErrs++; }
@@ -81,10 +87,11 @@ int main(int argc, char **argv)
             CFRelease(sb);
         }
         VTDecompressionSessionWaitForAsynchronousFrames(ses);
-        const double ms = now_ms() - t0;
+        const double ms = now_ms() - t0, cpu = cpu_ms() - c0;
+        if (getenv("NOMD5")) { printf("%d pictures: %.2f ms each, CPU %.2f ms each, %d errors\n", gN, ms / (gN ? gN : 1), cpu / (gN ? gN : 1), gErrs); return gErrs != 0; }
         VTDecompressionSessionInvalidate(ses); CFRelease(ses);
         NSArray *keys = [gGot.allKeys sortedArrayUsingSelector:@selector(compare:)];
-        if (mkref) {
+        if (mkref || !strcmp(argv[2], "ours")) {
             NSMutableString *s = [NSMutableString string];
             for (NSNumber *k in keys) [s appendFormat:@"%.6f %@\n", k.doubleValue, gGot[k]];
             [s writeToFile:@(argv[3]) atomically:NO encoding:NSUTF8StringEncoding error:nil];

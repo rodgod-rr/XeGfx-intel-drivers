@@ -5,6 +5,7 @@
 // (third_party/webkit-spi, BSD).
 // Loaded by the XeGfx Metal plugin's libnmxvt hook (plugin/NVMTLDevice.m, nvmtl_nmxvt_register) through NMXVT_Register.
 // Environment: XEVT_LOG=1 logs to stderr; XEVT_NO_H264=1 / XEVT_NO_HEVC=1 / XEVT_NO_VP9=1 / XEVT_NO_AV1=1 leave that codec out.
+#include "../src/xehost.h"
 #include "../src/xeh264dec.h"
 #include "../src/xehevcdec.h"
 #include "../src/xeav1dec.h"
@@ -89,8 +90,8 @@ static OSStatus b_invalidate(CMBaseObjectRef o)
         s->opened = false;
     }
     if (s->colour) { CFRelease(s->colour); s->colour = NULL; }
-    if (s->frames) LOG("per frame: decodeFrame %.2f ms (engine %.2f, copy %.2f); %u frames, %u errors",
-                       s->tIn / s->frames, s->tEngine / s->frames, s->tCopy / s->frames, s->frames, s->errors);
+    if (s->frames) LOG("per frame: decodeFrame %.2f ms (engine %.2f, copy %.2f); %u frames, %u errors; %u direct copies in the process",
+                       s->tIn / s->frames, s->tEngine / s->frames, s->tCopy / s->frames, s->frames, s->errors, (unsigned)xehost_copies);
     pthread_mutex_unlock(&s->lock);
     return noErr;
 }
@@ -204,13 +205,13 @@ static OSStatus v9_decodeFrame(DState *s, VTVideoDecoderFrame frame, const uint8
         } else if (!pool || CVPixelBufferPoolCreatePixelBuffer(NULL, pool, &pb) || !pb) res = kVTVideoDecoderMalfunctionErr;
         if (pb) {
             const double tc = nowms();
-            CVPixelBufferLockBaseAddress(pb, 0);
+            CVPixelBufferLockBaseAddress(pb, 0); xehost_surface = CVPixelBufferGetIOSurface(pb);
             const unsigned w = (unsigned)CVPixelBufferGetWidth(pb), h = (unsigned)CVPixelBufferGetHeight(pb);
             if (xevp9dec_read(&s->v9, got - 1, CVPixelBufferGetBaseAddressOfPlane(pb, 0), CVPixelBufferGetBytesPerRowOfPlane(pb, 0),
                               CVPixelBufferGetBaseAddressOfPlane(pb, 1), CVPixelBufferGetBytesPerRowOfPlane(pb, 1),
                               w < (unsigned)gw ? w : (unsigned)gw, h < (unsigned)gh ? h : (unsigned)gh))
                 res = kVTVideoDecoderMalfunctionErr;
-            CVPixelBufferUnlockBaseAddress(pb, 0);
+            xehost_surface = NULL; CVPixelBufferUnlockBaseAddress(pb, 0);
             if (s->colour) CVBufferSetAttachments(pb, s->colour, kCVAttachmentMode_ShouldPropagate);
             s->tCopy += nowms() - tc;
         }
@@ -287,13 +288,13 @@ static OSStatus hv_decodeFrame(DState *s, const uint8_t *p, size_t len, CVPixelB
         if (!pool || CVPixelBufferPoolCreatePixelBuffer(NULL, pool, &pb) || !pb) res = kVTVideoDecoderMalfunctionErr;
         else {
             const double tc = nowms();
-            CVPixelBufferLockBaseAddress(pb, 0);
+            CVPixelBufferLockBaseAddress(pb, 0); xehost_surface = CVPixelBufferGetIOSurface(pb);
             const unsigned w = (unsigned)CVPixelBufferGetWidth(pb), h = (unsigned)CVPixelBufferGetHeight(pb);
             if (xehevcdec_read(d, got - 1, CVPixelBufferGetBaseAddressOfPlane(pb, 0), CVPixelBufferGetBytesPerRowOfPlane(pb, 0),
                                CVPixelBufferGetBaseAddressOfPlane(pb, 1), CVPixelBufferGetBytesPerRowOfPlane(pb, 1),
                                w < (unsigned)gw ? w : (unsigned)gw, h < (unsigned)gh ? h : (unsigned)gh))
                 res = kVTVideoDecoderMalfunctionErr;
-            CVPixelBufferUnlockBaseAddress(pb, 0);
+            xehost_surface = NULL; CVPixelBufferUnlockBaseAddress(pb, 0);
             if (s->colour) CVBufferSetAttachments(pb, s->colour, kCVAttachmentMode_ShouldPropagate);
             s->tCopy += nowms() - tc;
         }
@@ -366,13 +367,13 @@ static OSStatus av_decodeFrame(DState *s, const uint8_t *p, size_t len, CVPixelB
         if (!pool || CVPixelBufferPoolCreatePixelBuffer(NULL, pool, &pb) || !pb) res = kVTVideoDecoderMalfunctionErr;
         else {
             const double tc = nowms();
-            CVPixelBufferLockBaseAddress(pb, 0);
+            CVPixelBufferLockBaseAddress(pb, 0); xehost_surface = CVPixelBufferGetIOSurface(pb);
             const unsigned w = (unsigned)CVPixelBufferGetWidth(pb), h = (unsigned)CVPixelBufferGetHeight(pb);
             if (xeav1dec_read(d, got - 1, CVPixelBufferGetBaseAddressOfPlane(pb, 0), CVPixelBufferGetBytesPerRowOfPlane(pb, 0),
                               CVPixelBufferGetBaseAddressOfPlane(pb, 1), CVPixelBufferGetBytesPerRowOfPlane(pb, 1),
                               w < (unsigned)gw ? w : (unsigned)gw, h < (unsigned)gh ? h : (unsigned)gh))
                 res = kVTVideoDecoderMalfunctionErr;
-            CVPixelBufferUnlockBaseAddress(pb, 0);
+            xehost_surface = NULL; CVPixelBufferUnlockBaseAddress(pb, 0);
             if (s->colour) CVBufferSetAttachments(pb, s->colour, kCVAttachmentMode_ShouldPropagate);
             s->tCopy += nowms() - tc;
         }
@@ -496,13 +497,13 @@ static OSStatus d_decodeFrame(VTVideoDecoderRef o, VTVideoDecoderFrame frame, CM
         if (!pool || CVPixelBufferPoolCreatePixelBuffer(NULL, pool, &pb) || !pb) res = kVTVideoDecoderMalfunctionErr;
         else {
             const double tc = nowms();
-            CVPixelBufferLockBaseAddress(pb, 0);
+            CVPixelBufferLockBaseAddress(pb, 0); xehost_surface = CVPixelBufferGetIOSurface(pb);
             const unsigned w = (unsigned)CVPixelBufferGetWidth(pb), h = (unsigned)CVPixelBufferGetHeight(pb);
             if (xeh264dec_read_nv12(&s->dec, surf, CVPixelBufferGetBaseAddressOfPlane(pb, 0), CVPixelBufferGetBytesPerRowOfPlane(pb, 0),
                                     CVPixelBufferGetBaseAddressOfPlane(pb, 1), CVPixelBufferGetBytesPerRowOfPlane(pb, 1),
                                     w < (unsigned)s->dec.cur_w ? w : (unsigned)s->dec.cur_w, h < (unsigned)s->dec.cur_h ? h : (unsigned)s->dec.cur_h))
                 res = kVTVideoDecoderMalfunctionErr;
-            CVPixelBufferUnlockBaseAddress(pb, 0);
+            xehost_surface = NULL; CVPixelBufferUnlockBaseAddress(pb, 0);
             if (s->colour) CVBufferSetAttachments(pb, s->colour, kCVAttachmentMode_ShouldPropagate);
             s->tCopy += nowms() - tc;
         }

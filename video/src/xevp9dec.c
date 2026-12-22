@@ -1,6 +1,7 @@
 // xevp9dec.c: VP9 on the Intel video engine through Vulkan Video (see xevp9dec.h). The Vulkan setup follows
 // xeh264dec.c; the session has no parameters object (VP9 has no parameter sets).
 #include "xevp9dec.h"
+#include "xehost.h"
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,6 +39,7 @@ struct XeVp9Vk {
     VkBuffer bs; VkDeviceMemory bsMem; uint8_t *bsCpu; VkDeviceSize bsSize;
     VkImage img[XEVP9_SURFACES]; VkImageView view[XEVP9_SURFACES]; VkImageLayout layout[XEVP9_SURFACES];
     VkBuffer rd; VkDeviceMemory rdMem; uint8_t *rdCpu; VkDeviceSize rdSize;
+    XeHost host;   // copies straight into the client's surface
     VkExtent2D coded[XEVP9_SURFACES];
 };
 
@@ -142,14 +144,16 @@ static int vk_open(XeVp9Vk *v, int profile, unsigned maxW, unsigned maxH)
     VkDeviceQueueCreateInfo qci[2] = {
         { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, NULL, 0, v->qfDec, 1, &pr },
         { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, NULL, 0, v->qfXfer, 1, &pr } };
-    const char *ext[] = { "VK_KHR_video_queue", "VK_KHR_video_decode_queue", "VK_KHR_video_decode_vp9" };
+    const bool direct = xehost_wanted(v->gipa, v->inst, v->pd);
+    const char *ext[] = { "VK_KHR_video_queue", "VK_KHR_video_decode_queue", "VK_KHR_video_decode_vp9", "VK_EXT_external_memory_host" };
     VkPhysicalDeviceVideoDecodeVP9FeaturesKHR fvp9 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_DECODE_VP9_FEATURES_KHR, NULL, VK_TRUE };
     VkPhysicalDeviceVulkan13Features f13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, &fvp9 };
     f13.synchronization2 = VK_TRUE;
     VkPhysicalDeviceVulkan11Features f11 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &f13 };
     f11.samplerYcbcrConversion = VK_TRUE;
-    VkDeviceCreateInfo dci = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f11, 0, v->qfXfer == v->qfDec ? 1u : 2u, qci, 0, NULL, 3, ext, NULL };
+    VkDeviceCreateInfo dci = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f11, 0, v->qfXfer == v->qfDec ? 1u : 2u, qci, 0, NULL, direct ? 4u : 3u, ext, NULL };
     VKCHK(v->vkCreateDevice(v->pd, &dci, NULL, &v->dev));
+    if (direct) xehost_open(&v->host, v->gipa, v->inst, v->pd, v->dev);
 #define X(f) if (!(v->f = (PFN_##f)v->vkGetDeviceProcAddr(v->dev, #f))) { XERR("no %s", #f); return -1; }
     XE_VK_DFUNCS(X)
 #undef X
@@ -409,10 +413,12 @@ int xevp9dec_read(XeVp9Dec *d, int surf, uint8_t *y, size_t ystride, uint8_t *uv
     VkBufferImageCopy c[2] = {
         { 0, aw, ah, { VK_IMAGE_ASPECT_PLANE_0_BIT, 0, 0, 1 }, { 0, 0, 0 }, { aw, ah, 1 } },
         { (VkDeviceSize)aw * ah * b, aw / 2, ah / 2, { VK_IMAGE_ASPECT_PLANE_1_BIT, 0, 0, 1 }, { 0, 0, 0 }, { aw / 2, ah / 2, 1 } } };
-    v->vkCmdCopyImageToBuffer(cb, v->img[surf], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, v->rd, 2, c);
+    const VkBuffer to = xehost_target(&v->host, y, ystride, uv, uvstride, 0, 0, w, h, b, c);
+    v->vkCmdCopyImageToBuffer(cb, v->img[surf], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to ? to : v->rd, 2, c);
     barrier(v, cb, surf, VK_IMAGE_LAYOUT_VIDEO_DECODE_DPB_KHR, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT);
     VKCHK(v->vkEndCommandBuffer(cb));
     if (submit_wait(v, v->qXfer, cb)) return -1;
+    if (to) return 0;
     for (unsigned r = 0; r < h; r++) memcpy(y + r * ystride, v->rdCpu + (size_t)r * aw * b, (size_t)w * b);
     const uint8_t *cp = v->rdCpu + (size_t)aw * ah * b;
     const size_t cw = (size_t)((w + 1) & ~1u) * b;
@@ -436,7 +442,7 @@ void xevp9dec_close(XeVp9Dec *d)
 {
     XeVp9Vk *v = d->vk;
     if (v) {
-        if (v->dev) { v->vkDeviceWaitIdle(v->dev); v->vkDestroyDevice(v->dev, NULL); }
+        if (v->dev) { v->vkDeviceWaitIdle(v->dev); xehost_close(&v->host); v->vkDestroyDevice(v->dev, NULL); }
         if (v->inst && v->vkDestroyInstance) v->vkDestroyInstance(v->inst, NULL);
         free(v);
     }

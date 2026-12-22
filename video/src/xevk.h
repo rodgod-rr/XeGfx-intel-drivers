@@ -8,6 +8,7 @@
 #include <stdint.h>
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
+#include "xehost.h"
 
 enum { XEVK_MAX_SURFACES = 18 };
 
@@ -45,6 +46,7 @@ typedef struct {
     VkImage img[XEVK_MAX_SURFACES]; VkImageView view[XEVK_MAX_SURFACES]; VkImageLayout layout[XEVK_MAX_SURFACES];
     VkExtent2D coded[XEVK_MAX_SURFACES];
     VkBuffer rd; VkDeviceMemory rdMem; uint8_t *rdCpu; VkDeviceSize rdSize;
+    XeHost host;   // copies straight into the client's surface
 } XeVkVid;
 
 typedef struct {

@@ -76,12 +76,13 @@ assina_itens() {
   if [ -f "$ASSINA" ]; then bash "$ASSINA" "$@"; else codesign -f -s - "$@" 2>/dev/null || { echo "codesign falhou"; return 1; }; fi
 }
 poe_userland() {
-  local vivo=; [ -f "$GB/nvmtl-xe/xe-live" ] && vivo=$(cat "$GB/nvmtl-xe/xe-live")   # as chaves ligadas continuam depois de atualizar
+  local vivo=; [ -f "$GB/nvmtl-xe/xe-live" ] && vivo=$(cat "$GB/nvmtl-xe/xe-live"); local vd=; [ -f "$GB/nvmtl-xe/video-direct" ] && vd=1   # as chaves ligadas continuam depois de atualizar
   tira "$GB/NVMTLDriverXe.bundle" "$GB/nvmtl-xe" || return 1
   ditto "$PACOTE/NVMTLDriverXe.bundle" "$GB/NVMTLDriverXe.bundle" && ditto "$PACOTE/nvmtl-xe" "$GB/nvmtl-xe" || return 1
   echo '!*' > "$GB/nvmtl-xe-allow.txt"; chmod 644 "$GB/nvmtl-xe-allow.txt"
   chown -R root:wheel "$GB/nvmtl-xe"; chmod -R go-w,a+rX "$GB/nvmtl-xe"
   [ -z "$vivo" ] || { echo "$vivo" > "$GB/nvmtl-xe/xe-live" && chmod 644 "$GB/nvmtl-xe/xe-live" && echo "xe-live mantido: $vivo"; }
+  [ -z "$vd" ] || { : > "$GB/nvmtl-xe/video-direct" && chmod 644 "$GB/nvmtl-xe/video-direct" && echo "video-direct mantido"; }
   assina_itens "$GB/NVMTLDriverXe.bundle" "$GB"/nvmtl-xe/*.dylib || return 1
   mkdir -p "$GB/nvmtl-xe/aircache" "$GB/nvmtl-xe/spvcache"; chown _windowserver:wheel "$GB/nvmtl-xe/aircache" "$GB/nvmtl-xe/spvcache"
   install -m 755 -o root -g wheel "$A/instalar.sh" "$A/guarda.sh" "$PACOTE/xgprobe" "$PACOTE/mtlprobe" "$PACOTE/mtlbench" "$BASE/"

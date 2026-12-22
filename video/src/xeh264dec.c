@@ -1,6 +1,7 @@
 // xeh264dec.c: H.264 on the Intel video engine through Vulkan Video (see xeh264dec.h).
 // Picture management from NullMoth's vendor/nvenc/src/dec.c (mickys/nvenc, MIT, video/third_party/LICENSE.nvenc).
 #include "xeh264dec.h"
+#include "xehost.h"
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,6 +40,7 @@ struct XeVk {
     VkBuffer bs; VkDeviceMemory bsMem; uint8_t *bsCpu; VkDeviceSize bsSize;
     VkImage img[XEDEC_SURFACES]; VkImageView view[XEDEC_SURFACES]; VkImageLayout layout[XEDEC_SURFACES];
     VkBuffer rd; VkDeviceMemory rdMem; uint8_t *rdCpu; VkDeviceSize rdSize;
+    XeHost host;   // copies straight into the client's surface
     VkExtent2D coded[XEDEC_SURFACES];
 };
 
@@ -147,13 +149,15 @@ static int vk_open(XeVk *v, unsigned maxW, unsigned maxH)
     VkDeviceQueueCreateInfo qci[2] = {
         { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, NULL, 0, v->qfDec, 1, &pr },
         { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, NULL, 0, v->qfXfer, 1, &pr } };
-    const char *ext[] = { "VK_KHR_video_queue", "VK_KHR_video_decode_queue", "VK_KHR_video_decode_h264" };
+    const bool direct = xehost_wanted(v->gipa, v->inst, v->pd);
+    const char *ext[] = { "VK_KHR_video_queue", "VK_KHR_video_decode_queue", "VK_KHR_video_decode_h264", "VK_EXT_external_memory_host" };
     VkPhysicalDeviceVulkan13Features f13 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
     f13.synchronization2 = VK_TRUE;
     VkPhysicalDeviceVulkan11Features f11 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &f13 };
     f11.samplerYcbcrConversion = VK_TRUE;
-    VkDeviceCreateInfo dci = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f11, 0, v->qfXfer == v->qfDec ? 1u : 2u, qci, 0, NULL, 3, ext, NULL };
+    VkDeviceCreateInfo dci = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f11, 0, v->qfXfer == v->qfDec ? 1u : 2u, qci, 0, NULL, direct ? 4u : 3u, ext, NULL };
     VKCHK(v->vkCreateDevice(v->pd, &dci, NULL, &v->dev));
+    if (direct) xehost_open(&v->host, v->gipa, v->inst, v->pd, v->dev);
 #define X(f) if (!(v->f = (PFN_##f)v->vkGetDeviceProcAddr(v->dev, #f))) { XERR("no %s", #f); return -1; }
     XE_VK_DFUNCS(X)
 #undef X
@@ -587,11 +591,13 @@ int xeh264dec_read_nv12(XeH264Dec *d, int surf, uint8_t *y, size_t ystride, uint
     VkBufferImageCopy c[2] = {
         { 0, e.width, e.height, { VK_IMAGE_ASPECT_PLANE_0_BIT, 0, 0, 1 }, { 0, 0, 0 }, { e.width, e.height, 1 } },
         { (VkDeviceSize)e.width * e.height, e.width / 2, e.height / 2, { VK_IMAGE_ASPECT_PLANE_1_BIT, 0, 0, 1 }, { 0, 0, 0 }, { e.width / 2, e.height / 2, 1 } } };
-    v->vkCmdCopyImageToBuffer(cb, v->img[surf], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, v->rd, 2, c);
+    const int x0 = d->x0[surf] & ~1, y0 = d->y0[surf] & ~1;
+    const VkBuffer to = xehost_target(&v->host, y, ystride, uv, uvstride, (unsigned)x0, (unsigned)y0, w, h, 1, c);
+    v->vkCmdCopyImageToBuffer(cb, v->img[surf], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to ? to : v->rd, 2, c);
     barrier(v, cb, surf, VK_IMAGE_LAYOUT_VIDEO_DECODE_DPB_KHR, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT);
     VKCHK(v->vkEndCommandBuffer(cb));
     if (submit_wait(v, v->qXfer, cb)) return -1;
-    const int x0 = d->x0[surf] & ~1, y0 = d->y0[surf] & ~1;
+    if (to) return 0;
     for (unsigned r = 0; r < h; r++) memcpy(y + r * ystride, v->rdCpu + (size_t)(y0 + (int)r) * e.width + x0, w);
     const uint8_t *cp = v->rdCpu + (size_t)e.width * e.height;
     for (unsigned r = 0; r < h / 2; r++) memcpy(uv + r * uvstride, cp + (size_t)(y0 / 2 + (int)r) * e.width + x0, w);
@@ -612,7 +618,7 @@ void xeh264dec_close(XeH264Dec *d)
 {
     XeVk *v = d->vk;
     if (v) {
-        if (v->dev) { v->vkDeviceWaitIdle(v->dev); v->vkDestroyDevice(v->dev, NULL); }   // frees the session, images and memory with it
+        if (v->dev) { v->vkDeviceWaitIdle(v->dev); xehost_close(&v->host); v->vkDestroyDevice(v->dev, NULL); }   // frees the session, images and memory with it
         if (v->inst && v->vkDestroyInstance) v->vkDestroyInstance(v->inst, NULL);
         free(v);
     }

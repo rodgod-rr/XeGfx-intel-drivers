@@ -33,6 +33,10 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   for every pixel. In a bench, with the same pixels, QuartzCore's video colour conversion went from 3.4 to 2.3 ms for 917x516 with a Display P3
   target, and from about 2.1 to 1.8 ms with an sRGB one. In WindowServer, which runs the second kind here, the pass only went from 3.03 to
   2.93 ms, too little to tell from the run-to-run spread.
+- **Decoded video goes straight into the client's surface** (off by default: the file `/Library/GPUBundles/nvmtl-xe/video-direct`, or
+  `XEVIDEO_DIRECT=1`). The GPU copied each picture into a buffer and the CPU copied it again. CPU time per picture in a bench: AV1 1440p
+  1.35 to 0.77 ms, H.264 1080p 0.89 to 0.63, HEVC 1080p 0.93 to 0.67, with the same bytes in 690 pictures. The VP9 decoder has the same
+  change but was not compared. Not run in Safari yet.
 - **GPU time per render pass** (a diagnostic, does nothing unless asked): the request file can now name one process, a number of passes
   and `pixels`; each line also gives the draws, the shaded pixels, whether the target is loaded or cleared, and whether it is linear.
 
