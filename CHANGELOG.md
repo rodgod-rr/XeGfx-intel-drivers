@@ -4,6 +4,8 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 ## rodgod-rr 0.1.5 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
 
+**After updating:** the shaders are compiled again, so the first start and the first use of each app can be slow. This is normal.
+
 Tested on the G15 on 2026-12-21, with NullMoth's NVIDIA driver loaded beside it. Where something was not tested, the entry says so.
 
 New:
@@ -65,6 +67,8 @@ Building:
 
 ## rodgod-rr 0.1.4 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
 
+**After updating:** the shaders are compiled again, so the first start and the first use of each app can be slow. This is normal.
+
 Booted on the G15 on 2026-12-21, with NullMoth's NVIDIA driver loaded beside it: the stage 1 self test entered 9 of 9
 pages, WindowServer's mipmapped views got their stand-ins (no mipmap refusals left), and no GPU hang.
 
@@ -92,6 +96,8 @@ From the upstream issues (watchthelight-labs/WTLIntelGfx):
   slow path. They now get a stand-in refreshed at every submission, showing level 0. `NVMTL_NO_MIP_STANDIN=1` goes back.
 
 ## rodgod-rr 0.1.3 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
+
+**After updating:** the shaders are compiled again, so the first start and the first use of each app can be slow. This is normal.
 
 Booted on the G15 on 2026-12-18 and 19, with NullMoth's NVIDIA driver loaded beside it. Problems still open are in the
 [known issues](KNOWN-ISSUES.md).
@@ -141,6 +147,8 @@ Diagnostics (all off by default):
 
 ## rodgod-rr 0.1.2 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
 
+**After updating:** the shaders are compiled again, so the first start and the first use of each app can be slow. This is normal.
+
 Dual GPU: XeGfx runs beside NullMoth's NVIDIA driver, as on Windows. Booted on the G15 on 2026-12-18 with both loaded:
 the Intel GPU composites, a window drawn by the RTX shows on the Intel panel, the RTX sleeps in GC6, and sleep and wake work.
 
@@ -153,6 +161,8 @@ the Intel GPU composites, a window drawn by the RTX shows on the Intel panel, th
   NullMoth's `nvmtl-allow.txt` (`-Name` lines before `*`). Cause not found yet.
 
 ## rodgod-rr 0.1.1 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
+
+**After updating:** the shaders are compiled again, so the first start and the first use of each app can be slow. This is normal.
 
 Booted on the G15 (2026-12-17 and 18). With the screen lit and still the package reaches PC10 (it stayed in PC2), and
 sleep from the menu ends at the lock screen.
@@ -215,6 +225,8 @@ Changes since 0.1.0 (plugin on NullMoth 3.4.1, GPU priorities, cursor, Intel pan
 - Shader libraries the in-process reader refuses now go to `nvmtl-air-dis`, packed beside the plugin.
 
 ## rodgod-rr 0.1.0 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
+
+**After installing:** the shaders are compiled, so the first start and the first use of each app can be slow. This is normal.
 
 First release of this repository, on top of gupaixao's G15 port and WTLIntelGfx `137618a`. Below this section the
 history is WTLIntelGfx's. Kexts: XeGfx 0.0.48, XeGfxAccel 0.9, XeGfxAGDC 0.1.1, XeGfxIntelFB 0.15.

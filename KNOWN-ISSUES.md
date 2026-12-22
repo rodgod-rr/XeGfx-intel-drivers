@@ -12,7 +12,7 @@ As of 0.1.5. Seen on the G15 unless the row says otherwise.
 | Scrolling | Scrolling in browsers and lists can feel less smooth than it should. A higher GPU clock alone does not fix it; the time goes to the CPU side of composition ([#1](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/1)). |
 | NVIDIA only (iGPU off for the display) | The panel is then driven by NullMoth, not by XeGfx: System Settings offers only 3 resolutions, only 120 and 60 Hz (XeGfx has 5 sizes and also 90 and 48 Hz), and there is no brightness control. |
 | Vision | Text recognition on the GPU is sometimes wrong. Cause not found. |
-| First start | The first time an app or web page draws something new, its shaders are translated and compiled, so it can take a few seconds and heat the CPU. After that they come from the disk caches. |
+| First start | Every update compiles the shaders again, so the first start after it can be slow. Also, the first time an app or web page draws something new, its shaders are translated and compiled, so it can take a few seconds and heat the CPU. After that they come from the disk caches. |
 | Signing | Release binaries are signed ad hoc. With AMFI fully on, the Metal plugin does not load and the screen may stay black. |
 | Testing | Only two machines are known to show a desktop with this driver: the Dell G15 5530 (`a78b`) and an ASUS Vivobook 15 X1504ZA (`46a8`). |
 | Tiger Lake | On an IdeaPad 5 (`9a49`, macOS 15.8.4) 0.1.3 stayed at the Apple logo ([#2](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/2)). 0.1.5 has a likely fix, not confirmed yet. |

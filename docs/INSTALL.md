@@ -38,7 +38,7 @@ It backs up the auxiliary kernel collection, copies four kexts and the Metal plu
 
 ## 3. Boot the stick
 
-The first minutes are slow while shaders are translated. If the screen stays black, hold the power button and start without the stick.
+The first start after installing, and after every update, is slow while the shaders are compiled again; so is the first use of each app. Later starts use the disk caches. If the screen stays black, hold the power button and start without the stick.
 
 ## Video in Safari
 

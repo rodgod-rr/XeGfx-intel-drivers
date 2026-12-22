@@ -77,6 +77,9 @@ collection, copies the kexts and the plugin, and checks that every kext you alre
 **Do not run `package/install.sh` on your daily system.** It moves Apple's kexts aside, rebuilds the auxiliary kernel
 collection, lowers SIP and AMFI, and adds a LaunchDaemon that can reboot the machine.
 
+**The first start after installing or updating can be slow.** Every update makes macOS compile the shaders again, so the
+desktop, and each app the first time you open it, can take longer and heat the CPU. After that they come from the disk caches.
+
 Do not run `spindump` or `stackshot` while the driver is loaded: they have panicked a G15.
 
 ### Boot arguments
