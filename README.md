@@ -2,11 +2,11 @@
 
 A Metal driver for Intel integrated GPUs that macOS does not support (Tiger Lake and newer), for OpenCore PCs and
 laptops. Linux's i915 driver runs inside the macOS kernel, and Metal goes through Mesa's Vulkan driver for Intel (ANV).
-It replaces WhateverXe and Apple's `AppleIntelTGLGraphics`. Kernel extensions, Metal plugin, shader translator and video
-decoder are all in this repository.
+It replaces WhateverXe and Apple's `AppleIntelTGLGraphics`. Kernel extensions, Metal plugin, shader translator and the video
+decoders and encoders are all in this repository.
 
-It is developed on a Dell G15 5530 (Raptor Lake-HX, `8086:a78b`). That is the only machine it has been tested on, so
-other GPUs may have problems nobody has found yet. The driver itself is generic. Everything specific to that laptop is
+It is developed on a Dell G15 5530 (Raptor Lake-HX, `8086:a78b`) and also works on an Alder Lake laptop (`8086:46a8`).
+Other GPUs may have problems nobody has found yet: see [which GPUs](#which-gpus). The driver itself is generic. Everything specific to that laptop is
 in [`g15/`](g15/). It continues [gupaixao/xegfx-g15-5530](https://github.com/gupaixao/xegfx-g15-5530), which is built on
 [watchthelight-labs/WTLIntelGfx](https://github.com/watchthelight-labs/WTLIntelGfx).
 
@@ -21,10 +21,10 @@ in [`g15/`](g15/). It continues [gupaixao/xegfx-g15-5530](https://github.com/gup
 | | |
 |---|---|
 | macOS | 26 Tahoe, x86_64 (built and tested on 26.7.3, 25G342) |
-| GPUs | Intel Xe (gfx 12) iGPUs from Tiger Lake on; tested only on Raptor Lake-HX `a78b` |
+| GPUs | Intel Xe (gfx 12) iGPUs from Tiger Lake on; working on Raptor Lake-HX `a78b` and Alder Lake-U `46a8` |
 | Metal | through ANV (Mesa's Vulkan driver), with NullMoth's Metal plugin and translator |
-| Video | H.264, HEVC (Main, Main 10), VP9 and AV1 (Main, 8 and 10 bit) decoding on the Intel video engine, through VideoToolbox. H.264 and HEVC encoding on the same engine. AV1 film grain is not added: this GPU generation's video engine has no film grain synthesis. In Safari it needs XeGfxWebKit |
-| Display | built-in panel with every refresh rate, vblank and brightness; screen power saving (PSR1, DC5/DC6) |
+| Video | H.264, HEVC (Main, Main 10), VP9 and AV1 (Main, 8 and 10 bit) decoding on the Intel video engine, through VideoToolbox. H.264 and HEVC (8 and 10 bit) encoding on the same engine. AV1 film grain is not added: this GPU generation's video engine has no film grain synthesis. In Safari it needs XeGfxWebKit |
+| Display | built-in panel with every refresh rate, vblank and brightness; colour profile and Night Shift on the display engine; optional HiDPI modes; screen power saving (PSR1, DC5/DC6) |
 | Also | dual GPU next to [NullMoth's NVIDIA driver](https://github.com/nullmoth/nvidia-macos-driver); sleep and wake |
 
 ## How it works
@@ -44,7 +44,7 @@ WindowServer ─► XeGfxAccel (composited frames, zero-copy scan-out) ─► Xe
 | Metal plugin | `/Library/GPUBundles/NVMTLDriverXe.bundle` | `plugin/` (from NullMoth 3.4.1) |
 | Shader translator | `/Library/GPUBundles/nvmtl-xe/libnvmtl_translate.dylib` | `translator/` (LGPL-3.0, based on metal2vulkan) |
 | Vulkan driver (ANV) and libdrm | `/Library/GPUBundles/nvmtl-xe/` | `userland/` (patches on Mesa and libdrm) |
-| VideoToolbox decoder | `/Library/GPUBundles/nvmtl-xe/libnmxvt.dylib` | `video/` |
+| VideoToolbox decoders and encoders | `/Library/GPUBundles/nvmtl-xe/libnmxvt.dylib` | `video/` |
 | GuC and HuC firmware | inside `XeGfx.kext` | Intel, unmodified (linux-firmware `i915/`) |
 | Safari's GPU process (video in Safari) | `XeGfxWebKit.kext`, loaded by OpenCore after Lilu | `kexts/XeGfxWebKit` |
 
@@ -88,7 +88,9 @@ Do not run `spindump` or `stackshot` while the driver is loaded: they have panic
 | `xeintelfbpower=<bits>` | screen power saving at boot, the same bits as `debug.xefb_power` (CHANGELOG 0.1.1); 249881 on the G15 |
 | `-xegfxnoflip` | copies each composited frame to the panel instead of scanning it out directly (the default before 0.1.3) |
 | `-xegfxnochunk` | allocates GPU object pages one at a time, as before 0.1.3 |
-| `xegfxvideo=0` | turns off the Intel video decoder |
+| `xeintelfbhidpi=1` | HiDPI modes, off by default: sharper, but heavy for small GPUs |
+| `xegfxagdc_fbcapex=0` | colour profile, Night Shift and gamma back on the GPU; try it if colours look wrong |
+| `xegfxvideo=0` | turns off the Intel video decoders and encoders |
 | `-xegfxnovp9` | does not report VP9 as a hardware decoder |
 | `-xegfxwebkitoff` | turns off XeGfxWebKit |
 | `-xeintelfbnomodes`, `-xeintelfbnobl`, `-xeintelfboff` | only the firmware's mode / no brightness control / Apple's basic framebuffer |

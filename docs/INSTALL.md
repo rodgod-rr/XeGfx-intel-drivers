@@ -6,7 +6,7 @@ The idea is to keep your daily drivers as they are. The kexts in the zip match o
 
 ## What you need
 
-- macOS 26 (built and tested on 26.7.3, 25G342) and an Intel iGPU from Tiger Lake on. Only the Dell G15 5530 (`8086:a78b`) was tested with this build.
+- macOS 26 (built and tested on 26.7.3, 25G342) and an Intel iGPU from Tiger Lake on. This build was tested on the Dell G15 5530 (`8086:a78b`); an earlier one also works on an Alder Lake laptop (`8086:46a8`).
 - Firmware: from 0.1.5 the kext carries the GuC of every family from Tiger Lake to Arrow Lake. Nothing to add.
 - A way for AMFI to accept the binaries. They are signed ad hoc, so with AMFI fully on the Metal plugin does not load and the screen may stay black. Loading third party kexts also has to be allowed in SIP. This guide does not change either for you.
 - At least one third party kext already in `/Library/Extensions`: the installer compares with the existing auxiliary kernel collection and stops if there is none.
@@ -59,8 +59,9 @@ Do not run `spindump` or `stackshot` with the driver loaded: they panicked anoth
 | Boot argument | Effect |
 |---|---|
 | `-xeintelfbnomodes` | only the firmware's resolution and refresh rate |
-| `xeintelfbhidpi=1` | experimental: up to five desktops larger than the panel, shrunk to it by the display engine, so macOS can draw at 2x ("looks like 1600x900" on a 1080p panel). Display 12 on eDP only; reserves about 32 MB; the panel goes dark for a second or two when entering or leaving one |
+| `xeintelfbhidpi=1` | experimental: up to five desktops larger than the panel, shrunk to it by the display engine, so macOS can draw at 2x ("looks like 1600x900" on a 1080p panel). Tiger Lake and Alder/Raptor Lake-S, built-in panel only; reserves about 32 MB; the panel goes dark for a second or two when entering or leaving one |
 | `xegfxagdc_fbcapex=0` | colour profile, Night Shift and gamma back on the GPU. By default the display engine applies them on Tiger, Rocket, Alder and Raptor Lake; try this if colours look wrong |
+| `-xeintelfbnopipetiming` | no panel timing read from the display hardware when the EDID has none that fits |
 | `-xeintelfbnobl` | no brightness control |
 | `xeintelfbblmin=<0-64>` | lowest brightness, in 1/255 (13 unless the firmware's table gives another) |
 | `-xeintelfboff` | the panel stays on Apple's basic framebuffer |
@@ -69,6 +70,6 @@ Do not run `spindump` or `stackshot` with the driver loaded: they panicked anoth
 | `xegfxdual=0\|1` | dual-GPU mode (README): absent = automatic, 0 = off, 1 = on; `debug.xeaccel_dual` |
 | `-xegfxnoflip` | copies each composited frame to the panel instead of scanning it out directly (0.1.3); `debug.xeaccel_iop_xe_flip` |
 | `-xegfxnochunk` | GPU object pages one at a time, without the zeroed reserve (0.1.3); `debug.xegfx_vm_chunk`, `debug.xegfx_vm_pool` |
-| `xegfxvideo=0` | no Intel video decoder |
+| `xegfxvideo=0` | no Intel video decoders or encoders |
 | `-xegfxnovp9` | VP9 is not reported as a hardware decoder |
 | `-xegfxwebkitoff` | XeGfxWebKit stays off (only when it is loaded) |

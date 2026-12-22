@@ -11,7 +11,7 @@ This repository wants data from any Intel GPU, not only the laptop it is develop
 
 The kexts match only the fake device ID `ffff` by default, so they never take the GPU on a normal boot. To try another machine, either give the iGPU that `device-id` in a separate test EFI (what `g15/` does), or package with the real IDs: `XEGFX_IDS="a7a0" bash g15/empacotar.sh`. The panel and the core still start only with the boot argument `xegfxboot=1`.
 
-Alder and Raptor Lake-P need `adlp_guc_70.bin`, Meteor and Arrow Lake need `mtl_guc_70.bin`, both from linux-firmware (`i915/`), beside the Tiger Lake ones before `tools/link.sh` runs. What is missing is skipped without an error, and the GuC then does not load.
+The release zip has the GuC of every family from Tiger to Arrow Lake. When you build it yourself, `g15/compilar/fontes.sh` fetches them from linux-firmware (`i915/`). What is missing when `tools/link.sh` runs is skipped without an error, and the GuC then does not load.
 
 ## Testing on your machine
 

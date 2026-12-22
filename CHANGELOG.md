@@ -2,49 +2,66 @@
 
 Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the test laptop (Legion 5 15IAX10, Arrow Lake iGPU `8086:7D67`); "built" means it compiled and has not been run. Prereleases with a binary: v0.0.27, v0.0.35, v0.0.36, v0.0.38, v0.0.45, v0.0.46 and v0.0.47.
 
-## rodgod-rr, after 0.1.4 (test build)
+## rodgod-rr 0.1.5 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
 
-Booted on the G15 on 2026-12-21 in hybrid mode, in discrete-only mode, and back in hybrid with Metal on the first boot.
-- Boot counter: with the iGPU as display-other (`0380`, panel on the discrete GPU) XeGfx declines before counting a start, and a
-  start whose stages end in an error is uncounted after three more minutes of uptime. Either one used to make the next
-  boot on the Intel panel come up without Metal. A hang or a panic is still counted.
-- GuC firmware for ADL-P/RPL-P, MTL/ARL and TGL/RKL (70.1.1, the version i915 asks for there) is in the kext, beside the one
-  ADL-S and RPL-S use. The HuC also answers to the name Tiger and Rocket Lake ask for.
+Tested on the G15 on 2026-12-21, with NullMoth's NVIDIA driver loaded beside it. Where something was not tested, the entry says so.
+
+New:
+- **H.264 and HEVC (8 and 10 bit) encoding** on the Intel video engine, as VideoToolbox encoders, through Vulkan Video in ANV.
+  60 frames of 720p came back from our decoder at 54.5 dB (H.264), 60.7 dB (HEVC) and 57.2 dB (HEVC 10 bit), at 5 to 9 ms a
+  frame. `xegfxvideo=0` turns it off together with the decoders; `XEVT_NO_H264ENC=1` or `XEVT_NO_HEVCENC=1` in a process, one.
+- **Colour profile, Night Shift and gamma on the display engine** instead of the GPU, on displays 12 and 13 (Tiger to Raptor
+  Lake). Tested on Raptor Lake-S only, Night Shift and display sleep included. In one run of each, WindowServer used 15 %
+  less CPU per frame and sent about half the command buffers. `xegfxagdc_fbcapex=0` turns it off. Meteor and Arrow Lake
+  keep it on the GPU: their linearization table is different.
+- **HiDPI modes, off by default** (`xeintelfbhidpi=1`): desktops of 2560x1440 up to 3840x2160 that the display engine shrinks
+  to the panel, so a 1080p panel can look like 1280x720 up to 1920x1080 at 2x. Tested up to 4K at 120 Hz, display sleep
+  included. The picture is sharper, but drawing that many pixels is heavy for a 16 EU GPU. The display clock goes up only in
+  these modes. Tiger Lake and Alder/Raptor Lake-S only.
+
+Laptops other than the G15:
+- **Screen stuck at the Apple logo with only the cursor moving** (issue #1): when the EDID has no detailed timing close to the measured
+  rate, the timing now comes from the display hardware. Without one macOS never sent a frame. Confirmed on an Alder Lake
+  laptop (`46a8`); issue #2 (Tiger Lake `9a49`) looks the same and waits for a test. `-xeintelfbnopipetiming` turns it off.
+- **Firmware for every family** is in the kext: ADL-P/RPL-P, MTL/ARL and TGL/RKL (GuC 70.1.1, the version i915 asks for there)
+  beside the one ADL-S and RPL-S use. The HuC also answers to the name Tiger and Rocket Lake ask for. No rebuild needed.
+  Only the ADL-S/RPL-S one was tested with this build.
 - Refresh rate label (issue #1: 58 Hz on a 60 Hz panel): the boot measurement could end between two frames, and an EDID
   timing with the totals the transcoder runs is now accepted up to 5 % from the measured rate. One with other totals
-  gives only the rate, and the timing record comes from the pipe.
+  gives only the rate.
 - DisplayID timings (type I and VII) are read as well, the panel size in mm comes from the detailed timing, and the hardware
   cursor is claimed even when the plane is only free later (ideas from WTLIntelGfx PRs #38, #41 and #25).
+
+Fixed:
+- Boot stopped at the logo, rarely: arming the display pipe took the accelerator's lock before the framebuffer controller's
+  gate, and WindowServer's `open()` the other way round. The gate now comes first.
+- Boot counter: with the panel on the discrete GPU (iGPU as display-other, `0380`) XeGfx declines before counting a start, and a
+  start whose stages end in an error is uncounted after three more minutes of uptime. Either one used to make the next
+  boot on the Intel panel come up without Metal. A hang or a panic is still counted. `instalar.sh` warns when the counter
+  would keep the next boot without Metal, and shows how to clear it.
+- Cursor: a cursor changing size (shake to locate) showed parts of old images (issue #1). Every image is now 256x256, goes
+  to the half of the memory that is not on screen and is flushed from the CPU cache before it is shown.
 - The boot logo no longer shows for a moment when the refresh rate changes: the firmware's surface is cleared first.
-- Cursor: every image is 256x256 and takes the half of the memory that is not on screen, after the frame that leaves it, and
-  is flushed from the CPU cache before it is shown. A cursor changing size (shake to locate) showed parts of old images
-  (issue #1). Booted on the G15.
-- Shader translator, three refusals fixed:
-  - WebGL terminals (Claude and other Electron apps with xterm.js): the first of 16 textures kept in a local array was lost,
-    the shader was refused, and the window went grey and the terminal white.
-  - Animated Memoji: compute stage-in accepts `half3` (and `half`). VFX's three blend kernels failed to build, which crashed
-    `SecurityAgent` and `loginwindow`. An app denied in `nvmtl-xe-allow.txt` for this can be allowed again.
-  - Discord 2.0 (`path_tile_vertex`): a `float2` read of a local struct of two ints. Tested on an equivalent shader, not in
-    Discord itself.
-- H.264 and HEVC (8 and 10 bit) encoding on the Intel video engine, as VideoToolbox encoders. Booted on the G15.
-- Camera RAW photos (Sony ARW and others): Preview crashed. The Metal plugin gave Core Image's RAW kernels their neighbours'
-  parameter types, because a sampler parameter is four inputs and was counted as one. Fixed for the Intel GPU; a 60 MP ARW opens.
-  The translator also knows `llvm.copysign`, which the RAW sharpening kernel uses (the photo now matches the CPU's at 56 dB).
-- Boot stopped at the logo: arming the display pipe took the accelerator's lock before the framebuffer controller's gate,
-  WindowServer's `open()` the other way round. It needed the arming to fall inside `open()`, so it was rare; the longer
-  `open()` with `xeintelfbhidpi=1` hit it. The gate now comes first. Booted on the G15 with the
-  arming inside `open()`.
-- Colour profile, Night Shift and gamma are applied by the display engine instead of the GPU, on displays 12 and 13 (Tiger to
-  Raptor Lake; tested on Raptor Lake-S only). About 15 % less WindowServer CPU per frame in one run. `xegfxagdc_fbcapex=0` turns it off.
-- Off by default:
-  - `xeintelfbhidpi=1` (off by default): desktops larger than the panel, for HiDPI modes. The pipe's scaler shrinks them; the
-    display clock is raised with the panel off, as i915 does, and the watermarks follow the mode. Booted on the G15 at
-    up to 3840x2160 and 120 Hz, display sleep included. Drawing that many pixels is heavy for a 16 EU GPU.
-- Switches to measure, both off by default: `debug.xeaccel_boost=1` raises the GPU's minimum clock while WindowServer's
-  composites are late (4 ms or more) and lowers it 200 ms after the last one; `debug.xegfx_agdc_bgra=1` (boot-arg
-  `xegfxagdc_bgra=1`) tells CoreDisplay that the plane shows BGRA, which should save a full-screen pass per frame.
+- Camera RAW photos (Sony ARW and others) crashed Preview: the Metal plugin gave Core Image's RAW kernels their neighbours'
+  parameter types. The translator also learned `llvm.copysign`, which the sharpening kernel uses. A 60 MP ARW now matches the
+  CPU's picture at 56 dB.
+- WebGL terminals (Claude and other Electron apps with xterm.js): the window went grey and the terminal white, because the
+  translator refused a shader with 16 textures in a local array.
+- Animated Memoji: compute stage-in accepts `half3` and `half`. VFX's three blend kernels failed to build, which crashed
+  `SecurityAgent` and `loginwindow` on the `46a8` laptop (issue #1). The kernels build now; not confirmed there yet. An app denied in
+  `nvmtl-xe-allow.txt` for this can be allowed again.
+- Discord 2.0 (`path_tile_vertex`, issue #1): a `float2` read of a local struct of two ints. Tested on an equivalent shader, not in
+  Discord itself.
+
+Switches to measure, both off:
+- `debug.xeaccel_boost=1` raises the GPU's minimum clock while WindowServer's composites are late (4 ms or more) and lowers it
+  200 ms after the last one. On the G15 it made no clear difference in frames per second.
+- `xegfxagdc_bgra=1` (boot-arg) tells CoreDisplay that the plane shows BGRA. Measured on the G15: no gain.
+
+Building:
 - `g15/compilar/fontes.sh` fetches everything by itself, firmware included.
 - `g15/compilar/ferramentas.sh` builds the tools Mesa needs (LLVM, mesa_clc, meson) without Homebrew.
+- `g15/modos.swift` lists the display modes and tries a HiDPI one that reverts by itself.
 
 ## rodgod-rr 0.1.4 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
 
