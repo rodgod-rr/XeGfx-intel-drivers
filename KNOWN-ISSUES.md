@@ -1,6 +1,6 @@
 # Known issues
 
-As of 0.2.0. Seen on the G15 unless the row says otherwise.
+As of 0.2.1. Seen on the G15 unless the row says otherwise.
 
 | Area | Problem |
 |---|---|
@@ -23,7 +23,7 @@ As of 0.2.0. Seen on the G15 unless the row says otherwise.
 | Signing | Release binaries are signed ad hoc. With AMFI fully on, the Metal plugin does not load and the screen may stay black. With `amfi_get_out_of_my_way=1`, macOS 26 was reported to refuse new permission requests (microphone, camera) without asking ([#3](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/3)). |
 | Testing | Only four machines are known to show a desktop with this driver: the Dell G15 5530 (`a78b`), an ASUS Vivobook 15 X1504ZA (`46a8`), a Lenovo IdeaPad 5 14ITL05 (`9a49`) and an ASUS ROG Zephyrus M16 GU603ZM (`46a6`). |
 | Geekbench Metal | On the G15 with 0.1.6, the GPU was reset twice in two runs, each about 7 minutes into the Metal benchmark, and Geekbench closed; the screen lost 17 frames and then went on. Two buffers of 547 MB could not be mapped about 45 seconds before, with little free memory. 0.1.4 finished the same benchmark. The mapping failure is fixed after 0.1.6, and one full run then finished (2935) with no reset. That it caused the resets is likely, not proven. |
-| Tiger Lake | 0.1.6 works on an IdeaPad 5 (`9a49`, macOS 15.8.4, [#2](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/2)): Steam is drawn correctly and animal Memoji are right. Still open there in 0.1.6: human Memoji crash the sticker picker (cause found, fixed in 0.2.0, not yet confirmed on `9a49`); Geekbench 6 Metal crashes in Horizon Detection, where a buffer has no memory (0.2.0 fixes one way this can happen; not proven to be this one); full-screen animations lag. |
+| Tiger Lake | 0.1.6 works on an IdeaPad 5 (`9a49`, macOS 15.8.4, [#2](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/2)): Steam is drawn correctly and animal Memoji are right. Still open there in 0.1.6: human Memoji crash the sticker picker (cause found, fixed in 0.2.1, not yet confirmed on `9a49`); Geekbench 6 Metal crashes in Horizon Detection, where a buffer has no memory (0.2.1 fixes one way this can happen; not proven to be this one); full-screen animations lag. |
 | Memoji | In a bench on macOS 26, a face drawn right after its hairstyle changes can come out without shading. It is not the driver: macOS's own HEIC decoding returns two of the hairstyle's pictures empty, also in a program that draws nothing and with XeGfx kept out of the process (`g15/medir/heic-sequencia.m`). A short try in the Messages editor on the G15 looked normal. |
 | Camera RAW | Developing a 60 MP photo takes longer on a 16 EU GPU than on the CPU (about 18 s against 12 s in our test). On the NVIDIA GPU, NullMoth's Metal plugin has the same code that crashed Preview; the fix here covers only the Intel GPU. |
 | HiDPI modes | Off by default. Sharper, but heavy for a 16 EU GPU. The first switch to one can take a moment to settle. |

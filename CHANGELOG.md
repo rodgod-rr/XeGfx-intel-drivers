@@ -2,12 +2,14 @@
 
 Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the test laptop (Legion 5 15IAX10, Arrow Lake iGPU `8086:7D67`); "built" means it compiled and has not been run. Prereleases with a binary: v0.0.27, v0.0.35, v0.0.36, v0.0.38, v0.0.45, v0.0.46 and v0.0.47.
 
-## rodgod-rr 0.2.0 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
+## rodgod-rr 0.2.1 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
+
+0.2.0 was withdrawn the day it came out: it had everything below but the second Memoji fix (expressions and hair layers).
 
 - **XeGfx Setup, an app** ([guide](docs/APP.md), source in `app/`). It names the real CPU and GPU, says what suits them, diagnoses the setup, installs
   and updates the driver, prepares a test EFI on a USB stick (XeGfx, IntelHybridCores, other kexts, boot arguments) and makes a rescue stick with
   "turn off" and "turn on again" entries in the OpenCore menu. It also monitors CPU, GPUs and memory, in a window and in the menu bar. English and
-  Portuguese. Run on the G15 only. Installing the driver through the app and its rescue stick button had not been run on a real Mac when this was written.
+  Portuguese. Run on the G15 only. On it, the app made a rescue stick and installed 0.2.0, which started and runs. Starting from a stick made by the app has not been tried.
 
 - **Human Memoji crash on macOS 15** ([#2](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/2)). SceneKit's wrap deformer, which
   fits hair and accessories to a head, reads its weights as `ushort2Normalized`. The translator refused every 8- and 16-bit format in a compute

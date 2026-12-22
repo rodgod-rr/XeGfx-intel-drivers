@@ -5,7 +5,7 @@ How to use it: [docs/APP.md](../docs/APP.md). This page is about the source.
 A Mac app for hackintoshes with an Intel iGPU. It finds the real CPU and GPU, says which of
 [XeGfx](https://github.com/rodgod-rr/XeGfx-intel-drivers) and [IntelHybridCores](https://github.com/rodgod-rr/IntelHybridCores) suit them, and checks the setup.
 
-**0.2.0 is the first public version.** Checking only reads. Preparing a test EFI changes a USB stick or a copy. Installing the driver asks for the
+**0.2.1 is the first public version.** Checking only reads. Preparing a test EFI changes a USB stick or a copy. Installing the driver asks for the
 administrator password.
 
 - Install: prepares a test EFI on a USB stick (or a copied folder) for XeGfx and IntelHybridCores, with boot options. It lists every

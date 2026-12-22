@@ -193,7 +193,7 @@ struct DriverBox: View {
         GroupBox(L("Driver de vídeo XeGfx", "XeGfx graphics driver")) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text(L("Instalado: ", "Installed: ") + installed.shown + (latest.map { L("  ·  Última versão: ", "  ·  Latest: ") + $0.version } ?? ""))
+                    Text(L("Instalado: ", "Installed: ") + installed.shown + (latest.map { L("  ·  Disponível: ", "  ·  Available: ") + $0.version } ?? ""))
                     Spacer()
                     if !busy.shown.isEmpty { ProgressView().controlSize(.small); Text(busy.shown).font(.callout) }
                     else if latest == nil { Button(L("Procurar atualização", "Check for updates"), action: check) }
@@ -210,7 +210,7 @@ struct DriverBox: View {
                     case .refused: warn(L("O AMFI deste Mac recusaria o driver, e a tela poderia ficar preta. É preciso o AMFIPass, ou o AMFI desligado.", "This Mac's AMFI would refuse the driver, and the screen could stay black. AMFIPass, or AMFI turned off, is needed."))
                     case .own(let n):
                         HStack {
-                            warn(L("Este Mac só aceita assinatura própria (\(n)). Escolha o script que assina.", "This Mac accepts only its own signature (\(n)). Choose the script that signs."))
+                            warn(L("Este Mac só aceita assinatura própria (\(n)). O botão de instalar só acende depois que você escolher o script que assina.", "This Mac accepts only its own signature (\(n)). The install button stays off until you choose the script that signs."))
                             Spacer(); Button(signer.isEmpty ? L("Escolher script…", "Choose script…") : (signer as NSString).lastPathComponent, action: chooseSigner)
                         }
                     }
