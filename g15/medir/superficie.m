@@ -12,7 +12,9 @@ static id<MTLTexture> tex(int ios, MTLTextureUsage u) {
   if (!ios) { d.storageMode = MTLStorageModePrivate; return [dev newTextureWithDescriptor:d]; }
   size_t bpr = IOSurfaceAlignProperty(kIOSurfaceBytesPerRow, W * 4);
   IOSurfaceRef s = IOSurfaceCreate((__bridge CFDictionaryRef)@{(id)kIOSurfaceWidth:@(W), (id)kIOSurfaceHeight:@(H), (id)kIOSurfaceBytesPerElement:@4, (id)kIOSurfaceBytesPerRow:@(bpr), (id)kIOSurfacePixelFormat:@((uint32_t)'BGRA')});
-  IOSurfaceLock(s, 0, NULL); uint32_t *p = IOSurfaceGetBaseAddress(s); for (size_t i = 0; i < bpr * H / 4; i++) p[i] = 0xff000000u | (uint32_t)(i * 2654435761u >> 8); IOSurfaceUnlock(s, 0, NULL);
+  IOSurfaceLock(s, 0, NULL); uint32_t *p = IOSurfaceGetBaseAddress(s); for (size_t i = 0; i < bpr * H / 4; i++) { const size_t x = i % (bpr / 4), y = i / (bpr / 4); const uint32_t r = (uint32_t)(i * 2654435761u >> 8);
+    // LISO=1: como uma janela (fundo liso, barra lateral, linhas de texto), que a compressao de cor alcanca; sem isso, ruido
+    p[i] = !getenv("LISO") ? 0xff000000u | r : y % 24 < 10 && x > 300 && x < 1100 && (r & 0x300) == 0 ? 0xff202020u : x < 260 ? 0xffe8e8ecu : 0xfffcfcfcu; } IOSurfaceUnlock(s, 0, NULL);
   return [dev newTextureWithDescriptor:d iosurface:s plane:0]; }
 static int cmp(const void *a, const void *b) { double x = *(double *)a, y = *(double *)b; return x < y ? -1 : x > y; }
 int main(void) { @autoreleasepool {
