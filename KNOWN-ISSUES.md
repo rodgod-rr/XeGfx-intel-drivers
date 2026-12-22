@@ -17,7 +17,7 @@ As of 0.1.5. Seen on the G15 unless the row says otherwise.
 | Testing | Only two machines are known to show a desktop with this driver: the Dell G15 5530 (`a78b`) and an ASUS Vivobook 15 X1504ZA (`46a8`). |
 | Tiger Lake | On an IdeaPad 5 (`9a49`, macOS 15.8.4) 0.1.3 stayed at the Apple logo ([#2](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/2)). 0.1.5 has a likely fix, not confirmed yet. |
 | Camera RAW | Developing a 60 MP photo takes longer on a 16 EU GPU than on the CPU (about 18 s against 12 s in our test). On the NVIDIA GPU, NullMoth's Metal plugin has the same code that crashed Preview; the fix here covers only the Intel GPU. |
-| HiDPI modes | Off by default. Sharper, but heavy for a 16 EU GPU. Once, the first switch did not shrink the picture; switching again fixed it. The driver now checks for this. |
+| HiDPI modes | Off by default. Sharper, but heavy for a 16 EU GPU. The first switch to one can take a moment to settle. |
 | Full screen | Electron and Chrome windows show the old size, or grey, for a moment when entering or leaving full screen. Chrome does the same with its GPU use off. |
 
 Found something else? [Open an issue](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues) with the output of
