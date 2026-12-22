@@ -15,8 +15,10 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   pages runs out, and refills the store earlier. On by default; it booted and ran on the G15 as a switch, but a long session with
   little free memory has not been tested yet. `-xegfxnovmguard` or `debug.xegfx_vm_guard=0` turns it off; `-xegfxvmguard` also sizes the
   store by the memory (64 to 256 MB). `debug.xegfx_pages` now also counts what was allocated outside the store (`chunk_direct`, `page_single`).
-- **Less GPU work in WindowServer when a window leaves full screen** (two switches, off by default, not run in WindowServer yet), bits in
+- **Less GPU work in WindowServer when a window leaves full screen** (two switches, off by default), bits in
   `/Library/GPUBundles/nvmtl-xe/xe-live`, read again every 250 ms. In a bench both give the same pixels in 12 test scenes.
+  On the G15, with three windows behind, leaving full screen went from 33 to 41 frames/s with both on (median of 6 each), and nothing
+  looked wrong in that two-minute test. Longer use has not been tested.
   - `33554432`: a pass that clears a linear surface draws into a tiled image, copied into the surface at the end. A 1339x851 window with
     8 blended layers went from 7.2 to 3.0 ms.
   - `67108864`: a pass that samples its own target reads it behind a barrier, instead of a copy of the whole target. Those copies were 1.7 ms
