@@ -58,7 +58,7 @@ static MALLOC_DEFINE(M_XGVM, "xgvm", "XeGfx VM shim");
 
 struct xg_pgstat xg_pgstat[XG_PG_N];	/* debug.xegfx_pages */
 int xg_vm_chunk;			/* debug.xegfx_vm_chunk: pages per object page chunk, 0 = off */
-int xg_vm_guard;			/* debug.xegfx_vm_guard: 1 = no contiguous search in the caller, earlier refill */
+int xg_vm_guard;			/* debug.xegfx_vm_guard: 1 (set at start) = no contiguous search in the caller, earlier refill */
 
 /* ---- globals FreeBSD and LinuxKPI read directly ---- */
 struct kva_layout_s kva_layout;
@@ -1137,10 +1137,13 @@ xg_vm_defaults(void)
 		return;
 	}
 	atomic_store_rel_int(&xg_vm_chunk, 16);
-	if (xg_vm_x_boot_flag("-xegfxvmguard")) {
+	if (xg_vm_x_boot_flag("-xegfxnovmguard")) {
+		printf("xegfx: vm: -xegfxnovmguard: contiguous search in the frame allowed\n");
+	} else {
 		atomic_store_rel_int(&xg_vm_guard, 1);
-		mb = xg_vm_pool_auto_mb(xg_vm_x_memsize());
-		printf("xegfx: vm: -xegfxvmguard: no contiguous search in the frame, pool %d MB\n", mb);
+		if (xg_vm_x_boot_flag("-xegfxvmguard"))
+			mb = xg_vm_pool_auto_mb(xg_vm_x_memsize());
+		printf("xegfx: vm: no contiguous search in the frame, pool %d MB\n", mb);
 	}
 	if (xg_vm_pool_set(mb) != 0)
 		printf("xegfx: vm: page chunk pool did not start\n");

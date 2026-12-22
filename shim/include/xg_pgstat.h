@@ -55,7 +55,7 @@ xg_pgstat_add(int k, unsigned long long t0, unsigned long long pages)
 /* pages per object page chunk (debug.xegfx_vm_chunk; 0 or 1 = one IOKit allocation per page, the old way) */
 extern int xg_vm_chunk;
 /*
- * debug.xegfx_vm_guard (0 = off, the default): with the pool on, a caller that finds it empty takes single pages and
+ * debug.xegfx_vm_guard (on by default; -xegfxnovmguard or 0 = off): with the pool on, a caller that finds it empty takes single pages and
  * never searches for contiguous memory, and the pool thread refills from 3/4 of the cap instead of half. With memory
  * nearly full that search held WindowServer's execbuf for seconds (G15, 16 GB, 15.7 s without a frame).
  */
@@ -77,7 +77,7 @@ xg_vm_pool_auto_mb(unsigned long long mem)
 int xg_vm_pool_set(int mb);
 void xg_vm_pool_info(int *mb, unsigned long *clean, unsigned long *dirty);
 /* boot defaults: chunk 16 and pool 64 MB, both off with the boot-arg -xegfxnochunk (start stage 1);
- * -xegfxvmguard turns xg_vm_guard on and sizes the pool by the memory */
+ * -xegfxnovmguard leaves xg_vm_guard off; -xegfxvmguard sizes the pool by the memory */
 void xg_vm_defaults(void);
 int xg_vm_x_boot_flag(const char *name);
 

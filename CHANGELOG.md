@@ -11,10 +11,10 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   now lives in reserved memory. Checked on the G15 with Chrome 159, sandbox on: compositing, WebGL, WebGPU and video
   are accelerated on the Intel GPU. On this laptop with two GPUs, Chrome used to land on the NVIDIA GPU for the same reason; it now
   takes the Intel one by itself.
-- **Freezes when memory is nearly full** (experimental, off by default; booted on the G15, not yet proven over a long session): `debug.xegfx_vm_guard=1` keeps the driver from
-  searching for contiguous memory inside a frame when its store of ready pages runs out, and refills the store earlier. The boot-arg
-  `-xegfxvmguard` turns it on from the start and sizes the store by the memory (64 to 256 MB). `debug.xegfx_pages` now also counts
-  what was allocated outside the store (`chunk_direct`, `page_single`).
+- **Freezes when memory is nearly full:** the driver no longer searches for contiguous memory inside a frame when its store of ready
+  pages runs out, and refills the store earlier. On by default; it booted and ran on the G15 as a switch, but a long session with
+  little free memory has not been tested yet. `-xegfxnovmguard` or `debug.xegfx_vm_guard=0` turns it off; `-xegfxvmguard` also sizes the
+  store by the memory (64 to 256 MB). `debug.xegfx_pages` now also counts what was allocated outside the store (`chunk_direct`, `page_single`).
 - **GPU time per render pass** (a diagnostic, does nothing unless asked): the request file can now name one process, a number of passes
   and `pixels`; each line also gives the draws, the shaded pixels, whether the target is loaded or cleared, and whether it is linear.
 
