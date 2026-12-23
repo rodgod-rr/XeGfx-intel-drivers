@@ -1389,7 +1389,7 @@ NSDictionary<NSString *, NSData *> *nvmtl_index_metallib_uncached(NSData *lib, N
     if (!nvmtl_xlate_ready()) return nil;
     NSMutableDictionary<NSString *, NSData *> *out = [NSMutableDictionary dictionary];
     NSMutableDictionary *stages = [NSMutableDictionary new], *airs = [NSMutableDictionary new];
-    const uint8_t *b = lib.bytes; NSUInteger n = lib.length, found = 0, visible = 0;
+    const uint8_t *b = lib.bytes; NSUInteger n = lib.length, found = 0, visible = 0, unread = 0;
     for (NSUInteger i = 0; i + 20 <= n; i++) {
         if (!(b[i] == 0xde && b[i+1] == 0xc0 && b[i+2] == 0x17 && b[i+3] == 0x0b)) continue;
         uint32_t off = 0, size = 0;
@@ -1398,7 +1398,7 @@ NSDictionary<NSString *, NSData *> *nvmtl_index_metallib_uncached(NSData *lib, N
         found++;
         NSData *air = [NSData dataWithBytes:b + i length:off + size];
         NSString *ll = nvmtl_air_to_text(air);
-        if (!ll) continue;
+        if (!ll) { unread++; continue; }
         NSString *name = nil, *stage = nil;
         if (!nvmtl_entry_of(ll, &name, &stage)) {
             NSArray<NSString *> *vis = nvmtl_visible_of(ll);
@@ -1429,6 +1429,10 @@ NSDictionary<NSString *, NSData *> *nvmtl_index_metallib_uncached(NSData *lib, N
           " | aircache %lu hit, %lu miss, %lu stored | spvcache %lu hit, %lu miss, %lu stored (%s)",
           (unsigned long)n, (unsigned long)found, (unsigned long)out.count, (unsigned long)visible,
           gAirHit, gAirMiss, gAirStored, gSpvHit, gSpvMiss, gSpvStored, nvmtl_aircache_dir().UTF8String);
+    // <wtl> A blob the reader could not turn into text this time (its library or helper not reachable) is missing from the record too, and a
+    // stored record is never made again: the function stayed absent in every later process, its draws without a fragment shader. Not stored.
+    if (unread) { [rec removeAllObjects]; nvlog("library index: %lu of %lu blobs could not be read - the record is not stored", (unsigned long)unread, (unsigned long)found); }
+    // </wtl>
     if (stageOut) *stageOut = [stages copy];
     if (airOut) *airOut = [airs copy];
     return (out.count || visible) ? [out copy] : nil;
@@ -1440,7 +1444,7 @@ NSDictionary<NSString *, NSData *> *nvmtl_index_metallib_uncached(NSData *lib, N
 static NSString *nvmtl_idx_path(NSData *key) {
     (void)nvmtl_xlate_ready();   // the tag is made there
     if (!strcmp(gXlateTag, "untagged")) return nil;
-    NSMutableString *h = [NSMutableString stringWithString:@"idx2-"]; const uint8_t *d = key.bytes;
+    NSMutableString *h = [NSMutableString stringWithString:@"idx3-"]   /* idx2 records may lack functions, see nvmtl_index_metallib_uncached */; const uint8_t *d = key.bytes;
     for (NSUInteger i = 0; i < key.length; i++) [h appendFormat:@"%02x", d[i]];
     char name[NVMTL_SPVCACHE_TAG_MAX + 160];
     if (!nvmtl_idx_record_name(name, sizeof name, h.UTF8String, gXlateTag)) return nil;

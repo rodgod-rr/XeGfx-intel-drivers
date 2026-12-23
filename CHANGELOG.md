@@ -4,6 +4,10 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 ## Unreleased
 
+- **A shader function could stay missing for good.** The first time a library is seen, its functions are listed in a record on disk. If one of them
+  could not be read at that moment, the incomplete record was kept, and in every later process that function did not exist: its draws came out with
+  no fragment shader, or an app could not find its kernel. Incomplete records are no longer stored, and the old ones are ignored. Found on the test bench; no
+  report is known to come from it.
 - **Faster shader pipeline creation.** A CoreAnimation pipeline whose code is already cached takes about 2.5 ms instead of 17: two scans of the
   whole module are gone, and the lowered module is kept on disk (`NVMTL_LOWERCACHE_OFF=1` turns that off). Same images in every test.
 - **Generic CoreAnimation shaders can be turned off** (off by default; bit 2 of the second number in `xe-live`, read when WindowServer starts).
