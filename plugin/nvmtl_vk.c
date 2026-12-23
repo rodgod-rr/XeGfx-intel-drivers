@@ -1140,11 +1140,12 @@ static int nvmtl_vk_initialize(void)
         const int on = e && *e ? e[0] == '1' : pn && !strcmp(pn, "WindowServer") && (nvmtl_xe_live_bits() & 512u);
         if (on) { setenv("XEGFX_CONST_TABLES", "1", 1); nvlog_raw("vk: constant tables read as blocks"); }
         else unsetenv("XEGFX_CONST_TABLES");
-        // One CPU mapping per Mesa slab instead of one per batch buffer: bit 1 of the second number in xe-live for
-        // WindowServer (on without the file, read once at start), or NVMTL_SLAB_MAP=1.
-        const char *sm = getenv("NVMTL_SLAB_MAP");
-        if (sm && *sm ? sm[0] == '1' : pn && !strcmp(pn, "WindowServer") && (nvmtl_xe_live_second() & 1u)) {
-            setenv("XEGFX_SLAB_MAP", "1", 1); nvlog_raw("vk: one mapping per slab"); }
+        // One CPU mapping per Mesa slab instead of one per batch buffer: on in every process, read once at start. WindowServer
+        // follows bit 1 of the second number in xe-live (on without the file); in the others bit 32 turns it off, for an A/B
+        // (a sandbox that hides the file leaves it on). NVMTL_SLAB_MAP=0 or 1 with NVMTL_PROCESS_ENV=1.
+        const char *sm = getenv("NVMTL_SLAB_MAP"); const int ws = pn && !strcmp(pn, "WindowServer");
+        if (sm && *sm ? sm[0] == '1' : ws ? (nvmtl_xe_live_second() & 1u) != 0 : !(nvmtl_xe_live_second() & 32u)) {
+            setenv("XEGFX_SLAB_MAP", "1", 1); if (ws || sm) nvlog_raw("vk: one mapping per slab"); }
         else unsetenv("XEGFX_SLAB_MAP");
     }
     g_lib = dlopen(NVMTL_ICD_LIB, RTLD_NOW | RTLD_LOCAL);
