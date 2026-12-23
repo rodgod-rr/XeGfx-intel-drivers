@@ -6,11 +6,15 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 **After updating:** the shaders are compiled again, so the first start and the first use of each app can be slow. This is normal.
 
-- **The built-in panel can be let go for the other GPU and taken back, the Intel half of a display mux; off by default** (`xegfxmux=1`).
+- **The built-in panel can be let go for the other GPU and taken back, and the display mux moved in between; off by default** (`xegfxmux=1`).
   XeGfxIntelFB tells macOS that the display is gone, waits for WindowServer to stop drawing to it, and turns the panel, its port and PLL off, or
   leaves the link on. Coming back it trains the link again, puts back the panel settings the other GPU may have changed, and only then tells macOS.
   It survives display and system sleep in between, and stays away if the panel does not answer. Another driver can ask for it
-  (`xgMuxSet`, `xgMuxState`); `debug.xefb_mux` tries it by hand. Nothing here moves the mux. Checked only against a model
+  (`xgMuxSet`, `xgMuxState`); `debug.xefb_mux` tries it by hand.
+  The mux moves through the ACPI methods NVIDIA defines (`MXDS`, `MXDM`), found by the kind of output and not by a fixed name. It moves only in hybrid mode,
+  only with the Intel picture stopped, and comes back by itself unless the change is confirmed; before a shutdown it goes back to the Intel GPU.
+  Older laptops where `MXDS` means the opposite are left alone, and the firmware's own GPU setting is only read, never changed.
+  NullMoth 3.4.1 does not light a panel connected after the start, so no picture on the NVIDIA side is expected yet. Checked only against a model
   (`tools/tests/test_xifb_mux.sh`): **built, not run on hardware.**
 - **XeGfx Setup can sign the driver with a key made on the Mac, for running with AMFI on** ([#10](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/10)).
   It uses AMFIAnchor by b00t0x and rcodesign, both inside the app, and works only on a test EFI. `amfi_get_out_of_my_way` is taken out by the app, once

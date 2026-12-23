@@ -47,6 +47,24 @@ struct Sim {
     void hold(bool on) { held = on; if (!lockOn) no("hold without the lock"); }
     void tell() { if (lockOn) no("IOGraphics called with the lock held"); seen = !m.offline; if (!seen && !stuck) drawing = false; if (seen) drawing = true; }
     uint32_t letGo() { if (lockOn) no("waits with the lock held"); if (sleepAt) { sleep(); if (wakeInLetGo) wake(); } return stuck ? 2000 : 300; }
+    // --- the mux in ACPI and the other GPU's driver ---
+    int fwMode = 3, obeys = 99, turns = 0; bool hasMux = true, hasOther = true, otherShows = false;
+    int side() { return !hasMux ? 0 : muxOther ? 2 : 1; }
+    int mode() { return hasMux ? fwMode : 0; }
+    bool turn(int to) {
+        turns++;
+        if (lockOn) no("the mux moves with the lock held");
+        if (seen || m.state != XIFB_MUX_AWAY) no("the mux moves with the display still ours");
+        if (!held || (!off && !quieted)) no("the mux moves under a running picture");
+        if (to == 1 && otherShows) no("the mux moves back while the other driver shows its picture");
+        if (to == 1 && asleep) no("the mux moves back while asleep");
+        if (obeys <= 0) return side() == to;
+        obeys--;
+        if (to == 2) touched(true); else muxOther = false;
+        return true;
+    }
+    bool other(bool takes) { if (takes && !muxOther) no("the other driver told before the mux moved"); if (!hasOther) return false; otherShows = takes; return true; }
+    void wait(uint32_t) { if (lockOn) no("waits with the lock held"); }
     // --- powerBody() ---
     void sleep() {
         lock(); held = true; asleep = true; unlock();
@@ -61,7 +79,7 @@ struct Sim {
     // --- checks ---
     void here() { if (m.state != XIFB_MUX_HERE || m.offline || m.foreign || off || held || !seen || !drawing) no("not fully back"); if (bits != 0x18000) no("power saving lost"); if (lockOn) no("lock left held"); }
     void away() { if (m.state != XIFB_MUX_AWAY || !m.offline || !held || seen) no("not fully away"); if (lockOn) no("lock left held"); }
-    void other(bool changes) { muxOther = true; if (changes) { sink.r[0x10a] = 9; sink.r[0x170] = 1; sink.r[0x720] = 1; sink.r[0x722] = 77; } }
+    void touched(bool changes) { muxOther = true; if (changes) { sink.r[0x10a] = 9; sink.r[0x170] = 1; sink.r[0x720] = 1; sink.r[0x722] = 77; } }
 };
 // the header wants sink() as a function; the model's panel has that name
 struct H : Sim { bool sink() { return sink_(); } };
@@ -74,13 +92,13 @@ int main()
     for (uint8_t mode = XIFB_MUX_OFF; mode <= XIFB_MUX_LINK; mode++) {
         printf("-- %s\n", mode == XIFB_MUX_OFF ? "panel power and link off" : "link left on");
         { H h = fresh(); int e = xifbMuxLeave(h, h.m, mode); h.away(); const bool o = mode == XIFB_MUX_OFF ? h.off : h.quieted && !h.off;
-          h.other(true); h.muxOther = false; int b = xifbMuxBack(h, h.m); h.here();
+          h.touched(true); h.muxOther = false; int b = xifbMuxBack(h, h.m); h.here();
           end("goes and comes back, the panel's settings as they were", h, !e && !b && o && dp(h, 0x10a) == 1 && dp(h, 0x170) == 0 && dp(h, 0x720) == 0 && dp(h, 0x722) == 77 && h.m.tries == 1); }
         { H h = fresh(); bool c = true;
-          for (int i = 0; i < 50; i++) { c &= !xifbMuxLeave(h, h.m, mode); h.away(); h.other(i & 1); h.muxOther = false; c &= !xifbMuxBack(h, h.m); h.here(); }
+          for (int i = 0; i < 50; i++) { c &= !xifbMuxLeave(h, h.m, mode); h.away(); h.touched(i & 1); h.muxOther = false; c &= !xifbMuxBack(h, h.m); h.here(); }
           end("fifty times", h, c && h.m.leaves == 50 && h.m.backs == 50); }
         for (int ps = 0; ps < 2; ps++) {
-            H h = fresh(); h.panelSleep = ps; bool c = !xifbMuxLeave(h, h.m, mode); h.other(true);
+            H h = fresh(); h.panelSleep = ps; bool c = !xifbMuxLeave(h, h.m, mode); h.touched(true);
             h.sleep(); c &= xifbMuxBack(h, h.m) == XIFB_MUX_EASLEEP && h.m.state == XIFB_MUX_AWAY;
             h.wake(); h.away(); c &= ps || mode == XIFB_MUX_OFF ? h.off : !h.off;
             h.sleep(); h.wake(); h.away(); h.muxOther = false; c &= !xifbMuxBack(h, h.m); h.here();
@@ -89,10 +107,10 @@ int main()
         for (int w = 0; w < 2; w++) {
             H h = fresh(); h.sleepAt = 1; h.wakeInLetGo = w; bool c = !xifbMuxLeave(h, h.m, mode); h.sleepAt = 0;
             if (!w) h.wake();
-            h.away(); h.other(true); h.muxOther = false; c &= !xifbMuxBack(h, h.m); h.here();
+            h.away(); h.touched(true); h.muxOther = false; c &= !xifbMuxBack(h, h.m); h.here();
             end(w ? "display sleep and wake while macOS lets go" : "display sleep while macOS lets go", h, c && dp(h, 0x10a) == 1);
         }
-        { H h = fresh(); bool c = !xifbMuxLeave(h, h.m, mode); h.other(true);
+        { H h = fresh(); bool c = !xifbMuxLeave(h, h.m, mode); h.touched(true);
           for (int i = 0; i < 3; i++) { c &= xifbMuxBack(h, h.m) == XIFB_MUX_ENOPANEL && h.off; h.away(); }
           h.muxOther = false; c &= !xifbMuxBack(h, h.m); h.here();
           end("asked back with the mux still on the other GPU: stays away, then comes", h, c && dp(h, 0x10a) == 1); }
@@ -103,6 +121,32 @@ int main()
         { H h = fresh(); bool c = !xifbMuxBack(h, h.m); h.here(); c &= !h.ups && !h.m.backs && !xifbMuxLeave(h, h.m, mode) && !xifbMuxLeave(h, h.m, mode); h.away(); end("asked for what already is", h, c && h.m.leaves == 1); }
     }
     { H h = fresh(); h.downFails = 1; bool c = xifbMuxLeave(h, h.m, XIFB_MUX_OFF) == XIFB_MUX_EDOWN; h.here(); end("the panel does not go off: stays here, online", h, c); }
+    printf("-- with the mux in ACPI\n");
+    for (uint8_t mode = XIFB_MUX_OFF; mode <= XIFB_MUX_LINK; mode++) {
+        { H h = fresh(); bool c = true;
+          for (int i = 0; i < 20; i++) { c &= !xifbMuxGo(h, h.m, mode); h.away(); c &= h.muxOther && h.otherShows && h.m.moved && h.m.told; c &= !xifbMuxReturn(h, h.m); h.here(); c &= !h.muxOther && !h.otherShows && !h.m.moved && !h.m.moves; }
+          end("goes and comes back twenty times", h, c && dp(h, 0x10a) == 1 && dp(h, 0x170) == 0); }
+        { H h = fresh(); h.hasOther = false; bool c = !xifbMuxGo(h, h.m, mode); h.away(); c &= h.m.moved && !h.m.told; c &= !xifbMuxReturn(h, h.m); h.here(); end("the other driver cannot be told", h, c); }
+        { H h = fresh(); h.obeys = 0; bool c = xifbMuxGo(h, h.m, mode) == XIFB_MUX_EMOVE && !h.muxOther; h.here(); end("the mux does not move: the panel is lit here again", h, c && !h.m.moved && !h.m.moves); }
+        { H h = fresh(); h.obeys = 1; bool c = !xifbMuxGo(h, h.m, mode) && xifbMuxReturn(h, h.m) == XIFB_MUX_EMOVE; h.away(); c &= h.otherShows && h.m.moved && h.muxOther;
+          h.obeys = 9; c &= !xifbMuxReturn(h, h.m); h.here(); end("the mux does not come back: the other GPU keeps the picture", h, c); }
+        { H h = fresh(); bool c = !xifbMuxGo(h, h.m, mode); h.sleep(); const int n = h.turns; c &= xifbMuxReturn(h, h.m) == XIFB_MUX_EASLEEP && h.turns == n && h.muxOther; h.wake(); h.away();
+          c &= !xifbMuxReturn(h, h.m); h.here(); end("asked back while asleep: nothing moves until the wake", h, c); }
+        { H h = fresh(); bool c = !xifbMuxGo(h, h.m, mode); const int n = h.turns; h.sleep(); h.muxOther = false; h.wake(); h.away(); c &= !xifbMuxReturn(h, h.m) && h.turns == n && !h.otherShows; h.here();
+          end("the firmware moved it back during sleep", h, c && !h.m.moved); }
+        for (int fw = 0; fw <= 4; fw++) {
+            H h = fresh(); h.fwMode = fw; const bool may = fw >= 3; const int e = xifbMuxGo(h, h.m, mode);
+            if (may) h.away(); else h.here();
+            char w[64]; snprintf(w, sizeof w, "firmware mode %d: %s", fw, may ? "moves" : "refused, nothing touched"); end(w, h, may ? !e : e == XIFB_MUX_ENOMUX && !h.downs && !h.turns);
+        }
+        { H h = fresh(); h.muxOther = true; bool c = xifbMuxGo(h, h.m, mode) == XIFB_MUX_ENOMUX && h.m.state == XIFB_MUX_HERE && !h.m.moved; end("the mux points to the other GPU already: refused, nothing touched", h, c && !h.downs && !h.turns); }
+        { H h = fresh(); h.hasMux = false; bool c = xifbMuxGo(h, h.m, mode) == XIFB_MUX_ENOMUX; h.here(); end("no mux in ACPI: refused, nothing touched", h, c && !h.downs && !h.turns); }
+        { H h = fresh(); h.sleep(); bool c = xifbMuxGo(h, h.m, mode) == XIFB_MUX_ENOW && !h.turns; h.wake(); h.here(); end("refused while asleep, the mux not touched", h, c); }
+        { H h = fresh(); h.sleepAt = 1; bool c = !xifbMuxGo(h, h.m, mode) && h.muxOther; h.sleepAt = 0; h.wake(); h.away(); c &= !xifbMuxReturn(h, h.m); h.here(); end("display sleep on the way out", h, c); }
+    }
+    { bool c = xifbMuxInternal(0x8000a450) && xifbMuxInternal(0x80010400) && xifbMuxInternal(0x400);
+      for (uint32_t a : { 0x100u, 0x200u, 0x300u, 0x8000a330u, 0x80010100u, 0u, 0x20000u }) c &= !xifbMuxInternal(a);
+      H h = fresh(); end("only an internal panel's address counts", h, c); }
     printf(total ? "FAIL: %d\n" : "all ok\n", total);
     return total != 0;
 }

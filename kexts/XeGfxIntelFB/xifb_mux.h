@@ -1,5 +1,5 @@
 // The built-in panel on a display mux (hybrid laptops): how this driver lets the panel go to the other GPU and takes it
-// back (boot-arg xegfxmux=1). It does not move the mux itself. Apart from the kext so that tools/tests/test_xifb_mux.sh can run it
+// back (boot-arg xegfxmux=1), and the order in which the mux moves in between (xifb_mux_acpi.h moves it). Apart from the kext so that tools/tests/test_xifb_mux.sh can run it
 // against a model of the panel, the mux and WindowServer.
 //
 // Letting go: macOS is told first that the display is gone, and given time to stop drawing to it; only then the picture
@@ -13,13 +13,19 @@
 enum : uint8_t { XIFB_MUX_HERE, XIFB_MUX_LEAVING, XIFB_MUX_AWAY, XIFB_MUX_BACK };
 enum : uint8_t { XIFB_MUX_OFF = 1, XIFB_MUX_LINK = 2 };             // away with panel power, port and PLL off, or with them left on
 // err: 0 fine, 1 not possible now (asleep, another test running, no panel link), 2 the panel did not go off, 3 no answer
-// from the panel (the mux still points to the other GPU), 4 lit, but the link training failed twice, 5 asleep: when it wakes
-enum { XIFB_MUX_OK, XIFB_MUX_ENOW, XIFB_MUX_EDOWN, XIFB_MUX_ENOPANEL, XIFB_MUX_ETRAIN, XIFB_MUX_EASLEEP };
+// from the panel (the mux still points to the other GPU), 4 lit, but the link training failed twice, 5 asleep: when it wakes,
+// 6 no mux this driver can move, or the firmware is not set to a mode with both GPUs, 7 the mux did not move
+enum { XIFB_MUX_OK, XIFB_MUX_ENOW, XIFB_MUX_EDOWN, XIFB_MUX_ENOPANEL, XIFB_MUX_ETRAIN, XIFB_MUX_EASLEEP, XIFB_MUX_ENOMUX, XIFB_MUX_EMOVE };
+enum { XIFB_MUX_IGPU = 1, XIFB_MUX_DGPU = 2 };                      // where the mux points, as MXDS(0) answers
+enum { XIFB_MUX_MHYBRID = 3, XIFB_MUX_MDYNAMIC = 4 };               // MXDM(0); 1 and 2 are "one GPU only"
+// an ACPI display output address (_ADR): bits 11:8 are the kind, 4 for a digital panel built in
+static inline bool xifbMuxInternal(uint32_t adr) { return ((adr >> 8) & 0xf) == 4; }
 
 struct XifbMux {
     volatile uint8_t state = XIFB_MUX_HERE; uint8_t mode = 0;
     volatile bool offline = false;                                  // what IOGraphics is told
     bool foreign = false;                                           // the other GPU may have set the panel up since
+    bool moves = false, moved = false, told = false;                // away by moving the mux; it points there now; the other driver knows
     int err = 0; uint32_t leaves = 0, backs = 0, letGoMs = 0, tries = 0;
     bool away() const { return state == XIFB_MUX_AWAY || state == XIFB_MUX_BACK; }
     bool reach() const { return state != XIFB_MUX_AWAY; }           // the panel's AUX channel is ours to use
@@ -72,11 +78,43 @@ template <class H> int xifbMuxBack(H &h, XifbMux &m)
             return m.err = XIFB_MUX_ENOPANEL;
         }
     }
-    m.foreign = false; m.offline = false; m.state = XIFB_MUX_HERE; m.backs++;
+    m.foreign = false; m.offline = false; m.moves = false; m.state = XIFB_MUX_HERE; m.backs++;
     if (!trained) m.err = XIFB_MUX_ETRAIN;                           // shown all the same: a bad picture tells more than none
     h.hold(false);
     h.unlock(); h.tell();
     return m.err;
+}
+
+// The whole change, mux included. H also has: side(), mode(): what ACPI says, 0 for nothing usable; turn(side): moves the mux and
+// waits until it reads back; other(takes): tells the other GPU's driver, false if there is nobody to tell; wait(ms).
+// The mux only moves with our picture stopped and macOS told, and the other driver lets go before it moves back.
+template <class H> int xifbMuxGo(H &h, XifbMux &m, uint8_t mode)
+{
+    if (m.state != XIFB_MUX_HERE) return m.err = m.state == XIFB_MUX_AWAY ? XIFB_MUX_OK : XIFB_MUX_ENOW;
+    const int fw = h.mode();
+    if ((fw != XIFB_MUX_MHYBRID && fw != XIFB_MUX_MDYNAMIC) || h.side() != XIFB_MUX_IGPU) return m.err = XIFB_MUX_ENOMUX;
+    if (xifbMuxLeave(h, m, mode)) return m.err;
+    m.moves = m.moved = true; m.told = false;                       // before it moves: a shutdown in between puts it back
+    if (!h.turn(XIFB_MUX_DGPU)) {
+        h.turn(XIFB_MUX_IGPU); m.moved = false;
+        xifbMuxBack(h, m);                                          // away still, if the panel does not answer: tried again later
+        return m.err = XIFB_MUX_EMOVE;
+    }
+    m.told = h.other(true);
+    return m.err = XIFB_MUX_OK;
+}
+template <class H> int xifbMuxReturn(H &h, XifbMux &m)
+{
+    if (m.state == XIFB_MUX_AWAY && m.moved) {
+        if (!h.powered()) return m.err = XIFB_MUX_EASLEEP;          // nobody could light the panel now
+        if (m.told) { h.other(false); h.wait(300); }
+        if (h.side() != XIFB_MUX_IGPU && !h.turn(XIFB_MUX_IGPU)) {  // there already: the firmware moved it
+            if (m.told) h.other(true);
+            return m.err = XIFB_MUX_EMOVE;
+        }
+        m.moved = m.told = false;
+    }
+    return xifbMuxBack(h, m);
 }
 
 // Settings of the panel that another GPU may leave behind and that the way up does not write anyway: eDP configuration
