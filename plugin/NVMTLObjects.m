@@ -1265,14 +1265,14 @@ void nvmtl_vk_buffer_retire(nvk_buffer *b);
 #include <unistd.h>
 #include <errno.h>
 // <wtl> The surface behind the stand-in of the screen (nvmtl_scr_*, nvmtl_vk.c) is about to be used by something that needs it itself.
-static inline void nvmtl_scr_touch(NVMTLCommandBuffer *cb, NVMTLTexture *r) {
-    if (cb && cb->_c.scr_tid && !cb->_c.scr_hold && r->_surf && IOSurfaceGetID(r->_surf) == cb->_c.scr_tid) { cb->_c.scr_bad = 1; nvmtl_vk_scr_drop(&cb->_c); } }
+static inline void nvmtl_scr_touch(NVMTLCommandBuffer *cb, NVMTLTexture *r, uint8_t why) {
+    if (cb && cb->_c.scr_tid && !cb->_c.scr_hold && r->_surf && IOSurfaceGetID(r->_surf) == cb->_c.scr_tid) { if (!cb->_c.scr_bad) cb->_c.scr_bad = why; nvmtl_vk_scr_drop(&cb->_c); } }
 // </wtl>
 static void nvmtl_surf_dirty(NVMTLCommandBuffer *cb, NVMTLTexture *t) {
     if (!cb || !t) return;
     NVMTLTexture *r = t->_parent ? t->_parent : t;
     if (!r->_surf) return;
-    nvmtl_scr_touch(cb, r);   // <wtl/>
+    nvmtl_scr_touch(cb, r, 1);   // <wtl/>
     if (!cb->_surfDirty) cb->_surfDirty = [NSMutableSet new];
     [cb->_surfDirty addObject:r];
 }
@@ -1456,7 +1456,7 @@ static BOOL nvmtl_surface_pending_write(NVMTLCommandBuffer *cb, NVMTLTexture *t)
 static void nvmtl_surface_in_for_cb(NVMTLCommandBuffer *cb, NVMTLTexture *t) {
     if (!t) return;
     NVMTLTexture *r = t->_parent ? t->_parent : t;
-    nvmtl_scr_touch(cb, r);   // <wtl/>
+    nvmtl_scr_touch(cb, r, 2);   // <wtl/>
     if (cb && r->_surf && [cb->_surfOverwrites containsObject:r]) return;
     // A prior committed buffer defines this GPU backing's contents.
     // Importing the old CPU surface here would run ahead of this buffer and
@@ -4704,7 +4704,7 @@ static NVMTLBuffer *nvmtl_bytes_ring(NVMTLCommandBuffer *cb, NSUInteger len, siz
     const BOOL self_ = own && own->_surf && IOSurfaceGetID(own->_surf) == sid;
     if (!self_ && (nt == r ? [nt nvsampleview] == ti->view : nt->_fmt == r->_fmt && !nt->_swzView && !r->_swzView && !nt->_baseLevel && !nt->_baseSlice && nt.textureType == r.textureType)
         && !nt->_tbView && !nt->_stex && ti->fmt == d->fmt && ti->w == d->w && ti->h == d->h && ti->mips <= 1 && ti->layers <= 1) { c->scr_read = 1; return nvmtl_vk_scr_image(c); }
-    c->scr_bad = 1; if (!c->scr) return NULL;
+    if (!c->scr_bad) c->scr_bad = self_ ? 3 : 4; if (!c->scr) return NULL;
     static int said; if (said++ < 8) nvlog("screen: %s read %ux%u fmt %u view %d needs the surface itself - copied back", self_ ? "its own target" : "a", ti->w, ti->h, ti->fmt, nt != r);
     [self nvmtlScreenDrop]; return NULL;
 }
@@ -4717,7 +4717,7 @@ static NVMTLBuffer *nvmtl_bytes_ring(NVMTLCommandBuffer *cb, NSUInteger len, siz
 - (void)nvmtlScreenUse:(id)r {
     if (![r isKindOfClass:[NVMTLTexture class]]) return;
     NVMTLTexture *t = r, *o = t->_parent ?: t;
-    if (o->_surf && IOSurfaceGetID(o->_surf) == _cb->_c.scr_tid) { _cb->_c.scr_bad = 1; if (_cb->_c.scr) [self nvmtlScreenDrop]; }
+    if (o->_surf && IOSurfaceGetID(o->_surf) == _cb->_c.scr_tid) { if (!_cb->_c.scr_bad) _cb->_c.scr_bad = 5; if (_cb->_c.scr) [self nvmtlScreenDrop]; }
 }
 // </wtl>
 - (void)setVertexTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i { NVPROF(NVP2_BIND);

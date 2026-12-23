@@ -11,6 +11,7 @@ func eb() -> [Double] { // envios, objetos, ms de lookup + reloc + submit (todos
   let p = txt("debug.xegfx_eb").replacingOccurrences(of: "|", with: " ").split(separator: " ").map(String.init)
   func depois(_ k: String, _ salto: Int) -> Double { guard let i = p.firstIndex(of: k), i + salto < p.count else { return 0 }; return Double(p[i + salto]) ?? 0 }
   return [depois("calls", 1), depois("bufs", 1), (depois("lookup", 2) + depois("reloc", 2) + depois("submit", 2)) / 1000] }
+func gpu() -> Double { let p = txt("debug.xegfx_busy").split(separator: " "); guard let i = p.firstIndex(of: "render"), i + 1 < p.count else { return 0 }; return (Double(p[i + 1]) ?? 0) / 1e6 } // ms do motor de desenho
 func cpu(_ pid: Int32) -> Double { // segundos de CPU, pelo ps (o WindowServer nao deixa ler por proc_pid_rusage)
   let p = Process(); p.executableURL = URL(fileURLWithPath: "/bin/ps"); p.arguments = ["-o", "time=", "-p", "\(pid)"]; let o = Pipe(); p.standardOutput = o; try! p.run()
   return String(decoding: o.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":").reduce(0) { $0 * 60 + (Double($1) ?? 0) } }
@@ -57,9 +58,9 @@ if modo == "vigia" {
   // "sozinha": esconde os outros apps durante a medida e no fim mostra de volta so os que escondeu
   let outros = arg.contains("sozinha") ? NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular && !$0.isHidden && $0 != NSRunningApplication.current } : []
   outros.forEach { $0.hide() }; defer { outros.forEach { $0.unhide() }; espera(1) }; espera(1.5)
-  for i in 0..<(2 * (num == 0 ? 4 : num)) { let c0 = cpu(ws), e0 = eb(), k = trocas.count, f = feitas.count, a = CACurrentMediaTime(); fase(i % 2 == 0 ? "entrar" : "sair"); w.toggleFullScreen(nil); espera(4) { feitas.count > f }; fase("parado")
-    let c1 = cpu(ws), e1 = eb(), t1 = CACurrentMediaTime(), n = max(1, e1[0] - e0[0])
-    linha(i % 2 == 0 ? "entrar" : "sair", a, t1, String(format: " | durou %.2f s | WS %.0f%% | %.0f envios, %.0f objetos e %.2f ms de kernel por envio | espaco mudou em %@", feitas.count > f ? t1 - a : -1, (c1 - c0) / (t1 - a) * 100, n, (e1[1] - e0[1]) / n, (e1[2] - e0[2]) / n,
+  for i in 0..<(2 * (num == 0 ? 4 : num)) { let c0 = cpu(ws), e0 = eb(), g0 = gpu(), k = trocas.count, f = feitas.count, a = CACurrentMediaTime(); fase(i % 2 == 0 ? "entrar" : "sair"); w.toggleFullScreen(nil); espera(4) { feitas.count > f }; fase("parado")
+    let g1 = gpu(), c1 = cpu(ws), e1 = eb(), t1 = CACurrentMediaTime(), n = max(1, e1[0] - e0[0])
+    linha(i % 2 == 0 ? "entrar" : "sair", a, t1, String(format: " | desenho %.0f ms | durou %.2f s | WS %.0f%% | %.0f envios, %.0f objetos e %.2f ms de kernel por envio | espaco mudou em %@", g1 - g0, feitas.count > f ? t1 - a : -1, (c1 - c0) / (t1 - a) * 100, n, (e1[1] - e0[1]) / n, (e1[2] - e0[2]) / n,
       trocas.count > k ? String(format: "%.2f s", trocas[k].0 - a) : "-")); espera(0.8) }
 }
 print("quadros perdidos: \(sc("debug.xeaccel_iop_xe_async_lost") - lost0); composicoes atrasadas (100 ms/1 s): \(sc("debug.xeaccel_surface_gpu_timeouts") - to0)")

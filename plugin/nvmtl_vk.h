@@ -126,7 +126,7 @@ typedef struct { void *cb; void *fb; void *pool; void *dset[2]; void *depth_view
                  /* <wtl> the screen painted in a tiled image for the whole command buffer (nvmtl_scr_*, nvmtl_vk.c). scr: the stand-in in use, with
                     its real target and surface; scr_e: the one this command buffer took, kept for the copy in that goes ahead of it. Rectangles
                     are x0 y0 x1 y1: scr_sc the scissor, scr_ps drawn by the open pass, scr_out drawn and not copied back, scr_all drawn so far.
-                    scr_bad: something in it needs the surface itself after a pass drew there, whether the stand-in is in use or not */
+                    scr_bad: something in it needs the surface itself after a pass drew there, whether the stand-in is in use or not (the reason, g_scr_why) */
                  void *scr, *scr_dst, *scr_img, *scr_e, *scr_pre; uint32_t scr_was, scr_surf, scr_tsurf, scr_tid, scr_np, scr_w, scr_h;
                  uint8_t scr_bad, scr_first, scr_hold, scr_trk, scr_open, scr_read, scr_clr, scr_off;
                  int32_t scr_sc[4], scr_ps[4], scr_out[4], scr_all[4]; uint64_t scr_sum; /* </wtl> */

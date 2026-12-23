@@ -8081,6 +8081,18 @@ static int nvmtl_scr_on(void)
     return env ? env : ws && (nvmtl_xe_live2_raw() & 4u);
 }
 static _Atomic uint64_t g_scr_until, g_scr_stat[6];   // until when frames are expected to gain; command buffers seen, with the image, dropped early, Mpx/1000 drawn, copied back, copied in
+static _Atomic uint64_t g_scr_gain, g_scr_why[8];   // command buffers that would gain; those that needed the surface itself, by the first reason (scr_bad), 0 = a pass the image cannot take
+static void nvmtl_scr_say(int end)   // end: the switch went off, so the counts start again
+{
+    uint64_t v[6], w[8], n; if (end && !atomic_load(&g_scr_stat[0])) return;
+    for (int i = 0; i < 6; i++) v[i] = end ? atomic_exchange(&g_scr_stat[i], 0) : atomic_load(&g_scr_stat[i]);
+    for (int i = 0; i < 8; i++) w[i] = end ? atomic_exchange(&g_scr_why[i], 0) : atomic_load(&g_scr_why[i]);
+    n = end ? atomic_exchange(&g_scr_gain, 0) : atomic_load(&g_scr_gain); if (!v[0]) return;   // another thread said it
+#define U(x) ((unsigned long long)(x))
+    nvlog_raw("screen: %llu command buffers painted it, %llu in a tiled image (%llu left it early), %llu would gain: %llu Mpx drawn there, %llu copied back, %llu copied in; needed the surface: %llu written, %llu used, %llu own target, %llu a view, %llu by a list, %llu a pass%s",
+        U(v[0]), U(v[1]), U(v[2]), U(n), U(v[3] / 1000), U(v[4] / 1000), U(v[5] / 1000), U(w[1]), U(w[2]), U(w[3]), U(w[4]), U(w[5]), U(w[0]), end ? " (switched off)" : "");
+#undef U
+}
 static inline int nvmtl_r_empty(const int32_t r[4]) { return r[2] <= r[0] || r[3] <= r[1]; }
 static inline uint64_t nvmtl_r_area(const int32_t r[4]) { return nvmtl_r_empty(r) ? 0 : (uint64_t)(r[2] - r[0]) * (uint64_t)(r[3] - r[1]); }
 static void nvmtl_r_join(int32_t a[4], const int32_t b[4])
@@ -8137,7 +8149,7 @@ static int nvmtl_scr_pass(nvk_cmdbuf *c, const nvk_pass *ps, const nvk_pipeline 
 {
     nvk_image *t = ps->col[0]; c->scr_trk = c->scr_open = 0;
     const int on = c->scr || c->scr_tsurf ? nvmtl_scr_on() : 0;
-    if (!on && !c->scr) return 0;
+    if (!on && !c->scr) { if (c->scr_tsurf) nvmtl_scr_say(1); return 0; }
     int ok = t && t->linear && !t->storage && !c->in_rp && ncol == 1 && cf[0] && p->samples <= 1 && !p->has_depth && !p->view_mask && ps->layers <= 1 && !ps->ds && !ps->res[0] && t->bpp == 4 && t->mtl_type == 2
         && !ps->col_level[0] && !ps->col_layer[0] && cf[0] == t->fmt && (!ps->colfmt[0] || ps->colfmt[0] == t->fmt)
         && ps->colw[0] == ps->w && ps->colh[0] == ps->h && t->w == ps->w && t->h == ps->h && (uint64_t)t->w * t->h >= 1000000u && nvmtl_hz_mode() <= 0;
@@ -8172,10 +8184,11 @@ static VkCommandBuffer nvmtl_scr_submit(nvk_cmdbuf *c)
     if (c->scr_np) {
         const double whole = (double)c->scr_w * c->scr_h, area = (double)nvmtl_r_area(c->scr_all), gain = .46 * (double)c->scr_sum - .75 * area - .28 * (c->scr_read ? whole : area);
         const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        if (gain > .15 * whole) atomic_fetch_add(&g_scr_gain, 1);
+        if (early) atomic_fetch_add(&g_scr_why[c->scr_bad & 7], 1);
         if (early) atomic_store(&g_scr_until, 0); else if (gain > .15 * whole) atomic_store(&g_scr_until, now + 100000000ull); else if (gain < -.3 * whole) atomic_store(&g_scr_until, 0);
         const uint64_t n = atomic_fetch_add(&g_scr_stat[0], 1) + 1; if (c->scr_e) { atomic_fetch_add(&g_scr_stat[1], 1); atomic_fetch_add(&g_scr_stat[3], c->scr_sum / 1000); }
-        if (!(n & 4095) || n == 64) nvlog_raw("screen: %llu command buffers painted it, %llu in a tiled image (%llu left it early): %llu Mpx drawn there, %llu copied back, %llu copied in", (unsigned long long)n, (unsigned long long)atomic_load(&g_scr_stat[1]),
-            (unsigned long long)atomic_load(&g_scr_stat[2]), (unsigned long long)atomic_load(&g_scr_stat[3]) / 1000, (unsigned long long)atomic_load(&g_scr_stat[4]) / 1000, (unsigned long long)atomic_load(&g_scr_stat[5]) / 1000);
+        if (!(n & 4095) || n == 64 || n == 512) nvmtl_scr_say(0);
     }
     nvmtl_lsh_entry *e = (nvmtl_lsh_entry *)c->scr_e; VkCommandBuffer cb = (VkCommandBuffer)c->scr_pre;
     if (!e || c->scr_clr || (!c->scr_read && nvmtl_r_empty(c->scr_all))) return VK_NULL_HANDLE;
