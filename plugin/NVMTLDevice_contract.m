@@ -60,7 +60,8 @@ static void nvbt(const char *tag, int *count, int max);
         nvlog("newBufferWithBytesNoCopy: managed buffers from %lu bytes get a VRAM copy (NVMTL_MANAGED_VRAM_MIN=%s)",
               (unsigned long)vramMin, e ? e : "unset");
     }
-    if (sm == MTLStorageModeManaged && a1 >= vramMin && nvmtl_vk_buffer_import_host(a0, a1, &b->_shadow) == 0) {
+    const int oneCopy = nvmtl_managed_sysmem();   // <wtl> Intel: the pages below are imported and used as they are, as for Shared
+    if (sm == MTLStorageModeManaged && !oneCopy && a1 >= vramMin && nvmtl_vk_buffer_import_host(a0, a1, &b->_shadow) == 0) {
         if (nvmtl_vk_buffer_create(a1, 0, &b->_b) == 0) {
             [b didModifyRange:NSMakeRange(0, a1)];
             { static int said; if (!said++) nvlog("newBufferWithBytesNoCopy: managed %lu bytes -> VRAM copy, caller's pages are the shadow", (unsigned long)a1); }
@@ -74,7 +75,7 @@ static void nvbt(const char *tag, int *count, int max);
     // used to fall to the copy below, where the GPU reads a system-memory copy over PCIe. It now gets a VRAM working
     // copy like an importable one: owned staging memory carries the transfers and the caller's pages stay what contents
     // returns (nvmtl_shared_wc.h finds the changed pages at each submit).
-    if (sm == MTLStorageModeManaged && a1 >= vramMin) {
+    if (sm == MTLStorageModeManaged && !oneCopy && a1 >= vramMin) {
         static int owned = -1;
         if (owned < 0) { const char *e = getenv("NVMTL_MANAGED_OWNED_VRAM"); owned = e && e[0] == '1';
                          nvlog("newBufferWithBytesNoCopy: unimportable managed ranges %s (NVMTL_MANAGED_OWNED_VRAM=%s)", owned ? "get a VRAM copy with owned staging" : "use the system-memory copy", e ? e : "unset"); }

@@ -30,12 +30,12 @@ func installedDriver() -> Installed {
 }
 func readVersion(_ s: String) -> Installed {
     let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
-    return t.range(of: "^v[0-9]+(\\.[0-9]+)+$", options: .regularExpression) != nil ? .release(String(t.dropFirst())) : .build(t) }
+    return t.range(of: "^v[0-9]+(\\.[0-9]+)+(-[0-9]+)?$", options: .regularExpression) != nil ? .release(String(t.dropFirst())) : .build(t) }
 func isNewer(_ a: String, than b: String) -> Bool { a.compare(b, options: .numeric) == .orderedDescending }
 
 struct Release: Equatable { var version: String, url: URL, size: Int, sha: String }
 func parseRelease(_ d: Data) throws -> Release {
-    guard let r = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let tag = r["tag_name"] as? String, tag.range(of: "^v[0-9]+(\\.[0-9]+)+$", options: .regularExpression) != nil
+    guard let r = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let tag = r["tag_name"] as? String, tag.range(of: "^v[0-9]+(\\.[0-9]+)+(-[0-9]+)?$", options: .regularExpression) != nil
     else { throw EFIError("O GitHub não respondeu como esperado.", "GitHub's answer was not as expected.") }
     let v = String(tag.dropFirst()), name = "XeGfx-\(v).zip"
     guard let a = (r["assets"] as? [[String: Any]])?.first(where: { $0["name"] as? String == name }), let u = (a["browser_download_url"] as? String).flatMap(URL.init(string:)),

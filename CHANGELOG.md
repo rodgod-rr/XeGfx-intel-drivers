@@ -2,6 +2,18 @@
 
 Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the test laptop (Legion 5 15IAX10, Arrow Lake iGPU `8086:7D67`); "built" means it compiled and has not been run. Prereleases with a binary: v0.0.27, v0.0.35, v0.0.36, v0.0.38, v0.0.45, v0.0.46 and v0.0.47.
 
+## rodgod-rr 0.2.1-2, memoji fix (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
+
+- **Memoji thumbnails without a head.** In the Memoji editor of macOS 26, many thumbnails showed only eyes, mouth and hair. The plugin came from
+  the NVIDIA driver and kept two copies of every Managed buffer, one for the CPU and one for the GPU, joined by the ranges an app reports as
+  changed. Apple's VFX does not report the 64 bytes that place each mesh. That usually went unseen, because our upload covers everything between the first and the last
+  change; when another submission split that range, the GPU read zeros and the mesh was gone. The Intel GPU has no memory of its own, so a Managed buffer is
+  now a single copy, as Shared ones already were. In a bench on the G15 (`g15/medir/memoji-miniaturas.m`): 25 of 48 thumbnails without a head
+  before, 0 of 58 after; and in an avatar edited step by step, 48 of 52 previews differed from a fresh drawing before, 0 of 57 after. Seven other image benches
+  give the same pictures, and a composition bench runs at the same speed. Apps with this kind of buffer also skip a copy and use less memory; not measured.
+  To go back to two copies: `NVMTL_MANAGED_SYSMEM=0`, or bit 32768 in `xe-live`.
+- XeGfx Setup accepts versions like 0.2.1-2. **The app from 0.2.1 does not**: it says that GitHub's answer was not as expected. Download the new app once.
+
 ## rodgod-rr 0.2.1 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
 
 0.2.0 was withdrawn the day it came out: it had everything below but the second Memoji fix (expressions and hair layers).

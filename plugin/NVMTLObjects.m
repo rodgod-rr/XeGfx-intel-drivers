@@ -8093,6 +8093,7 @@ static void nvmtl_late_present(void) {
 // <wtl> Without the file the seven switches below are on (0.1.6); with it, its number is the whole mask, so a 0 turns all of
 // them off. A process that may not look at the file (sandbox) gets none: there a 0 in it could not be honoured.
 // 8192 covered layers, 16384 colour compression, 33554432 linear stand-in, 67108864 own target read live,
+// 32768 (never in the default) two copies of a Managed buffer again, as on NVIDIA.
 // 268435456 half constants read together, 536870912 shared blocks, 1073741824 list of the memory in use.
 #define NVMTL_XE_LIVE_DEFAULT (8192u | 16384u | 33554432u | 67108864u | 268435456u | 536870912u | 1073741824u)
 // </wtl>

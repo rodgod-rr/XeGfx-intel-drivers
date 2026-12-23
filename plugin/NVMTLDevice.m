@@ -1370,16 +1370,21 @@ static __thread int gZeroSkip;
 // plugin forgets the variable unless the process also sets NVMTL_PROCESS_ENV=1 (or the conf file sets it), which made a
 // run with it look identical to a run without it. Now read once, only "1" enables it, and it says so: once when read,
 // and once when the first Managed buffer is actually placed by it (an app that makes no Managed buffers is unaffected).
+// <wtl> On the Intel GPU it is the default: there is no VRAM, and Apple's own Intel driver keeps one copy of a Managed buffer,
+// so a program that writes one and forgets didModifyRange works there. Apple's VFX does forget, for the 64-byte matrix of each
+// tessellated mesh: with two copies the GPU read zeros and Memoji thumbnails had no head, whenever another submission split the
+// dirty range around the hole. NVMTL_MANAGED_SYSMEM=0, or bit 32768 in xe-live (off, for an A/B), brings the two copies back.
 static int nvmtl_managed_sysmem(void)
 {
-    static int on = -1;
-    if (on < 0) {
+    static int env = -2;
+    if (env == -2) {
         const char *e = getenv("NVMTL_MANAGED_SYSMEM");
-        on = e && e[0] == '1';
-        if (e || on) nvlog("buffers: Managed buffers %s (NVMTL_MANAGED_SYSMEM=%s)", on ? "go to mapped system memory" : "keep VRAM + shadow", e ? e : "unset");
+        env = e && *e ? e[0] == '1' : -1;
+        nvlog("buffers: Managed buffers %s (NVMTL_MANAGED_SYSMEM=%s)", env > 0 || (env < 0 && nvmtl_vk_vendor() == 0x8086) ? "go to mapped system memory" : "keep VRAM + shadow", e ? e : "unset");
     }
-    return on;
+    return env >= 0 ? env : nvmtl_vk_vendor() == 0x8086 && !(nvmtl_xe_live_raw() & 32768u);
 }
+// </wtl>
 // NVMTL_SHARED_VRAM=1: a Shared buffer between NVMTL_SHARED_VRAM_MIN and NVMTL_SHARED_VRAM_MAX bytes (defaults 4096 and
 // 64 MiB) is kept in VRAM for the GPU, with its system-memory side as contents (nvmtl_shared_wc.h). Off by default.
 static int nvmtl_shared_vram_wants(NSUInteger len) {
@@ -1403,7 +1408,7 @@ static int nvmtl_shared_vram_wants(NSUInteger len) {
     int hv = ((b->_storage == MTLStorageModeShared) && !swc) || (b->_storage == MTLStorageModeManaged && nvmtl_managed_sysmem());
     if (b->_storage == MTLStorageModeManaged && hv) {
         static _Atomic int said;
-        if (!atomic_exchange(&said, 1)) nvlog("buffers: first Managed buffer (%lu bytes) placed in system memory by NVMTL_MANAGED_SYSMEM=1", (unsigned long)len);
+        if (!atomic_exchange(&said, 1)) nvlog("buffers: first Managed buffer (%lu bytes) placed in system memory", (unsigned long)len);
     }
     if (nvmtl_vk_buffer_create(len, (hv && b->_storage == MTLStorageModeShared) ? 2 : hv, &b->_b)) {
         if (hv) { nvmtl_alloc_failed("newBufferWithLength"); nvlog("newBufferWithLength: FAILED"); return nil; }

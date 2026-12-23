@@ -1,7 +1,7 @@
 import Foundation
 import IOKit
 
-let appVersion = "0.2.1"
+let appVersion = "0.2.1-2"
 /// English unless the user chose Portuguese in the app.
 var pt: Bool { UserDefaults.standard.string(forKey: "language") == "pt" }
 var numberLocale: Locale { Locale(identifier: pt ? "pt_BR" : "en_US") }
