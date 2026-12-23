@@ -118,7 +118,7 @@ Do not run `spindump` or `stackshot` while the driver is loaded: they have panic
 | `-xegfxnochunk` | allocates GPU object pages one at a time, as before 0.1.3 |
 | `-xegfxnovmguard` | allows the contiguous memory search inside a frame again, as in 0.1.3 to 0.1.5 (can freeze the screen when memory is nearly full) |
 | `-xegfxvmguard` | larger store of ready pages, by the memory (64 to 256 MB) |
-| `xegfxmux=1` | laptops whose panel can go to either GPU: lets XeGfx hand the panel over, move the switch through ACPI, and take the panel back (off by default, not run on hardware yet) |
+| `xegfxmux=1` | laptops whose panel can go to either GPU: lets XeGfx hand the panel over, move the switch through ACPI, and take the panel back (off by default; tested on one laptop, without a picture from the other GPU yet) |
 | `xeintelfbhidpi=1` | HiDPI modes, off by default: sharper, but heavy for small GPUs |
 | `xegfxagdc_fbcapex=0` | colour profile, Night Shift and gamma back on the GPU; try it if colours look wrong |
 | `xegfxvideo=0` | turns off the Intel video decoders and encoders |

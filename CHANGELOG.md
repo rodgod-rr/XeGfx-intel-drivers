@@ -14,8 +14,10 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   The mux moves through the ACPI methods NVIDIA defines (`MXDS`, `MXDM`), found by the kind of output and not by a fixed name. It moves only in hybrid mode,
   only with the Intel picture stopped, and comes back by itself unless the change is confirmed; before a shutdown it goes back to the Intel GPU.
   Older laptops where `MXDS` means the opposite are left alone, and the firmware's own GPU setting is only read, never changed.
-  NullMoth 3.4.1 does not light a panel connected after the start, so no picture on the NVIDIA side is expected yet. Checked only against a model
-  (`tools/tests/test_xifb_mux.sh`): **built, not run on hardware.**
+  NullMoth 3.4.1 does not light a panel connected after the start, so no picture on the NVIDIA side is expected yet. Run on one laptop
+  (Dell G15 5530): the panel went and came back at the first try in all five runs, two of them with the display or the whole Mac asleep in between and one with
+  the mux moved to the NVIDIA GPU for 20 s; 120 Hz, self refresh and DC6 were back afterwards. Not tried: an external monitor on the NVIDIA GPU, other laptops.
+  With no screen left, macOS takes about 30 s longer to go to sleep.
 - **XeGfx Setup can sign the driver with a key made on the Mac, for running with AMFI on** ([#10](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/10)).
   It uses AMFIAnchor by b00t0x and rcodesign, both inside the app, and works only on a test EFI. `amfi_get_out_of_my_way` is taken out by the app, once
   AMFIAnchor accepts the key and every installed driver has a certificate. On the G15, started from a USB stick with AMFI on, macOS trusted a program signed with the key. **Installing the driver signed with it, and taking the

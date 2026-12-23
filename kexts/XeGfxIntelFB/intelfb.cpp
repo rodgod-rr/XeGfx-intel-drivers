@@ -1153,7 +1153,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     bool muxComesBack() const { return fMuxTimed || fMux.moved; }
     static void muxRun(thread_call_param_t me_, thread_call_param_t) {
         XeGfxIntelFramebuffer *me = (XeGfxIntelFramebuffer *)me_; XifbMux &m = me->fMux;
-        MuxIo io = { me }; const uint8_t want = me->fMuxWant;
+        MuxIo io = { me }; const uint8_t want = me->fMuxWant; const bool turned = m.moves;   // cleared once the panel is back
         if (!me->fMuxLooked || (want > XIFB_MUX_LINK && !me->fMuxAcpi.dev)) me->muxLook();
         if (want && m.state == XIFB_MUX_HERE) {
             if (want > XIFB_MUX_LINK ? xifbMuxGo(io, m, want - XIFB_MUX_LINK) : xifbMuxLeave(io, m, want)) { if (me->fMuxWant == want) me->fMuxWant = 0; }
@@ -1173,7 +1173,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
             }
         } else return;
         me->muxNote();
-        if (m.moves || want > XIFB_MUX_LINK) me->muxSwitchNote(me->fMuxAcpi.lastSide, me->fMuxAcpi.lastMode);
+        if (turned || m.moves || want > XIFB_MUX_LINK) me->muxSwitchNote(me->fMuxAcpi.lastSide, me->fMuxAcpi.lastMode);
         if (!me->fMuxWant != (m.state == XIFB_MUX_HERE) && m.err != XIFB_MUX_EASLEEP) thread_call_enter(me->fMuxCall);
     }
     static void muxTimeUp(thread_call_param_t me_, thread_call_param_t) { ((XeGfxIntelFramebuffer *)me_)->muxAsk(0, true); }

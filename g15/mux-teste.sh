@@ -13,7 +13,7 @@ s debug.xefb_mux_info >/dev/null || { echo "sem debug.xefb_mux_info: falta o pac
 case "$M" in
   1|2) case "$T" in ''|*[!0-9]*) echo "segundos: um numero"; exit 1;; esac; [ "$T" -ge 10 ] && [ "$T" -le 300 ] || { echo "segundos: 10 a 300"; exit 1; };;
   3|4) [ "$T" = mover ] || { echo "este move o mux para a RTX: escreva 'mover' no fim"; exit 1; }; T=20
-       ioreg -l -w0 | grep XeFBMuxSwitch | grep -q 'points to: integrated GPU, firmware mode: \(hybrid\|dynamic\)' || { echo "o mux nao foi reconhecido na Intel em modo hibrido: nao movo"; exit 1; };;
+       s debug.xefb_mux_info | grep -q 'points to 1, firmware mode [34],' || { echo "o mux nao foi reconhecido na Intel em modo hibrido: nao movo"; exit 1; };;
   *) sed -n 2,8p "$0"; exit 1;;
 esac
 case "$D" in "") ;; tela|repouso) [ "$M" -le 2 ] && [ "$T" -ge 90 ] || { echo "com $D: modo 1 ou 2 e pelo menos 90 s"; exit 1; };; *) echo "o terceiro e 'tela' ou 'repouso'"; exit 1;; esac
