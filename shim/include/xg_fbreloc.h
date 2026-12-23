@@ -20,6 +20,7 @@ typedef unsigned int u32;
 typedef unsigned short u16;
 typedef unsigned char u8;
 
+#define REG_TRANS_VTOTAL_A	0x6000cu	/* active lines - 1 in bits 13:0 */
 #define REG_TRANSCONF_A		0x70008u
 #define REG_FRMCOUNT_A		0x70040u
 #define REG_PLANE_CTL_1A	0x70180u
@@ -36,6 +37,7 @@ typedef unsigned char u8;
 #define GSM_OFFSET		0x800000u	/* GGTT entries live at BAR0 + 8 MiB, 8 bytes each */
 #define GUC_GGTT_TOP		0xfee00000u
 #define GGTT_SIZE		0x100000000ull
+#define FBR_PTE_ADDR		0x3ffffffff000ull	/* GEN12_GGTT_PTE_ADDR_MASK */
 #define FB_MAX_SIZE		0x4000000ull	/* 64 MiB: anything larger is a misread */
 
 /* far from i915's low allocations and from its PIN_HIGH rings just below GUC_GGTT_TOP */
@@ -157,6 +159,26 @@ static int fbr_wait_live(volatile u8 *bar, u32 want)
 	return 0;
 }
 
+/*
+ * Lines the scanout may use from this framebuffer. A start by hand in a smaller size (pipe scaler on) sees the smaller
+ * plane; the native size later scans out past it, over whatever i915 put there (issue 6: GuC and ring memory). The
+ * panel's lines come from TRANS_VTOTAL, and count only when the firmware's entries go on that far without a break.
+ */
+static u32 fbr_lines(volatile u8 *bar, u32 surf, u32 stride, u32 h)
+{
+	volatile u64 *g = fbr_gtt(bar);
+	u32 panel = (fbr_rd(bar, REG_TRANS_VTOTAL_A) & 0x3fffu) + 1;
+	u64 last = (u64)stride * 64 * panel - 1, first, end;
+
+	if (stride == 0 || panel <= h || last >= FB_MAX_SIZE || surf + last >= GGTT_SIZE)
+		return h;
+	first = g[surf >> 12];
+	end = g[(surf + last) >> 12];
+	if (!(first & 1) || !(end & 1) || (end & FBR_PTE_ADDR) != (first & FBR_PTE_ADDR) + (last & ~0xfffull))
+		return h;
+	return panel;
+}
+
 /* checks everything; moves only with FBR_APPLY in 'mode'. Returns r->status. */
 static int fbr_run(volatile u8 *bar, int mode, struct fbr_result *r)
 {
@@ -175,6 +197,7 @@ static int fbr_run(volatile u8 *bar, int mode, struct fbr_result *r)
 	surf = surfreg & ~0xfffu;
 	stride = fbr_rd(bar, REG_PLANE_STRIDE_1A) & 0x7ffu;	/* linear: 64-byte units, as XeGfx reads it */
 	h = ((fbr_rd(bar, REG_PLANE_SIZE_1A) >> 16) & 0xffffu) + 1;
+	h = fbr_lines(bar, surf, stride, h);
 	size = (u64)stride * 64 * h;
 	r->old_surf = surf;
 	r->size = size;

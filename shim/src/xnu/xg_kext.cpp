@@ -323,7 +323,9 @@ xg_probe(void)
 				if (gPipeLit && (gSurfPte & 1)) {
 					/* linear stride is in 64-byte units; PLANE_SIZE holds height - 1 in bits 31:16 */
 					xg_boot_fb_phys = gSurfPte & 0x3ffffffff000ull;	/* GEN12_GGTT_PTE_ADDR_MASK */
-					xg_boot_fb_size = (uint64_t)(r[0x70188 / 4] & 0x7ff) * 64 * ((r[0x70190 / 4] >> 16) + 1);
+					const uint32_t stride = r[0x70188 / 4] & 0x7ff;
+					xg_boot_fb_size = (uint64_t)stride * 64 *
+					    fbr_lines((volatile u8 *)r, surf, stride, (r[0x70190 / 4] >> 16) + 1);
 					xg_put(d, "boot-fb-size", xg_boot_fb_size, 64);
 				}
 			}
