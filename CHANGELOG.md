@@ -29,6 +29,15 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   to display 12; display 13 now has its own sequence, in i915's order: four DBUF slices, the CDCLK PLL, then the wells of pipes D to A, 2 and 1, and
   back. It needs `debug.xefb_power` 229376 (panel off, reference clock, DC9). It does nothing in a sleep where another pipe runs. Checked only against a
   model of the registers (`g15/teste_dc13.cpp`): **the screen may stay black after waking.** The first report (`46a6`, issue 6) says nothing about DC9: system sleep fails on that laptop without it too, with the same error. Display 12 is unchanged.
+- **A kernel's writes to a shared surface no longer get lost.** When an app read a surface first and a compute kernel wrote it through a new texture within
+  1.5 s (or at once, when the first texture was still alive), the write went nowhere. The texture kept for the next frame, new since v0.2.1-2, made it
+  likely. Found by reading the code; `g15/medir/guardar.m` shows it (10 of 14 cases before, none now).
+- **Apps spend less CPU on every frame.** The memory of the command lists is mapped once and kept, as WindowServer already did, instead of being mapped and
+  unmapped for each list: 15 kernel calls less per frame and 13 % less CPU in the CoreAnimation test (4.3 -> 3.7 ms per frame), same images.
+- **A process that ends while it waits for the GPU can end.** The waits that look only at `signal_pending()` never saw a signal: the process slept on, or
+  kept a core busy, until the GPU answered. Not seen on the test laptop; the wait loop is tested outside the kernel (`shim/tests/t_signal_pending.c`).
+- Smaller fixes: the switch file is read again when it is caught half written; the panel's tiled surfaces are followed through more than 16 display mode
+  changes; with the vblank wait turned off a tiled frame is copied as such.
 - **GPU submissions no longer leave kernel memory behind** (from [WTLIntelGfx #59](https://github.com/watchthelight-labs/WTLIntelGfx/pull/59)).
   Every request made an XNU thread call for its watchdog timer and nothing freed it: 8,000 submissions left 8,300 to 9,900 blocks of 128 bytes on the
   test laptop (`g15/medir/vazamento.sh`). All timers now share one sorted queue and one thread call. On the
