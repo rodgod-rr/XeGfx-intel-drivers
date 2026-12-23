@@ -11,6 +11,7 @@
 #include "../src/xeav1dec.h"
 #include "../src/xevp9dec.h"
 #include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/IOKitLib.h>
 #include <CoreMedia/CoreMedia.h>
 #include <CoreVideo/CoreVideo.h>
 #include <VideoToolbox/VideoToolbox.h>
@@ -566,6 +567,23 @@ static OSStatus create_instance(FourCharCode codec, CFAllocatorRef al, VTVideoDe
     return noErr;
 }
 
+// The registry ID of the Metal device of the Intel GPU (its accelerator's), 0 when it cannot be read
+static uint64_t gpu_registry_id(void)
+{
+    uint64_t id = 0;
+    io_iterator_t it = IO_OBJECT_NULL;
+    if (IOServiceGetMatchingServices(MACH_PORT_NULL, IOServiceMatching("NMXAccel"), &it) != KERN_SUCCESS) return 0;
+    for (io_object_t o; (o = IOIteratorNext(it)); IOObjectRelease(o)) {
+        CFTypeRef v = id ? NULL : IORegistryEntrySearchCFProperty(o, kIOServicePlane, CFSTR("vendor-id"), NULL, kIORegistryIterateRecursively | kIORegistryIterateParents);
+        uint16_t vendor = 0;
+        if (v && CFGetTypeID(v) == CFDataGetTypeID() && CFDataGetLength(v) >= 2) CFDataGetBytes(v, CFRangeMake(0, 2), (UInt8 *)&vendor);
+        if (vendor == 0x8086) IORegistryEntryGetRegistryEntryID(o, &id);
+        if (v) CFRelease(v);
+    }
+    IOObjectRelease(it);
+    return id;
+}
+
 // Registers the decoders with VideoToolbox, rated `rating` (Apple's software decoders are rated lower).
 __attribute__((visibility("default"))) int32_t NMXVT_Register(int rating)
 {
@@ -586,17 +604,30 @@ __attribute__((visibility("default"))) int32_t NMXVT_Register(int rating)
     // it also registers Apple's software VP9 decoder, rated below ours
     if (!getenv("XEVT_NO_VP9")) VTRegisterSupplementalVideoDecoderIfAvailable(kCMVideoCodecType_VP9);
     OSStatus first = kVTCouldNotFindVideoDecoderErr;
+    const uint64_t gpu = gpu_registry_id();
     for (size_t i = 0; i < sizeof codecs / sizeof codecs[0]; i++) {
         if (getenv(codecs[i].off)) continue;
         const void *v[] = { codecs[i].id, codecs[i].name, nr, kCFBooleanTrue };
         CFDictionaryRef info = CFDictionaryCreate(NULL, k, v, 4, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
         const OSStatus st = reg(codecs[i].c, info, (void *)create_instance);
+        if (gpu) {
+            // for a client that asks for this GPU (PreferredDecoderGPURegistryID), who gets it whatever its rating. An entry of its
+            // own, below everything: VideoToolbox puts a decoder that carries a GPU after those that carry none (measured on macOS 26)
+            const int asked = -100;
+            CFNumberRef na = CFNumberCreate(NULL, kCFNumberIntType, &asked), g = CFNumberCreate(NULL, kCFNumberSInt64Type, &gpu);
+            CFStringRef id = CFStringCreateWithFormat(NULL, NULL, CFSTR("%@.gpu"), codecs[i].id);
+            CFMutableDictionaryRef own = CFDictionaryCreateMutableCopy(NULL, 0, info);
+            CFDictionarySetValue(own, CFSTR("CMClassImplementationID"), id);
+            CFDictionarySetValue(own, CFSTR("VTDecoderMetalRegistryID"), g); CFDictionarySetValue(own, CFSTR("VTRating"), na);
+            reg(codecs[i].c, own, (void *)create_instance);
+            CFRelease(own); CFRelease(id); CFRelease(g); CFRelease(na);
+        }
         CFRelease(info);
         LOG("registered %s -> %d (rating %d)", codecs[i].idc, (int)st, rating);
         if (first) first = st;
     }
     CFRelease(nr);
-    extern void xevtenc_register(int rating);
-    xevtenc_register(rating);
+    extern void xevtenc_register(int rating, uint64_t gpu);
+    xevtenc_register(rating, gpu);
     return first;
 }
