@@ -34,6 +34,10 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   likely, so **v0.2.2-beta.1 has this fault**; `xe-live` without bit 2097152 avoids most of it there. Found by reading the code; `g15/medir/guardar.m` shows it (10 of 14 cases before, none now).
 - **Apps spend less CPU on every frame** (after v0.2.2-beta.1). The memory of the command lists is mapped once and kept, as WindowServer already did, instead of being mapped and
   unmapped for each list: 15 kernel calls less per frame and 13 % less CPU in the CoreAnimation test (4.3 -> 3.7 ms per frame), same images.
+- **Two kernel calls less for every submission** (after v0.2.2-beta.1). The kernel now says with the wait itself that the work ended without an error, so Mesa
+  asks for the reset statistics only when it did not (and once a second), and the fences of finished submissions are used again, 16 reset at a time. A small
+  submission costs 12 % less CPU (90.9 -> 79.8 us); a simulated GPU failure is still reported by the wait that meets it. The second number of `xe-live`
+  with 64 goes back to the old way.
 - **A process that ends while it waits for the GPU can end** (after v0.2.2-beta.1). The waits that look only at `signal_pending()` never saw a signal: the process slept on, or
   kept a core busy, until the GPU answered. Not seen on the test laptop; the wait loop is tested outside the kernel (`shim/tests/t_signal_pending.c`).
 - Smaller fixes after v0.2.2-beta.1: the switch file is read again when it is caught half written; the panel's tiled surfaces are followed through more than 16 display mode
