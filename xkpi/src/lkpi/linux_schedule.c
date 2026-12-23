@@ -135,6 +135,16 @@ linux_signal_pending(struct task_struct *task)
 	struct thread *td;
 	sigset_t pending;
 
+	/*
+	 * XeGfx: a signal, or another thread ending the process, reaches XNU's
+	 * thread and never the shadow's signal lists; what it leaves here is a
+	 * sleep of this thread that it cut short. Without this the wait loops
+	 * that only look at signal_pending() slept again, or span once the
+	 * thread could not sleep any more, and the process could not end.
+	 */
+	if (task == current && task->bsd_interrupt_value != 0)
+		return (true);
+
 	td = task->task_thread;
 	PROC_LOCK(td->td_proc);
 	pending = td->td_siglist;

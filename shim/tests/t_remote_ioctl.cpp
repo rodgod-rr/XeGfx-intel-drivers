@@ -137,6 +137,7 @@ static void xg_fd_restore_wait(const xg_fd_wait_save *) {}
 static int xg_fd_ioctl_note(int, unsigned long, int error) { return error; }
 static int xg_fd_ioctl_errno(int error) { return error; }
 
+static void xg_sched_intr_clear(struct thread *) {}
 #include "t_remote_ioctl.inc"
 
 static int bad;

@@ -35,6 +35,7 @@
 #include <machine/atomic.h>
 #include <machine/stdarg.h>
 #include "xg_fd.h"
+#include "xg_sched.h"
 
 static MALLOC_DEFINE(M_XGFD, "xgfd", "XeGfx files and device nodes");
 
@@ -1250,6 +1251,8 @@ xg_fd_dev_ioctl(int inst, int pid, unsigned long cmd, void *data, int fflags)
 			xg_fd_sync_nonblock(fp, *(int *)data != 0);
 		else
 			xg_fd_sync_nonblock(fp, (fflags & FNONBLOCK) != 0);
+		/* a sleep cut short in an earlier call, whose loop then found its condition true, is not news to this one */
+		xg_sched_intr_clear(td);
 		error = fo_ioctl(fp, cmd, data, td->td_ucred, td);
 	}
 	fdrop(fp, td);

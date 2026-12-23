@@ -19,6 +19,7 @@ void xg_sched_td_register(struct thread *td);
 void xg_sched_td_reset(struct thread *td, int tid);
 /* true while something still names the shadow: a lock its thread holds, a critical section, a reference on its task */
 int xg_sched_td_busy(struct thread *td);
+void xg_sched_intr_clear(struct thread *td);
 
 /* sched_pin()/sched_unpin() as critical sections: the XNU thread can neither migrate nor be preempted */
 void xg_sched_pin(void);

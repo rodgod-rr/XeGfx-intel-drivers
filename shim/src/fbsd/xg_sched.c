@@ -280,6 +280,16 @@ xg_sched_td_reset(struct thread *td, int tid)
 	}
 }
 
+/* forget that a sleep of this thread was interrupted (linux_signal_pending() reads it) */
+void
+xg_sched_intr_clear(struct thread *td)
+{
+	struct task_struct *ts = td->td_lkpi_task;
+
+	if (ts != NULL)
+		ts->bsd_interrupt_value = 0;
+}
+
 /* RCU read sections and spinlocks count as critical sections; shared sx and rw locks name no owner */
 int
 xg_sched_td_busy(struct thread *td)

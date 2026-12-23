@@ -118,6 +118,7 @@ fo_ioctl(struct file *fp, unsigned long cmd, void *data, void *cred, struct thre
 	return error;
 }
 
+static void xg_sched_intr_clear(struct thread *td) { (void)td; }
 #include "t_fd_table.inc"
 
 static int drm_open(struct cdev *dev, int flags, struct thread *td, struct file *fp) { fp->f_ops = &linuxfileops; return 0; }
