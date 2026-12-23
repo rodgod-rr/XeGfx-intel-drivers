@@ -2939,7 +2939,11 @@ static unsigned nvXeSurfMark(unsigned int id, bool pending)
 // so i915's own wait boost never runs and the GuC keeps the clock low for a load that comes in short bursts. A composite
 // that took boost_us or more raises the minimum clock; it goes back boost_hold_ms after the last late one. The thread call
 // is the only one that changes the clock. (Idea seen in the ArrowWhatever and cnkzlyr forks; written from scratch.)
-static int gXeBoostOn = 0, gXeBoostUs = 4000, gXeBoostHoldMs = 200, gXeBoostMhz = 0;
+// boot-arg xegfxboost=1 turns it on at start, a larger value also sets boost_max_ms, which ends it for a load that stays late, like a video (xe_boost.h).
+#include "xe_boost.h"
+static int gXeBoostOn = 0, gXeBoostUs = 4000, gXeBoostHoldMs = 200, gXeBoostMhz = 0, gXeBoostMaxMs = 0;
+static struct xe_boost_run gXeBoostRunNow;        // WindowServer's waits only; two at once can at worst start a new run
+static SInt64 gCntXeBoostSteady;
 static volatile int gXeBoostNow;                  // MHz of the floor in force, 0 = none
 static SInt64 gCntXeBoosts, gCntXeBoostLate;
 static struct thread_call *gXeBoostCall;
@@ -2978,7 +2982,11 @@ static void nvXeBoostNote(uint64_t us)
 {
     if (!gXeBoostOn || us < (uint64_t)(gXeBoostUs > 500 ? gXeBoostUs : 500)) return;
     OSAddAtomic64(1, &gCntXeBoostLate);
-    uint64_t until; clock_interval_to_deadline((uint32_t)(gXeBoostHoldMs > 20 ? (gXeBoostHoldMs < 5000 ? gXeBoostHoldMs : 5000) : 20), kMillisecondScale, &until);
+    const uint32_t hold = (uint32_t)(gXeBoostHoldMs > 20 ? (gXeBoostHoldMs < 5000 ? gXeBoostHoldMs : 5000) : 20);
+    uint64_t until, holdAbs, maxAbs = 0; clock_interval_to_deadline(hold, kMillisecondScale, &until);
+    clock_interval_to_absolutetime_interval(hold, kMillisecondScale, &holdAbs);
+    if (gXeBoostMaxMs > 0) clock_interval_to_absolutetime_interval((uint32_t)(gXeBoostMaxMs < 60000 ? gXeBoostMaxMs : 60000), kMillisecondScale, &maxAbs);
+    if (!xe_boost_keep(&gXeBoostRunNow, mach_absolute_time(), holdAbs, maxAbs)) { OSAddAtomic64(1, &gCntXeBoostSteady); return; }
     __atomic_store_n(&gXeBoostUntil, until, __ATOMIC_RELEASE);
     if (!OSCompareAndSwap(0, 1, &gXeBoostBusy)) return;
     if (!gXeBoostCall) gXeBoostCall = thread_call_allocate(nvXeBoostRun, nullptr);
@@ -2988,9 +2996,11 @@ SYSCTL_INT(_debug, OID_AUTO, xeaccel_boost, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLA
 SYSCTL_INT(_debug, OID_AUTO, xeaccel_boost_us, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeBoostUs, 0, "a composite waited for this long is late, us");
 SYSCTL_INT(_debug, OID_AUTO, xeaccel_boost_hold_ms, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeBoostHoldMs, 0, "the floor stays this long after the last late composite, ms");
 SYSCTL_INT(_debug, OID_AUTO, xeaccel_boost_mhz, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeBoostMhz, 0, "the floor, MHz (0 = the GPU's top clock)");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_boost_max_ms, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeBoostMaxMs, 0, "a load late for longer than this is steady and gets no floor, ms (0 = no limit)");
 SYSCTL_INT(_debug, OID_AUTO, xeaccel_boost_now, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, (int *)&gXeBoostNow, 0, "the floor in force, MHz (0 = none)");
 NVACCEL_CNT(xeaccel_boosts,     gCntXeBoosts,    "times the floor was raised");
 NVACCEL_CNT(xeaccel_boost_late, gCntXeBoostLate, "composites that were late");
+NVACCEL_CNT(xeaccel_boost_steady, gCntXeBoostSteady, "late composites of a load past boost_max_ms");
 #endif
 static bool nvSurfWaitReady(unsigned int id, unsigned waitMs)
 {
@@ -3092,6 +3102,8 @@ static void nvaccelInstallSysctl(void)
     sysctl_register_oid(&sysctl__debug_xeaccel_surface_gpu_marks); sysctl_register_oid(&sysctl__debug_xeaccel_surface_gpu_waits);
 #ifdef NMX_XEGFX
     sysctl_register_oid(&sysctl__debug_xeaccel_boost); sysctl_register_oid(&sysctl__debug_xeaccel_boost_us); sysctl_register_oid(&sysctl__debug_xeaccel_boost_hold_ms);
+    { int b = 0; if (PE_parse_boot_argn("xegfxboost", &b, sizeof b)) { gXeBoostOn = b > 0; gXeBoostMaxMs = b > 1 ? b : 0; } }
+    sysctl_register_oid(&sysctl__debug_xeaccel_boost_max_ms); sysctl_register_oid(&sysctl__debug_xeaccel_boost_steady);
     sysctl_register_oid(&sysctl__debug_xeaccel_boost_mhz); sysctl_register_oid(&sysctl__debug_xeaccel_boost_now); sysctl_register_oid(&sysctl__debug_xeaccel_boosts); sysctl_register_oid(&sysctl__debug_xeaccel_boost_late);
 #endif
     sysctl_register_oid(&sysctl__debug_xeaccel_surface_gpu_timeouts); sysctl_register_oid(&sysctl__debug_xeaccel_surface_gpu_wait_max_us);
