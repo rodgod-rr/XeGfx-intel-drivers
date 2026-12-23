@@ -19,6 +19,7 @@
 #include "xefb_colour.h"
 #include "xifb_cdclk.h"
 #include "xifb_guard.h"
+#include "xifb_dc13.h"
 #define XIFBLOG(fmt, ...) IOLog("XeGfxIntelFB: " fmt "\n", ##__VA_ARGS__)
 
 // Boot guard as in NMIntelFB: each start counts in NVRAM, 120 s of uptime after start clears it, and two counted starts
@@ -436,6 +437,7 @@ static uint32_t xifbPhase(uint32_t src, uint32_t dst)
 // DBUF slices off, CDCLK PLL off, every display power well request cleared (PWR_WELL_CTL1/2, AUX, DDI: wells to 0),
 // DC9. On the way back, before the panel: DC9 off, wells, CDCLK, DBUF and the DMC program as they were. The combo PHY
 // is left initialised. All Raptor Lake reports that reached SLP_S0 with S0ixStandby release the wells and use DC9.
+// Display 13 has its own sequence (xifb_dc13.h), not tried on hardware yet.
 #define XIFB_PW_DC9      0x20000u
 // PSR, transcoder A (display 12+ keep the SRD registers per transcoder: i915 _SRD_*_A at 0x60800)
 #define XIFB_PSR_STATUS  0x60840                     // bits 31:29 state (0 idle, 2 in self refresh)
@@ -701,7 +703,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         if ((v & XIFB_PW_PSR) && !psrCapable()) return kIOReturnUnsupported;
         if ((v & XIFB_PW_PANEL) && !(fPower & XIFB_PW_PANEL) && !panelCapable()) return kIOReturnUnsupported;
         if ((v & XIFB_PW_REFCLK) && !(v & XIFB_PW_PANEL)) return kIOReturnBadArgument;
-        if ((v & XIFB_PW_DC9) && (!(v & XIFB_PW_REFCLK) || !isDisplay12() || isMtl())) return kIOReturnBadArgument;
+        if ((v & XIFB_PW_DC9) && (!(v & XIFB_PW_REFCLK) || !(isDisplay12() || isDisplay13()) || isMtl())) return kIOReturnBadArgument;
         if (fPanelOff) return kIOReturnNotReady;                     // nothing changes while the panel is down
         // the DMC enters DC5/DC6 only with the other pipes' wells off and the eDP pipe idle in self refresh (i915:
         // assert_can_enable_dc5/dc6); without its firmware nothing restores the display on the way out
@@ -942,6 +944,10 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
             if (rd(kPnlRegs[i]) != fPnlRegv[i]) { fPanelRegFix++; if (fPanelRegFix <= 4) XIFBLOG("panel: %05x lost %08x -> %08x", kPnlRegs[i], fPnlRegv[i], rd(kPnlRegs[i])); }
             wr(kPnlRegs[i], fPnlRegv[i]);
         }
+        if (fDc13Pipe) {                                             // display 13 back from DC9: the pipe's other settings
+            Dc13Io io = { this }; const uint32_t was = fDc13.lost;
+            xifbDc13Pipe(io, fDc13); fDc13Pipe = false; XIFBLOG("panel: %u more pipe settings written back", fDc13.lost - was);
+        }
         // port clock on (same PLL), transcoder clock, transcoder function set up but not enabled
         wr(0x164280, rd(0x164280) & ~(1u << 10)); wr(0x46140, s.clk); wr(0x60400, s.func & ~(1u << 31));
         // sink: D0, then the link settings the firmware chose
@@ -979,7 +985,25 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     struct XifbDc9 { uint32_t dc, w1, w2, a1, a2, d1, d2, cdctl, cdpll, db0, db1; };
     XifbDc9 fDc9 = {}; bool fDc9On = false; uint32_t fDc9Count = 0, fDc9Err = 0, fDc9After[4] = {};
     static constexpr uint32_t kReq = 0xAAAAAAAAu;                     // request bits of a PWR_WELL_CTL register
+    // display 13: the sequence of xifb_dc13.h on this framebuffer's registers
+    struct Dc13Io { XeGfxIntelFramebuffer *f; uint32_t rd(uint32_t r) { return f->rd(r); } void wr(uint32_t r, uint32_t v) { f->wr(r, v); } void us(uint32_t n) { IODelay(n); } };
+    XifbDc13 fDc13 = {}; bool fDc13Pipe = false;
+    void dc13Down() {
+        Dc13Io io = { this };
+        dcSet(0); if (rd(0x80000)) dmcHandlersOff();                    // only a loaded DMC program has handlers
+        fDc9On = xifbDc13Down(io, fDc13, fColOn); fDc9Err = fDc13.err;
+        if (!fDc9On) { XIFBLOG("power: display core stays up in this sleep (reason %x)", fDc9Err); return; }
+        for (unsigned i = 0; i < 4; i++) fDc9After[i] = fDc13.after[i];
+        fDc9Count++;
+    }
+    void dc13Up() {
+        Dc13Io io = { this };
+        xifbDc13Up(io, fDc13); fDc9Err = fDc13.err; fDc9On = false; fDc13Pipe = true;
+        XIFBLOG("power: display core back from DC9 (display 13), wells %08x fuses %08x cdclk %08x/%08x dbuf %08x %08x %08x %08x, %u settings lost, err %x",
+                rd(0x45404), rd(XIFB_FUSE_STATUS), rd(0x46070), rd(0x46000), rd(0x45008), rd(0x44fe8), rd(0x44300), rd(0x44304), fDc13.lost, fDc9Err);
+    }
     void dc9Down() {
+        if (isDisplay13()) { dc13Down(); return; }
         XifbDc9 &d = fDc9;
         d.dc = rd(0x45504); d.w1 = rd(0x45400); d.w2 = rd(0x45404); d.a1 = rd(0x45440); d.a2 = rd(0x45444);
         d.d1 = rd(0x45450); d.d2 = rd(0x45454); d.cdctl = rd(0x46000); d.cdpll = rd(0x46070); d.db0 = rd(XIFB_DBUF_S0); d.db1 = rd(XIFB_DBUF_S1);
@@ -1000,6 +1024,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     }
     void dc9Up() {
         if (!fDc9On) return;
+        if (isDisplay13()) { dc13Up(); return; }
         const XifbDc9 &d = fDc9;
         wr(0x45504, rd(0x45504) & ~8u);                                 // DC9 off
         wr(0x45400, rd(0x45400) | (d.w1 & kReq)); wr(0x45404, rd(0x45404) | (d.w2 & kReq));

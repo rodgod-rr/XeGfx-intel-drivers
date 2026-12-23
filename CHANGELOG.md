@@ -4,6 +4,11 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 ## Unreleased
 
+- **DC9 during system sleep on Alder/Raptor Lake-P, U, H and N (display 13), for testing; off by default** ([#9](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/9)).
+  A Latitude 7430 (`46a8`) sleeps with the panel off but stops at PC8, as the test laptop did while its display had no DC state to enter. DC9 was limited
+  to display 12; display 13 now has its own sequence, in i915's order: four DBUF slices, the CDCLK PLL, then the wells of pipes D to A, 2 and 1, and
+  back. It needs `debug.xefb_power` 229376 (panel off, reference clock, DC9). It does nothing in a sleep where another pipe runs. Checked only against a
+  model of the registers (`g15/teste_dc13.cpp`): **not run on a display 13 machine; the screen may stay black after waking.** Display 12 is unchanged.
 - **GPU submissions no longer leave kernel memory behind** (from [WTLIntelGfx #59](https://github.com/watchthelight-labs/WTLIntelGfx/pull/59)).
   Every request made an XNU thread call for its watchdog timer and nothing freed it: 8,000 submissions left 8,300 to 9,900 blocks of 128 bytes on the
   test laptop (`g15/medir/vazamento.sh`). All timers now share one sorted queue and one thread call. Built, host tests pass, not booted yet.
