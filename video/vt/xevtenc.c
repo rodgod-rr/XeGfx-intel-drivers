@@ -9,6 +9,7 @@
 #include <CoreMedia/CoreMedia.h>
 #include <CoreVideo/CoreVideo.h>
 #include <VideoToolbox/VideoToolbox.h>
+#include <execinfo.h>
 #include <dlfcn.h>
 #include <os/log.h>
 #include <pthread.h>
@@ -397,10 +398,27 @@ static OSStatus create_instance(FourCharCode codec, CFAllocatorRef al, EncRef *o
     return noErr;
 }
 
-void xevtenc_register(int rating)
+// VideoToolbox lists the Metal devices while it creates a compression session, and that loads this library in a process with no
+// Metal device of its own (a command-line tool). The session being created already has Apple's encoder and the next one would
+// get ours: ffmpeg takes the parameter sets from one session and the frames from another, and the file would not decode. Such a
+// process keeps Apple's encoders. XEVT_LATE=1 registers anyway. (The same check as NullMoth's libnvencvt.)
+static bool inside_session_create(void)
+{
+    void *bt[64];
+    const int n = backtrace(bt, 64);
+    for (int i = 0; i < n; i++) {
+        Dl_info di;
+        if (dladdr(bt[i], &di) && di.dli_sname && strstr(di.dli_sname, "VTCompressionSessionCreate")) return true;
+    }
+    return false;
+}
+
+// gpu: the registry ID of this GPU's Metal device (0: unknown), so that a client can ask for it (PreferredEncoderGPURegistryID)
+void xevtenc_register(int rating, uint64_t gpu)
 {
     gLog = getenv("XEVT_LOG") != NULL;
     if (getenv("XEVT_NO_ENC")) return;
+    if (!getenv("XEVT_LATE") && inside_session_create()) { LOG("loaded inside VTCompressionSessionCreate (%s): no encoders here", getprogname()); return; }
     xeenc_log = enc_err;
     typedef OSStatus (*RegFn)(FourCharCode, CFDictionaryRef, void *);
     RegFn reg = (RegFn)dlsym(RTLD_DEFAULT, "VTRegisterVideoEncoderWithInfo");
@@ -419,7 +437,13 @@ void xevtenc_register(int rating)
         const void *k[] = { CFSTR("CMClassImplementationID"), CFSTR("CMClassImplementationName"), CFSTR("VTRating"), CFSTR("VTIsHardwareAccelerated"),
                             kVTVideoEncoderList_SupportedSelectionProperties };
         const void *v[] = { codecs[i].id, codecs[i].name, nr, kCFBooleanTrue, sel };
-        CFDictionaryRef d = CFDictionaryCreate(NULL, k, v, 5, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        CFMutableDictionaryRef d = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        for (int q = 0; q < 5; q++) CFDictionarySetValue(d, k[q], v[q]);
+        if (gpu) {
+            CFNumberRef g = CFNumberCreate(NULL, kCFNumberSInt64Type, &gpu);
+            CFDictionarySetValue(d, CFSTR("VTEncoderMetalRegistryID"), g);
+            CFRelease(g);
+        }
         LOG("registered %s encoder -> %d (rating %d)", i ? "HEVC" : "H.264", (int)reg(codecs[i].c, d, (void *)create_instance), rating);
         CFRelease(d); CFRelease(sel);
     }

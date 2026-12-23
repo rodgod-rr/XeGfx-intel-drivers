@@ -63,8 +63,20 @@ struct Sim {
         if (to == 2) touched(true); else muxOther = false;
         return true;
     }
-    bool other(bool takes) { if (takes && !muxOther) no("the other driver told before the mux moved"); if (!hasOther) return false; otherShows = takes; return true; }
-    void wait(uint32_t) { if (lockOn) no("waits with the lock held"); }
+    bool answers = true, cannotLight = false, otherHeld = false; int prepares = 0;   // the other driver: one that knows "get ready"
+    bool prepare() { if (lockOn) no("waits with the lock held"); if (!seen || off || held) no("the picture is gone before the other GPU is awake"); if (!hasOther || !answers) return false; otherHeld = true; prepares++; return true; }
+    bool other(bool takes) {
+        if (lockOn) no("waits with the lock held");
+        if (takes && !muxOther) no("the other driver told before the mux moved");
+        if (!hasOther) return false;
+        if (takes && answers && !otherHeld && !everShown) no("the other GPU was not woken first");
+        otherHeld = false;
+        if (takes && cannotLight) return !answers;
+        otherShows = takes; everShown |= takes; return true;
+    }
+    bool everShown = false;                                           // it can take the panel again by itself
+    int waits = 0;
+    void wait(uint32_t) { waits++; if (lockOn) no("waits with the lock held"); }
     // --- powerBody() ---
     void sleep() {
         lock(); held = true; asleep = true; unlock();
@@ -77,7 +89,7 @@ struct Sim {
         unlock();
     }
     // --- checks ---
-    void here() { if (m.state != XIFB_MUX_HERE || m.offline || m.foreign || off || held || !seen || !drawing) no("not fully back"); if (bits != 0x18000) no("power saving lost"); if (lockOn) no("lock left held"); }
+    void here() { if (m.state != XIFB_MUX_HERE || m.offline || m.foreign || off || held || !seen || !drawing) no("not fully back"); if (bits != 0x18000) no("power saving lost"); if (lockOn) no("lock left held"); if (otherHeld || otherShows) no("the other GPU kept awake"); }
     void away() { if (m.state != XIFB_MUX_AWAY || !m.offline || !held || seen) no("not fully away"); if (lockOn) no("lock left held"); }
     void touched(bool changes) { muxOther = true; if (changes) { sink.r[0x10a] = 9; sink.r[0x170] = 1; sink.r[0x720] = 1; sink.r[0x722] = 77; } }
 };
@@ -126,6 +138,12 @@ int main()
         { H h = fresh(); bool c = true;
           for (int i = 0; i < 20; i++) { c &= !xifbMuxGo(h, h.m, mode); h.away(); c &= h.muxOther && h.otherShows && h.m.moved && h.m.told; c &= !xifbMuxReturn(h, h.m); h.here(); c &= !h.muxOther && !h.otherShows && !h.m.moved && !h.m.moves; }
           end("goes and comes back twenty times", h, c && dp(h, 0x10a) == 1 && dp(h, 0x170) == 0); }
+        { H h = fresh(); h.answers = false; bool c = !xifbMuxGo(h, h.m, mode); h.away(); c &= h.m.told && !h.m.answers && h.otherShows; c &= !xifbMuxReturn(h, h.m) && h.waits == 1; h.here(); end("an older other driver: told, and given time to let go", h, c); }
+        { H h = fresh(); bool c = !xifbMuxGo(h, h.m, mode) && h.prepares == 1 && !xifbMuxReturn(h, h.m) && !h.waits; h.here(); end("a driver that answers: no blind wait", h, c); }
+        { H h = fresh(); h.cannotLight = true; bool c = xifbMuxGo(h, h.m, mode) == XIFB_MUX_EOTHER && !h.muxOther && h.turns == 2; h.here(); end("the other driver cannot light it: straight back", h, c && !h.m.moved && !h.m.moves); }
+        { H h = fresh(); h.cannotLight = true; h.obeys = 1; bool c = xifbMuxGo(h, h.m, mode) == XIFB_MUX_EOTHER && h.muxOther && h.m.moved && !h.otherHeld; h.away(); h.obeys = 9; c &= !xifbMuxReturn(h, h.m); h.here(); end("cannot light it, and the mux does not come back at once", h, c); }
+        { H h = fresh(); h.answers = false; h.cannotLight = true; bool c = !xifbMuxGo(h, h.m, mode) && h.m.told; h.away(); c &= !xifbMuxReturn(h, h.m); h.here(); end("an older driver that cannot say so: away until asked back", h, c); }
+        if (mode == XIFB_MUX_OFF) { H h = fresh(); h.downFails = 1; bool c = xifbMuxGo(h, h.m, mode) == XIFB_MUX_EDOWN && !h.turns && !h.otherHeld; h.here(); end("the panel does not go off: the other GPU may sleep again", h, c); }
         { H h = fresh(); h.hasOther = false; bool c = !xifbMuxGo(h, h.m, mode); h.away(); c &= h.m.moved && !h.m.told; c &= !xifbMuxReturn(h, h.m); h.here(); end("the other driver cannot be told", h, c); }
         { H h = fresh(); h.obeys = 0; bool c = xifbMuxGo(h, h.m, mode) == XIFB_MUX_EMOVE && !h.muxOther; h.here(); end("the mux does not move: the panel is lit here again", h, c && !h.m.moved && !h.m.moves); }
         { H h = fresh(); h.obeys = 1; bool c = !xifbMuxGo(h, h.m, mode) && xifbMuxReturn(h, h.m) == XIFB_MUX_EMOVE; h.away(); c &= h.otherShows && h.m.moved && h.muxOther;
@@ -141,7 +159,7 @@ int main()
         }
         { H h = fresh(); h.muxOther = true; bool c = xifbMuxGo(h, h.m, mode) == XIFB_MUX_ENOMUX && h.m.state == XIFB_MUX_HERE && !h.m.moved; end("the mux points to the other GPU already: refused, nothing touched", h, c && !h.downs && !h.turns); }
         { H h = fresh(); h.hasMux = false; bool c = xifbMuxGo(h, h.m, mode) == XIFB_MUX_ENOMUX; h.here(); end("no mux in ACPI: refused, nothing touched", h, c && !h.downs && !h.turns); }
-        { H h = fresh(); h.sleep(); bool c = xifbMuxGo(h, h.m, mode) == XIFB_MUX_ENOW && !h.turns; h.wake(); h.here(); end("refused while asleep, the mux not touched", h, c); }
+        { H h = fresh(); h.sleep(); bool c = xifbMuxGo(h, h.m, mode) == XIFB_MUX_ENOW && !h.turns && !h.prepares; h.wake(); h.here(); end("refused while asleep, the mux not touched", h, c); }
         { H h = fresh(); h.sleepAt = 1; bool c = !xifbMuxGo(h, h.m, mode) && h.muxOther; h.sleepAt = 0; h.wake(); h.away(); c &= !xifbMuxReturn(h, h.m); h.here(); end("display sleep on the way out", h, c); }
     }
     { bool c = xifbMuxInternal(0x8000a450) && xifbMuxInternal(0x80010400) && xifbMuxInternal(0x400);

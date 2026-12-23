@@ -14,10 +14,17 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   The mux moves through the ACPI methods NVIDIA defines (`MXDS`, `MXDM`), found by the kind of output and not by a fixed name. It moves only in hybrid mode,
   only with the Intel picture stopped, and comes back by itself unless the change is confirmed; before a shutdown it goes back to the Intel GPU.
   Older laptops where `MXDS` means the opposite are left alone, and the firmware's own GPU setting is only read, never changed.
-  NullMoth 3.4.1 does not light a panel connected after the start, so no picture on the NVIDIA side is expected yet. Run on one laptop
+  A NullMoth that knows `debug.nvrmfb_mux=2` is asked to wake its GPU first, with the Intel picture still on, and if it then cannot light the panel the mux
+  comes straight back (error 8). The panel's EDID is published for it (`built-in-edid`). This order is tested against a model only.
+  NullMoth 3.4.1 does not light a panel connected after the start, so no picture on the NVIDIA side is expected yet. Run on one laptop, before that change
   (Dell G15 5530): the panel went and came back at the first try in all five runs, two of them with the display or the whole Mac asleep in between and one with
   the mux moved to the NVIDIA GPU for 20 s; 120 Hz, self refresh and DC6 were back afterwards. Not tried: an external monitor on the NVIDIA GPU, other laptops.
   With no screen left, macOS takes about 30 s longer to go to sleep.
+- **An app can ask for the Intel GPU by its ID when it opens a video session** (VideoToolbox's preferred and required GPU, for decoding and for encoding).
+  Before, asking for a GPU either failed or was ignored. On the G15 a decode session asked for by ID opened on the Intel GPU.
+- **Command-line tools no longer get two different HEVC encoders.** A tool that does not use Metal got Apple's encoder in its first session and the Intel GPU's
+  from the second on (seen on the G15); ffmpeg takes the headers from one session and the pictures from another, so its file could be unreadable. Such a
+  tool now keeps Apple's encoders. Apps are not affected. Tested with a stand-in caller only; not installed yet.
 - **XeGfx Setup can sign the driver with a key made on the Mac, for running with AMFI on** ([#10](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/10)).
   It uses AMFIAnchor by b00t0x and rcodesign, both inside the app, and works only on a test EFI. `amfi_get_out_of_my_way` is taken out by the app, once
   AMFIAnchor accepts the key and every installed driver has a certificate. On the G15, started from a USB stick with AMFI on, macOS trusted a program signed with the key. **Installing the driver signed with it, and taking the
