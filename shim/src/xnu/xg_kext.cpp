@@ -193,24 +193,29 @@ XeGfxResident::callPlatformFunction(const OSSymbol *name, bool wait, void *p1, v
 	/* "xgScanoutMap" (const uint64_t *pages, n, pat, struct {uint64_t offset; int err;} *) and "xgScanoutUnmap"
 	 * (offset, -, -, int *errno): a GGTT range over a frame's pages for the display plane (thread context) */
 	if (name && name->isEqualTo("xgScanoutMap") && p1 && p4) {
+		xg_td_in in(XG_TD_MUST);
 		struct { unsigned long long off; int err; } *o = (decltype(o))p4;
 		o->err = xg_i915_scanout_map((const unsigned long long *)p1, (unsigned)(uintptr_t)p2, (unsigned)(uintptr_t)p3, &o->off);
 		return kIOReturnSuccess;
 	}
 	if (name && name->isEqualTo("xgScanoutUnmap") && p4) {
+		xg_td_in in(XG_TD_MUST);
 		*(int *)p4 = xg_i915_scanout_unmap((unsigned long long)(uintptr_t)p1);
 		return kIOReturnSuccess;
 	}
 	/* "xgGtMin" (mhz or 0 to read, unsigned *was, unsigned *top, int *errno): the GPU's minimum clock (thread context) */
 	if (name && name->isEqualTo("xgGtMin") && p2 && p3 && p4) {
+		xg_td_in in(XG_TD_MUST);
 		*(int *)p4 = (gRunning || gStage < 4) ? ENXIO :
 		    xg_i915_gt_min((unsigned int)(uintptr_t)p1, (unsigned int *)p2, (unsigned int *)p3);
 		return kIOReturnSuccess;
 	}
 	/* "xgBusy" (u64 *now_ns, u64 busy_ns[5], u64 *mem): engine busy time, for XeGfxAccel's utilization */
-	if (name && name->isEqualTo("xgBusy") && p1 && p2 && p3)
+	if (name && name->isEqualTo("xgBusy") && p1 && p2 && p3) {
+		xg_td_in in(XG_TD_MUST);
 		return !gRunning && gStage >= 4 && xg_i915_busy((unsigned long long *)p1, (unsigned long long *)p2, (unsigned long long *)p3) == 0 ?
 		    kIOReturnSuccess : kIOReturnNotReady;
+	}
 	/* "xgVblank" (void (*fn)(void *), void *arg, int on): pipe A's vblank interrupt for XeGfxIntelFB */
 	if (name && name->isEqualTo("xgVblank"))
 		return xg_vblank_set((void (*)(void *))p1, p2, (int)(uintptr_t)p3) == 0 ? kIOReturnSuccess : kIOReturnNotReady;
@@ -994,6 +999,7 @@ xegfx_stress_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 		return err;
 	if (v < 1 || v > 120)
 		return EINVAL;
+	xg_td_in in(XG_TD_MUST);
 	IOLockLock(gStageLock);
 	if (gStage < 6) {
 		IOLockUnlock(gStageLock);
@@ -1168,8 +1174,10 @@ xegfx_freq_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 
 	if (gRunning || gStage < 4)
 		snprintf(b, sizeof(b), "i915 not attached");
-	else
+	else {
+		xg_td_in in(XG_TD_MUST);
 		xg_i915_freq(b, sizeof(b));
+	}
 	return SYSCTL_OUT(req, b, strlen(b) + 1);
 }
 static int
@@ -1181,6 +1189,7 @@ xegfx_freq_set_sysctl(struct sysctl_oid *, void *arg1, int, struct sysctl_req *r
 		return err;
 	if (v <= 0 || gRunning || gStage < 4)
 		return EINVAL;
+	xg_td_in in(XG_TD_MUST);
 	return xg_i915_set_freq((int)(uintptr_t)arg1, (unsigned int)v) ? EINVAL : 0;
 }
 static int
@@ -1189,6 +1198,7 @@ xegfx_busy_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 	char b[224];
 	unsigned long long now = 0, t[5] = {}, mem = 0;
 
+	xg_td_in in(XG_TD_MUST);
 	if (gRunning || gStage < 4 || xg_i915_busy(&now, t, &mem) != 0)
 		snprintf(b, sizeof(b), "i915 not attached");
 	else
@@ -1283,6 +1293,7 @@ xegfx_vm_pool_sysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *re
 	xg_vm_pool_info(&mb, &clean, &dirty);
 	if ((err = sysctl_handle_int(oidp, &mb, 0, req)) != 0 || !req->newptr)
 		return err;
+	xg_td_in in(XG_TD_MUST);
 	return xg_vm_pool_set(mb);
 }
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_vm_pool, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0,

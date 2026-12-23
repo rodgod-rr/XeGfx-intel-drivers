@@ -330,6 +330,9 @@ xg_fd_remote_open(const char *name, int *minorp)
 	/* card nodes are 0660 root:44 (modeset rights); render nodes 0666 */
 	if (strncmp(name, "dri/renderD", 11) != 0 && !kauth_cred_issuser(kauth_cred_get()))
 		return (EPERM);
+	xg_td_in in(proc_selfpid());
+	if (in.error)
+		return (in.error);
 	slot = xg_fd_slot_by_name(name);
 	if (slot < 0)
 		return (ENOENT);
