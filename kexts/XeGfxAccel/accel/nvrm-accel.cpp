@@ -1998,6 +1998,7 @@ SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_async_stuck, CTLFLAG_RD | CTLFLAG_L
 SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_async_slow, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXeSwapSlow, "worker frames whose composite took over 100 ms on the GPU");
 SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_async_lost, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXeSwapLost, "worker frames that did not reach the panel");
 extern struct sysctl_oid sysctl__debug_xeaccel_flip_test, sysctl__debug_xeaccel_flip_test_ok, sysctl__debug_xeaccel_flip_test_refused;
+extern struct sysctl_oid sysctl__debug_xeaccel_iop_xe_tile_ok, sysctl__debug_xeaccel_iop_xe_tile_copied;
 extern struct sysctl_oid sysctl__debug_xeaccel_iop_xe_flip, sysctl__debug_xeaccel_iop_xe_flip_ok, sysctl__debug_xeaccel_iop_xe_flip_fallback, sysctl__debug_xeaccel_iop_xe_flip_busy, sysctl__debug_xeaccel_iop_xe_flip_us, sysctl__debug_xeaccel_iop_xe_flip_us_max;
 extern struct sysctl_oid sysctl__debug_xeaccel_colour, sysctl__debug_xeaccel_colour_vid, sysctl__debug_xeaccel_colour_err, sysctl__debug_xeaccel_colour_dirty;
 static void nvXeFlipHome(IOService *fb);
@@ -2017,6 +2018,7 @@ static void nvXeVblSysctls(void)
     sysctl_register_oid(&sysctl__debug_xeaccel_iop_copy_us_max); sysctl_register_oid(&sysctl__debug_xeaccel_iop_vbl_wait_us);
     sysctl_register_oid(&sysctl__debug_xeaccel_iop_vbl_pipe);  sysctl_register_oid(&sysctl__debug_xeaccel_iop_vbl_hit);
     sysctl_register_oid(&sysctl__debug_xeaccel_iop_vbl_miss);
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_tile_ok); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_tile_copied);
     sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_async); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_async_us); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_async_us_max); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_async_ok); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_async_slow);
     sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_queue_waits); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_queue_timeouts); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_queue_us_max); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_async_stuck); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_async_lost);
     sysctl_register_oid(&sysctl__debug_xeaccel_iop_vbl_spin_us); sysctl_register_oid(&sysctl__debug_xeaccel_iop_vbl_late);
