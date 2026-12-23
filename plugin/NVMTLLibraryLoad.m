@@ -2357,6 +2357,10 @@ static uint32_t nvmtl_gl_uniform_index(id function)
     NSString *expected = [fn->_stage isEqualToString:@"vertex"] ? @"vs_uniform_buffer"
         : [fn->_stage isEqualToString:@"fragment"] ? @"fs_uniform_buffer" : nil;
     if (!expected) return UINT32_MAX;
+    // <wtl> Only Apple's OpenGL has an argument of that name. Naming every argument reads the whole module line by line, a third of the time
+    // a CoreAnimation pipeline took to make; a module without the text cannot have the argument.
+    if (!fn->_airNames && [fn->_air rangeOfString:expected options:NSLiteralSearch].location == NSNotFound) return UINT32_MAX;
+    // </wtl>
     NSDictionary *names = nvmtl_air_names(fn);
     uint32_t found = UINT32_MAX;
     for (NSString *key in names[@"args"]) {
@@ -3138,7 +3142,7 @@ id<MTLFunction> nvmtl_link_stage(id<MTLFunction> kIn, MTLLinkedFunctions *lfIn, 
     id<MTLFunction> k = kIn;
     if (![(id)k isKindOfClass:[NVMTLFunction class]]) return k;
     NVMTLFunction *fn = (NVMTLFunction *)k;
-    if (fn->_air.length && (dylibs.count || [fn->_air rangeOfString:@"@air.dyld_lib_table"].location != NSNotFound)) {
+    if (fn->_air.length && (dylibs.count || (nvmtl_air_text_flags(fn->_air) & NVMTL_AIRF_DYLD_TABLE))) {   // <wtl/> the scan newFunctionWithName already made
         NSError *de = nil; NVMTLFunction *df = nvmtl_link_dylibs(fn, dylibs, &de);
         if (!df) { if (err) *err = de; return nil; }
         fn = df;
