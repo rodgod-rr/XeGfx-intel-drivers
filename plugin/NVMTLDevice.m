@@ -2151,7 +2151,10 @@ static char nvmtl_surface_cache_key;
     // surface must share that image, just as successful family imports do,
     // whether a wrapper reads it or writes it (the image is made writable).
     // Weak entries do not pin the image after the application's last wrapper.
-    if (backing && !backing->_vramOn) {
+    // <wtl> An image over the surface's own pages made for a wrapper that does not write cannot be a storage image, and a view of it has no
+    // storage copy either: a kernel's writes through a later, writable wrapper were lost. Such a wrapper gets its own image over the same pages.
+    const BOOL cantWrite = backing && backing->_hostImg && !backing->_stex && (wantStex || d.usage == MTLTextureUsageUnknown);
+    if (backing && !backing->_vramOn && !cantWrite) {   // </wtl>
         NVMTLTexture *alias = (NVMTLTexture *)[backing newTextureViewWithPixelFormat:d.pixelFormat];
         if (alias) {
             alias->_viewParent = nil; alias->_usage = nvmtl_surface_usage(d.usage, t->_fbo, alias->_stex); alias->_ropt = t->_ropt; alias->_fbo = t->_fbo;

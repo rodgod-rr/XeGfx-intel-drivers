@@ -1318,7 +1318,12 @@ static void nvmtl_tile_note(uint32_t sid, BOOL x) {
     os_unfair_lock_lock(&gTiledLock);
     unsigned k = 0; while (k < NVMTL_TILE_MAX && gTiledSid[k] != sid) k++;
     if (!x) { if (k < NVMTL_TILE_MAX) gTiledSid[k] = 0; }
-    else if (k == NVMTL_TILE_MAX) for (k = 0; k < NVMTL_TILE_MAX; k++) if (!gTiledSid[k]) { gTiledSid[k] = sid; break; }
+    else if (k == NVMTL_TILE_MAX) {
+        for (k = 0; k < NVMTL_TILE_MAX && gTiledSid[k]; k++) ;
+        // full: the surfaces of earlier display modes are still in it
+        if (k == NVMTL_TILE_MAX) for (k = 0; k < NVMTL_TILE_MAX && nvmtl_vk_surface_panel_tile(gTiledSid[k], 0) == 2; k++) ;
+        if (k < NVMTL_TILE_MAX) gTiledSid[k] = sid;
+    }
     os_unfair_lock_unlock(&gTiledLock);
 }
 // A new texture over this surface finds X tiles there. The kernel has the last word: an ID goes to another surface once its own is gone.
@@ -1344,14 +1349,17 @@ static void nvmtl_tile_turn(NVMTLTexture *r) {
     const char *held = __atomic_load_n(&r->_resRefs, __ATOMIC_ACQUIRE) ? "in use" : __atomic_load_n(&r->_nviews, __ATOMIC_ACQUIRE) ? "has a view" : r->_resid ? "has a resource ID"
                      : r->_ownView || r->_swzView || r->_tbView || r->_stTwin.img || r->_viewParent ? "has another view of its own" : NULL;
     if (held) { static unsigned n; if (n++ < 12 || n % 5000 == 0) nvlog_raw("tile: surface %u waits, %s (%u waits so far)", sid, held, n); if (!env) r->_tileNext = now + 3000000ull; return; }
+    BOOL there = NO;   // the pages are in that layout already (another texture over this surface turned them): only the image changes
     if (!env) {
         const int k = nvmtl_vk_surface_panel_tile(sid, 0);
         if (!k) { r->_tileNext = now + 500000000ull; return; }   // not a panel surface (yet)
-        nvmtl_vk_surface_panel_wait(sid);
+        there = k == (want ? 2 : 1);
+        if (!there) nvmtl_vk_surface_panel_wait(sid);
     }
     const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); nvk_buffer tmp = {0}; const char *why = NULL;
     if (!r->_tileOther.img && (want ? nvmtl_vk_image_create_buffer_alias_x : nvmtl_vk_image_create_buffer_alias)(i->w, i->h, i->fmt, i->bpp, 0, i->storage == 1, 1, &r->_hostBuf, 0, row, &r->_tileOther))
         why = "no image in that layout";
+    else if (there) { const nvk_image old = *i; *i = r->_tileOther; r->_tileOther = old; r->_tiledX = want; nvmtl_tile_note(sid, want); }
     else if (nvmtl_vk_buffer_create(row * i->h, 1, &tmp)) why = "no memory for the copy";
     else if (nvmtl_vk_image_xfer_host(r->_q, i, &tmp, 0, row, 0)) why = "copy out";
     else if (nvmtl_vk_image_xfer_host(r->_q, &r->_tileOther, &tmp, 0, row, 1)) { why = "copy in"; (void)nvmtl_vk_image_xfer_host(r->_q, i, &tmp, 0, row, 1); }
@@ -1388,7 +1396,7 @@ uint32_t nvmtl_function_spv_fnv(id f)
     uint32_t x = 2166136261u; const uint8_t *b = fn->_spirv.bytes;
     for (NSUInteger i = 0; i < fn->_spirv.length; i++) { x ^= b[i]; x *= 16777619u; }
     if (!fn->_spirv.length) x = 0;
-    objc_setAssociatedObject(fn, &kKey, @(x), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(fn, &kKey, @(x), OBJC_ASSOCIATION_RETAIN);   // <wtl/> atomic: a pipeline's key line is made on another thread
     return x;
 }
 // The first 8 bytes of the sha256 of a function's AIR text, as the pipeline key line prints them: the module key a
@@ -1405,7 +1413,7 @@ uint64_t nvmtl_function_air_key(id f)
         CC_SHA256(s, (CC_LONG)strlen(s), dg);
         for (int i = 0; i < 8; i++) v = (v << 8) | dg[i];
     }
-    objc_setAssociatedObject(fn, &kKey, @(v), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(fn, &kKey, @(v), OBJC_ASSOCIATION_RETAIN);   // <wtl/>
     return v;
 }
 static void nvmtl_heap_register(NVMTLHeap *heap, id resource);
@@ -8289,23 +8297,27 @@ static void nvmtl_late_present(void) {
 // Every bit of the mask is taken. A second number in the file ("1979736576 1") holds what is read once when WindowServer starts:
 // 1 one CPU mapping per Mesa slab, 2 no generic CoreAnimation shaders (off by default); 4, re-read like the first number: the screen
 // painted in a tiled image (nvmtl_scr_*, off by default); 8, likewise: the panel surfaces themselves
-// in X tiles (nvmtl_tile_turn); 16, likewise: nvmtl_surf_diag. A file without it means 0; no file means 1.
+// in X tiles (nvmtl_tile_turn); 16, likewise: nvmtl_surf_diag; 32, for the other processes: one CPU mapping per
+// batch buffer again there (they have one per slab unless it is set). A file without it means 0; no file means 1.
 // 512 constant tables read as one block; read when the process starts, so it needs a restart to change (WindowServer survives a logout).
 // 2097152 surface textures kept 1.5 s for the next wrap (NVMTLDevice.m), 268435456 half constants read together, 536870912 shared blocks, 1073741824 list of the memory in use.
 #define NVMTL_XE_LIVE_DEFAULT (512u | 8192u | 16384u | 2097152u | 33554432u | 67108864u | 268435456u | 536870912u | 1073741824u)
 // </wtl>
 static _Atomic unsigned gXeLive2;   // <wtl> the second number as it is now, for the switches that may change while WindowServer runs (4)
 static unsigned nvmtl_xe_live_mask_r(int raw) {
-    static _Atomic unsigned mask; static _Atomic uint64_t checked; static long mt = -1; unsigned m2 = 0;
+    static _Atomic unsigned mask; static _Atomic uint64_t checked; static int64_t mt = -1; unsigned m2 = 0;
     static int ws = -1; if (ws < 0) ws = getprogname() && !strcmp(getprogname(), "WindowServer");
     const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     if (now - atomic_load(&checked) > 250000000ull) {
         atomic_store(&checked, now);
         struct stat st; unsigned m = 0; int fresh = 1;
         if (stat("/Library/GPUBundles/nvmtl-xe/xe-live", &st) == 0) {
-            if ((long)st.st_mtime == mt) fresh = 0;
-            else { mt = (long)st.st_mtime; FILE *f = fopen("/Library/GPUBundles/nvmtl-xe/xe-live", "r");
-                   if (f) { const int got = fscanf(f, "%u %u", &m, &m2); if (got < 1) m = 0; if (got < 2) m2 = 0; fclose(f); } }
+            // the time in ns, and a file caught empty between a shell's truncate and its write is read again next time, once
+            static int empty; const int64_t at = (int64_t)st.st_mtimespec.tv_sec * 1000000000ll + st.st_mtimespec.tv_nsec;
+            if (at == mt) fresh = 0;
+            else { int got = 0; FILE *f = fopen("/Library/GPUBundles/nvmtl-xe/xe-live", "r");
+                   if (f) { got = fscanf(f, "%u %u", &m, &m2); if (got < 1) m = 0; if (got < 2) m2 = 0; fclose(f); }
+                   if (f && got < 1 && !empty) { empty = 1; fresh = 0; } else { empty = 0; mt = at; } }
         } else { if (errno == ENOENT) m = NVMTL_XE_LIVE_DEFAULT; mt = -1; }
         if (fresh) atomic_store(&gXeLive2, m2);   // <wtl/>
         if (fresh && m != atomic_exchange(&mask, m)) nvlog("xe-live wait mask %u", m);

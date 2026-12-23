@@ -33,7 +33,22 @@ static void *fio(void *a) { @autoreleasepool {
     long presas = 0; for (int k = 0; k < 40; k++) { presas = 0; for (int i = 0; i < N; i++) presas += CFGetRetainCount(s[i]) > 1; if (!presas) break; usleep(100000); }
     if (presas) { erros++; printf("ERRO: %ld superficies ainda presas depois de 4 s\n", presas); }
     for (int i = 0; i < N; i++) CFRelease(s[i]); } return NULL; }
+// Um embrulho so de leitura (ou de uso desconhecido) guardado nao pode engolir o que um kernel grava pelo embrulho seguinte (23/12).
+static void grava(void) { @autoreleasepool { NSError *er = nil;
+    id<MTLLibrary> l = [D newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal; kernel void k(texture2d<float,access::write> t [[texture(0)]], constant float &v [[buffer(0)]], uint2 p [[thread_position_in_grid]]) { t.write(float4(v), p); }" options:nil error:&er];
+    id<MTLComputePipelineState> ps = l ? [D newComputePipelineStateWithFunction:[l newFunctionWithName:@"k"] error:&er] : nil; if (!ps) { erros++; printf("ERRO: sem o kernel de gravacao: %s\n", er.description.UTF8String); return; }
+    id<MTLCommandQueue> q = [D newCommandQueue]; const MTLTextureUsage le = MTLTextureUsageShaderRead, grv = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    const MTLTextureUsage par[][2] = { { grv, grv }, { le, grv }, { le, 0 }, { 0, 0 }, { 0, grv }, { MTLTextureUsageRenderTarget, grv }, { grv, le } };
+    for (unsigned n = 0; n < sizeof par / sizeof *par; n++) for (int vivo = 0; vivo < 2; vivo++) @autoreleasepool {
+        IOSurfaceRef s = nova(256, 256); NSMutableArray *seg = [NSMutableArray new]; id<MTLTexture> (^emb)(MTLTextureUsage) = ^id<MTLTexture>(MTLTextureUsage u) {
+            MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:256 height:256 mipmapped:NO]; d.usage = u; d.storageMode = MTLStorageModeShared; return [D newTextureWithDescriptor:d iosurface:s plane:0]; };
+        for (int k = 0; k < 2; k++) { @autoreleasepool { id<MTLTexture> t = emb(par[n][k]); if (vivo) [seg addObject:t]; if (par[n][k] && !(par[n][k] & MTLTextureUsageShaderWrite)) continue;
+            const float val = k ? 0.2f : 1; id<MTLCommandBuffer> c = [q commandBuffer]; id<MTLComputeCommandEncoder> e = [c computeCommandEncoder]; [e setComputePipelineState:ps]; [e setTexture:t atIndex:0]; [e setBytes:&val length:4 atIndex:0];
+            [e dispatchThreads:MTLSizeMake(256, 256, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)]; [e endEncoding]; [c commit]; [c waitUntilCompleted]; }
+            IOSurfaceLock(s, kIOSurfaceLockReadOnly, NULL); const uint32_t p = ((uint32_t *)IOSurfaceGetBaseAddress(s))[256 * 100 + 77], quer = k ? (par[n][1] && !(par[n][1] & MTLTextureUsageShaderWrite) ? 0xffffffffu : 0x33333333u) : 0xffffffffu; IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, NULL);
+            if (p != quer) { erros++; printf("ERRO: gravacao perdida, usos %lu depois de %lu%s: %08x em vez de %08x\n", (unsigned long)par[n][k], (unsigned long)par[n][0], vivo ? " (o primeiro ainda vivo)" : "", p, quer); } }
+        CFRelease(s); } } }
 int main(int c, char **v) { @autoreleasepool { const char *pl = getenv("PLUGIN"); if (pl && !dlopen(pl, RTLD_NOW | RTLD_GLOBAL)) { puts(dlerror()); return 1; } if (c > 1) setenv("VOLTAS", v[1], 1);
     for (id<MTLDevice> d in MTLCopyAllDevices()) if ([d.name containsString:@"Intel"]) D = d; if (!D) { puts("sem Intel"); return 1; }
-    const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); pthread_t t[3]; for (uintptr_t i = 0; i < 3; i++) pthread_create(&t[i], 0, fio, (void *)(i + 1)); for (int i = 0; i < 3; i++) pthread_join(t[i], 0);
+    grava(); const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); pthread_t t[3]; for (uintptr_t i = 0; i < 3; i++) pthread_create(&t[i], 0, fio, (void *)(i + 1)); for (int i = 0; i < 3; i++) pthread_join(t[i], 0);
     printf("%s: %ld leituras, %ld desenhos, %ld erros, %.1f s, CPU %.2f s\n", erros ? "FALHOU" : "tudo certo", (long)copias, (long)desenhos, (long)erros, (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1e9, clock() / (double)CLOCKS_PER_SEC); return erros != 0; } }
