@@ -90,9 +90,18 @@ static void *
 run(void *arg)
 {
 	u_int r = 77 + (my_cpu = (int)(intptr_t)arg);
+	sigset_t usr1;
 
 	me = address();
 	ended(me);
+	/*
+	 * Only now is this host thread a CPU of its own: before, an interrupt ran as CPU 0 beside the real one, and the first
+	 * use of a thread-local variable allocates memory, which a signal handler must not do.
+	 */
+	take_interrupt();
+	sigemptyset(&usr1);
+	sigaddset(&usr1, SIGUSR1);
+	pthread_sigmask(SIG_UNBLOCK, &usr1, NULL);
 	for (int i = 0; i < ENDS; i++) {
 		struct xnu_thread *t = address();
 
@@ -113,12 +122,16 @@ int
 main(void)
 {
 	struct sigaction sa = { .sa_handler = on_signal };
+	sigset_t usr1;
 	int dead = 0;
 
 	xg_kern_init();
 	for (int i = 0; i < ADDRS; i++)
 		unused[nunused++] = &mem[i];
 	sigaction(SIGUSR1, &sa, NULL);
+	sigemptyset(&usr1);
+	sigaddset(&usr1, SIGUSR1);
+	pthread_sigmask(SIG_BLOCK, &usr1, NULL);	/* the host threads start with it blocked */
 	for (int i = 0; i < CPUS; i++)
 		CHECK(pthread_create(&cpu[i], NULL, run, (void *)(intptr_t)i) == 0);
 	while (__atomic_load_n(&running, __ATOMIC_SEQ_CST) > 0) {
