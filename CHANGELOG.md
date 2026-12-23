@@ -4,6 +4,12 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 ## Unreleased
 
+- **Faster shader pipeline creation.** A CoreAnimation pipeline whose code is already cached takes about 2.5 ms instead of 17: two scans of the
+  whole module are gone, and the lowered module is kept on disk (`NVMTL_LOWERCACHE_OFF=1` turns that off). Same images in every test.
+- **Generic CoreAnimation shaders can be turned off** (off by default; bit 2 of the second number in `xe-live`, read when WindowServer starts).
+  The first frames of a new effect use a very large generic shader: two passes of the first full-screen exit after a boot took 138 and 84 ms, and
+  1.7 ms once specialised. With the switch the specialised shader is made at once. After an update that empties the shader cache, the first use of an
+  effect can take longer.
 - **App memory held in blocks (on by default).** Memory an app shares with the GPU was registered page
   by page: on the G15, opening Mission Control, about 520 pages and 300 us of every GPU submission. Now contiguous pages are one
   entry, and the rest is done in batches with one lock and no allocation per page. On the G15 a page costs 0.13 us
