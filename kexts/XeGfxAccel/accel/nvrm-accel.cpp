@@ -2734,6 +2734,8 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
         nvXeIopCapture(d, dpr, w, h, 1);
         nvXeIopCapLater(d, dpr, src, spr, w, h);
         if (gIopCopyUs > gIopCopyUsMax) gIopCopyUsMax = gIopCopyUs;
+    } else if (!fromRes && nvXeTileIs(s)) {   // no vblank wait (debug.xeaccel_iop_vblsync=0), or another head: still X tiles
+        nvXeUntileRows((unsigned char *)q.kva, q.pitch, (const unsigned char *)src, h, pitch); OSAddAtomic64(1, &gCntXeTileCopy);
     } else
 #endif
     for (unsigned y = 0; y < h; y++) {
