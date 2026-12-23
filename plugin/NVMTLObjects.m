@@ -1264,10 +1264,15 @@ void nvmtl_vk_buffer_retire(nvk_buffer *b);
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
+// <wtl> The surface behind the stand-in of the screen (nvmtl_scr_*, nvmtl_vk.c) is about to be used by something that needs it itself.
+static inline void nvmtl_scr_touch(NVMTLCommandBuffer *cb, NVMTLTexture *r) {
+    if (cb && cb->_c.scr_tid && !cb->_c.scr_hold && r->_surf && IOSurfaceGetID(r->_surf) == cb->_c.scr_tid) { cb->_c.scr_bad = 1; nvmtl_vk_scr_drop(&cb->_c); } }
+// </wtl>
 static void nvmtl_surf_dirty(NVMTLCommandBuffer *cb, NVMTLTexture *t) {
     if (!cb || !t) return;
     NVMTLTexture *r = t->_parent ? t->_parent : t;
     if (!r->_surf) return;
+    nvmtl_scr_touch(cb, r);   // <wtl/>
     if (!cb->_surfDirty) cb->_surfDirty = [NSMutableSet new];
     [cb->_surfDirty addObject:r];
 }
@@ -1451,6 +1456,7 @@ static BOOL nvmtl_surface_pending_write(NVMTLCommandBuffer *cb, NVMTLTexture *t)
 static void nvmtl_surface_in_for_cb(NVMTLCommandBuffer *cb, NVMTLTexture *t) {
     if (!t) return;
     NVMTLTexture *r = t->_parent ? t->_parent : t;
+    nvmtl_scr_touch(cb, r);   // <wtl/>
     if (cb && r->_surf && [cb->_surfOverwrites containsObject:r]) return;
     // A prior committed buffer defines this GPU backing's contents.
     // Importing the old CPU surface here would run ahead of this buffer and
@@ -4687,11 +4693,40 @@ static NVMTLBuffer *nvmtl_bytes_ring(NVMTLCommandBuffer *cb, NSUInteger len, siz
 }
 - (void)setVertexBytes:(const void *)b length:(NSUInteger)l atIndex:(NSUInteger)i { NVPROF(NVP2_BIND); [self nvmtlBindBytes:b length:l atIndex:i set:NVMTL_SET_VERTEX]; }
 - (void)setFragmentBytes:(const void *)b length:(NSUInteger)l atIndex:(NSUInteger)i { NVPROF(NVP2_BIND); [self nvmtlBindBytes:b length:l atIndex:i set:NVMTL_SET_FRAGMENT]; }
+// <wtl> A shader is to read the surface whose stand-in is in use: the image to bind instead, or NULL when there is none. Its own target, or a view the
+// stand-in has no equal of, needs the surface itself: an open pass is ended and begun again, and what was drawn is copied back in between.
+- (nvk_image *)nvmtlScreenRead:(NVMTLTexture *)nt {
+    nvk_cmdbuf *c = &_cb->_c; NVMTLTexture *r = nt->_parent ?: nt;
+    if (!r->_surf || !(c->scr || c->scr_tid)) return NULL;
+    const uint32_t sid = IOSurfaceGetID(r->_surf);
+    if (sid != c->scr_tid) return NULL;
+    NVMTLTexture *own = _target ? (_target->_parent ?: _target) : nil; nvk_image *ti = [nt nvi], *d = c->scr ? (nvk_image *)c->scr_dst : ti;
+    const BOOL self_ = own && own->_surf && IOSurfaceGetID(own->_surf) == sid;
+    if (!self_ && (nt == r ? [nt nvsampleview] == ti->view : nt->_fmt == r->_fmt && !nt->_swzView && !r->_swzView && !nt->_baseLevel && !nt->_baseSlice && nt.textureType == r.textureType)
+        && !nt->_tbView && !nt->_stex && ti->fmt == d->fmt && ti->w == d->w && ti->h == d->h && ti->mips <= 1 && ti->layers <= 1) { c->scr_read = 1; return nvmtl_vk_scr_image(c); }
+    c->scr_bad = 1; if (!c->scr) return NULL;
+    static int said; if (said++ < 8) nvlog("screen: %s read %ux%u fmt %u view %d needs the surface itself - copied back", self_ ? "its own target" : "a", ti->w, ti->h, ti->fmt, nt != r);
+    [self nvmtlScreenDrop]; return NULL;
+}
+- (void)nvmtlScreenDrop {
+    nvk_cmdbuf *c = &_cb->_c;
+    if (_begun) { c->scr_off = 1; [self nvmtlHzRestart:NO]; }   // the pass begun again copies back first (nvmtl_scr_pass)
+    if (c->scr) nvmtl_vk_scr_drop(c);
+}
+// A shader finds a texture of an argument buffer in the bindless table, not through a binding: Metal has the app name it with useResource.
+- (void)nvmtlScreenUse:(id)r {
+    if (![r isKindOfClass:[NVMTLTexture class]]) return;
+    NVMTLTexture *t = r, *o = t->_parent ?: t;
+    if (o->_surf && IOSurfaceGetID(o->_surf) == _cb->_c.scr_tid) { _cb->_c.scr_bad = 1; if (_cb->_c.scr) [self nvmtlScreenDrop]; }
+}
+// </wtl>
 - (void)setVertexTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i { NVPROF(NVP2_BIND);
     NVMTLTexture *nt = (NVMTLTexture *)t;
     if (!nt) { nvlog("setVertexTexture: nil at index %lu", (unsigned long)i); return; }
     nvmtl_retain_resource(_cb, nt);
-    nvmtl_surface_in_for_cb(_cb, nt);
+    nvk_image *scr = nt->_surf || nt->_parent ? [self nvmtlScreenRead:nt] : NULL;   // <wtl/>
+    _cb->_c.scr_hold = 1; nvmtl_surface_in_for_cb(_cb, nt); _cb->_c.scr_hold = 0;   // judged above
+    if (scr) { if (nvmtl_hz_bind_texture(&_cb->_c, scr, 1, NVMTL_SET_VERTEX, (uint32_t)i, scr->view)) nvlog("setVertexTexture: bind FAILED"); return; }   // <wtl/>
     if (nt->_tbView) nvmtl_hz_bind_texel(&_cb->_c, [nt nvi], nvmtl_hz_untracked_tex(nt), NVMTL_SET_VERTEX, (uint32_t)i, nt->_tbView, nt->_tbStorage);
     else {
     if (nvmtl_hz_bind_texture(&_cb->_c, [nt nvi], nvmtl_hz_untracked_tex(nt), NVMTL_SET_VERTEX, (uint32_t)i, [nt nvsampleview])) nvlog("setVertexTexture: bind FAILED");
@@ -4731,8 +4766,10 @@ static NVMTLBuffer *nvmtl_bytes_ring(NVMTLCommandBuffer *cb, NSUInteger len, siz
                 [(_target->_parent ?: _target) nvi]->h, [r nvi]->w, [r nvi]->h, (unsigned long)nt->_fmt, (unsigned long)r->_fmt, [nt nvi]->fmt, r->_surf ? (unsigned)IOSurfaceGetID(r->_surf) : 0u, nt->_parent != nil, nt->_mips); } }
     nvmtl_retain_resource(_cb, nt);
     nvmtl_surface_cpu_dump(nt->_parent ? nt->_parent : nt);
-    nvmtl_surface_in_for_cb(_cb, nt);
+    nvk_image *scr = nt->_surf || nt->_parent ? [self nvmtlScreenRead:nt] : NULL;   // <wtl/>
+    _cb->_c.scr_hold = 1; nvmtl_surface_in_for_cb(_cb, nt); _cb->_c.scr_hold = 0;   // judged above
     if (i < NVMTL_SNAPSLOTS) _snapSlots[i >> 6] &= ~(1ull << (i & 63));
+    if (scr) { if (i < NVMTL_DUP_TEX) _dupTex[i] = nt; if (nvmtl_hz_bind_texture(&_cb->_c, scr, 1, NVMTL_SET_FRAGMENT, (uint32_t)i, scr->view)) nvlog("setFragmentTexture: bind FAILED"); return; }   // <wtl/>
     // the pass samples its own target: read the copy taken before the pass (nvmtl_self_snap), else put a barrier before
     // its draws (nvmtl_self_tex_barrier); xe-live bit 256 or NVMTL_NO_SELF_SNAP=1 turns both off
     if (_target && (nt->_parent ?: nt) == (_target->_parent ?: _target) && !nvmtl_self_snap_off()) {
@@ -5377,12 +5414,12 @@ static uint8_t nvmtl_cov_pipeline(NVMTLRenderPipelineState *p) {
 - (void)setVertexSamplerStates:(const id<MTLSamplerState> __unsafe_unretained [])ss lodMinClamps:(const float *)lo lodMaxClamps:(const float *)hi withRange:(NSRange)r { NVPROF(NVP2_BIND);
     for(NSUInteger k=0;k<r.length;k++) [self setVertexSamplerState:ss[k] lodMinClamp:lo[k] lodMaxClamp:hi[k] atIndex:r.location+k];
 }
-- (void)useResource:(id<MTLResource>)r usage:(MTLResourceUsage)u { NVPROF(NVP2_BIND); nvmtl_retain_resource(_cb, r); nvmtl_hz_use(_cb, r, u); }
+- (void)useResource:(id<MTLResource>)r usage:(MTLResourceUsage)u { NVPROF(NVP2_BIND); nvmtl_retain_resource(_cb, r); nvmtl_hz_use(_cb, r, u); if (_cb->_c.scr_tid) [self nvmtlScreenUse:r]; }
 - (void)useHeaps:(const id<MTLHeap> __unsafe_unretained [])h count:(NSUInteger)n { NVPROF(NVP2_BIND); for (NSUInteger i = 0; i < n; i++) nvmtl_use_heap(_cb, h[i]); }
 - (void)useHeaps:(const id<MTLHeap> __unsafe_unretained [])h count:(NSUInteger)n stages:(MTLRenderStages)st { NVPROF(NVP2_BIND); nvtrace("USEHEAPS %lu stages %lu", (unsigned long)n, (unsigned long)st); for (NSUInteger i = 0; i < n; i++) [self useHeap:h[i] stages:st]; }
-- (void)useResource:(id<MTLResource>)r usage:(MTLResourceUsage)u stages:(MTLRenderStages)st { NVPROF(NVP2_BIND); nvmtl_retain_resource(_cb, r); nvmtl_hz_use(_cb, r, u); nvtrace("USERES %s %p usage %lu stages %lu", object_getClassName(r), (__bridge void *)r, (unsigned long)u, (unsigned long)st); }
-- (void)useResources:(const id<MTLResource> __unsafe_unretained [])r count:(NSUInteger)n usage:(MTLResourceUsage)u { NVPROF(NVP2_BIND); for (NSUInteger i=0;i<n;i++) { nvmtl_retain_resource(_cb,r[i]); nvmtl_hz_use(_cb, r[i], u); } }
-- (void)useResources:(const id<MTLResource> __unsafe_unretained [])r count:(NSUInteger)n usage:(MTLResourceUsage)u stages:(MTLRenderStages)st { NVPROF(NVP2_BIND); for (NSUInteger i=0;i<n;i++) { nvmtl_retain_resource(_cb,r[i]); nvmtl_hz_use(_cb, r[i], u); } nvtrace("USERES x%lu usage %lu stages %lu", (unsigned long)n, (unsigned long)u, (unsigned long)st); }
+- (void)useResource:(id<MTLResource>)r usage:(MTLResourceUsage)u stages:(MTLRenderStages)st { NVPROF(NVP2_BIND); nvmtl_retain_resource(_cb, r); nvmtl_hz_use(_cb, r, u); if (_cb->_c.scr_tid) [self nvmtlScreenUse:r]; nvtrace("USERES %s %p usage %lu stages %lu", object_getClassName(r), (__bridge void *)r, (unsigned long)u, (unsigned long)st); }
+- (void)useResources:(const id<MTLResource> __unsafe_unretained [])r count:(NSUInteger)n usage:(MTLResourceUsage)u { NVPROF(NVP2_BIND); for (NSUInteger i=0;i<n;i++) { nvmtl_retain_resource(_cb,r[i]); nvmtl_hz_use(_cb, r[i], u); if (_cb->_c.scr_tid) [self nvmtlScreenUse:r[i]]; } }
+- (void)useResources:(const id<MTLResource> __unsafe_unretained [])r count:(NSUInteger)n usage:(MTLResourceUsage)u stages:(MTLRenderStages)st { NVPROF(NVP2_BIND); for (NSUInteger i=0;i<n;i++) { nvmtl_retain_resource(_cb,r[i]); nvmtl_hz_use(_cb, r[i], u); if (_cb->_c.scr_tid) [self nvmtlScreenUse:r[i]]; } nvtrace("USERES x%lu usage %lu stages %lu", (unsigned long)n, (unsigned long)u, (unsigned long)st); }
 - (void)useHeap:(id<MTLHeap>)h { NVPROF(NVP2_BIND); nvmtl_use_heap(_cb, h); }
 - (void)useHeap:(id<MTLHeap>)h stages:(MTLRenderStages)st { NVPROF(NVP2_BIND); (void)st; nvmtl_use_heap(_cb, h); }
 - (void)sampleCountersInBuffer:(id)sb atSampleIndex:(NSUInteger)i withBarrier:(BOOL)b { NVPROF(NVP2_BIND); nvmtl_sample_counter(_cb, sb, i, self, b); }
@@ -7925,6 +7962,7 @@ destinationBytesPerImage:(NSUInteger)img options:(MTLBlitOption)opt { NVPROF(NVP
                 d.colorAttachments[0].clearColor.blue, d.colorAttachments[0].clearColor.alpha, (unsigned long)e->_target.pixelFormat,
                 e->_target->_parent != nil); } }
     if (e->_target) nvmtl_surface_cpu_dump(e->_target->_parent ?: e->_target);   // the final display surface is never sampled
+    _c.scr_tsurf = 0;   // <wtl/>
     if (!_resources) _resources = [NVMTLResSet new];
     if (e->_target) [_resources addObject:e->_target];
     if (d.depthAttachment.texture) [_resources addObject:d.depthAttachment.texture];
@@ -7940,9 +7978,16 @@ destinationBytesPerImage:(NSUInteger)img options:(MTLBlitOption)opt { NVPROF(NVP
             (unsigned long)d.colorAttachments[0].storeAction, d.colorAttachments[0].clearColor.red, d.colorAttachments[0].clearColor.green,
             d.colorAttachments[0].clearColor.blue, d.colorAttachments[0].clearColor.alpha, d.depthAttachment.texture != nil);
         if (sr->_surf) {
+            {   // <wtl> the surface this encoder draws into, and whether this command buffer wrote it before (nvmtl_scr_*)
+                const uint32_t sid = IOSurfaceGetID(sr->_surf); BOOL had = NO;
+                for (NVMTLTexture *x in _surfDirty) if (x->_surf && IOSurfaceGetID(x->_surf) == sid) { had = YES; break; }
+                _c.scr_tsurf = sid; _c.scr_first = !had;
+                // held for the pass to judge (nvmtl_scr_pass: a view of another format copies back there); another image over the same surface copies back now
+                _c.scr_hold = !_c.scr || (_c.scr_surf == sid && [sr nvi] == (nvk_image *)_c.scr_dst);
+            }   // </wtl>
             if (d.colorAttachments[0].loadAction == MTLLoadActionClear) nvmtl_surface_overwrite_recorded(self, sr);
             else nvmtl_surface_in_for_cb(self, sr);
-            nvmtl_surf_dirty(self, sr); } }
+            nvmtl_surf_dirty(self, sr); _c.scr_hold = 0; } }
     const float defaultBlend[4] = { 0, 0, 0, 0 };
     nvmtl_vk_cmd_set_blend_color(&_c, defaultBlend);
     nvmtl_vk_cmd_set_line_width(&_c, 1.0f);
@@ -8123,13 +8168,15 @@ static void nvmtl_late_present(void) {
 // 8192 covered layers, 16384 colour compression, 33554432 linear stand-in, 67108864 own target read live,
 // 32768 (never in the default) two copies of a Managed buffer again, as on NVIDIA.
 // Every bit of the mask is taken. A second number in the file ("1979736576 1") holds what is read once when WindowServer starts:
-// 1 one CPU mapping per Mesa slab, 2 no generic CoreAnimation shaders (off by default). A file without it means 0; no file means 1.
+// 1 one CPU mapping per Mesa slab, 2 no generic CoreAnimation shaders (off by default); 4, re-read like the first number: the screen
+// painted in a tiled image (nvmtl_scr_*, off by default). A file without it means 0; no file means 1.
 // 512 constant tables read as one block; read when the process starts, so it needs a restart to change (WindowServer survives a logout).
 // 2097152 surface textures kept 1.5 s for the next wrap (NVMTLDevice.m), 268435456 half constants read together, 536870912 shared blocks, 1073741824 list of the memory in use.
 #define NVMTL_XE_LIVE_DEFAULT (512u | 8192u | 16384u | 2097152u | 33554432u | 67108864u | 268435456u | 536870912u | 1073741824u)
 // </wtl>
+static _Atomic unsigned gXeLive2;   // <wtl> the second number as it is now, for the switches that may change while WindowServer runs (4)
 static unsigned nvmtl_xe_live_mask_r(int raw) {
-    static _Atomic unsigned mask; static _Atomic uint64_t checked; static long mt = -1;
+    static _Atomic unsigned mask; static _Atomic uint64_t checked; static long mt = -1; unsigned m2 = 0;
     static int ws = -1; if (ws < 0) ws = getprogname() && !strcmp(getprogname(), "WindowServer");
     const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     if (now - atomic_load(&checked) > 250000000ull) {
@@ -8138,8 +8185,9 @@ static unsigned nvmtl_xe_live_mask_r(int raw) {
         if (stat("/Library/GPUBundles/nvmtl-xe/xe-live", &st) == 0) {
             if ((long)st.st_mtime == mt) fresh = 0;
             else { mt = (long)st.st_mtime; FILE *f = fopen("/Library/GPUBundles/nvmtl-xe/xe-live", "r");
-                   if (f) { if (fscanf(f, "%u", &m) != 1) m = 0; fclose(f); } }
+                   if (f) { const int got = fscanf(f, "%u %u", &m, &m2); if (got < 1) m = 0; if (got < 2) m2 = 0; fclose(f); } }
         } else { if (errno == ENOENT) m = NVMTL_XE_LIVE_DEFAULT; mt = -1; }
+        if (fresh) atomic_store(&gXeLive2, m2);   // <wtl/>
         if (fresh && m != atomic_exchange(&mask, m)) nvlog("xe-live wait mask %u", m);
     }
     const unsigned m = atomic_load(&mask);
@@ -8148,6 +8196,7 @@ static unsigned nvmtl_xe_live_mask_r(int raw) {
     return m;
 }
 static unsigned nvmtl_xe_live_raw(void) { return nvmtl_xe_live_mask_r(1); }
+unsigned nvmtl_xe_live2_raw(void) { (void)nvmtl_xe_live_mask_r(1); return atomic_load(&gXeLive2); }   // <wtl/>
 unsigned nvmtl_xe_live_bits(void) { return nvmtl_xe_live_mask_r(1); }
 unsigned nvmtl_xe_live_second(void) {
     unsigned a = 0, b = 0; FILE *f = fopen("/Library/GPUBundles/nvmtl-xe/xe-live", "r"); if (!f) return errno == ENOENT ? 1 : 0;   // no file: the default

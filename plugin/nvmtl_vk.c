@@ -2349,6 +2349,7 @@ static int nvmtl_vk_3d_slice_ok(VkFormat fmt, VkImageUsageFlags usage)
 // atomics, which compressed memory does not carry. On by default: xe-live bit 16384 (every process, images made from then on) or
 // NVMTL_CCS=1 (this process; 0 keeps it off).
 extern unsigned nvmtl_xe_live_bits(void);   // NVMTLObjects.m
+extern unsigned nvmtl_xe_live2_raw(void);   // NVMTLObjects.m
 void nvlog_raw(const char *fmt, ...);
 static int nvmtl_ccs_on(void)
 {
@@ -5253,6 +5254,7 @@ int nvmtl_vk_fetch_copy(nvk_cmdbuf *c, const nvk_pass *ps, uint32_t mask)
         c->fcopyview[i] = NULL;
         if (!(mask & (1u << i))) continue;
         nvk_image *src = ps->col[i];
+        if (c->scr && src == c->scr_dst) src = nvmtl_vk_scr_image(c);   // <wtl/> what the pass drew is there
         if (src && src->samples > 1) return -1;
         const int stand_in = !src || !ps->colw[i] || !ps->colh[i];   /* the shader reads a colour this pass does not have */
         nvk_image *ref = src ? src : ps->col[0];
@@ -8064,6 +8066,139 @@ static void nvmtl_lsh_finish(nvk_cmdbuf *c)
     t->layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
 }
 // </wtl>
+// <wtl> The screen painted in a tiled image. WindowServer paints a frame of an animation in 5 to 10 passes over the display surface, which is
+// linear, and reads it in between for its blurs: 5 to 6 ms of the 8 to 9 ms of GPU of such a frame. Here the first pass of a command buffer over
+// a large surface moves to a pooled tiled image, every later pass and every read of that surface goes there too, and what was drawn is copied
+// back once, at the end. The part the image must hold beforehand is known only then, so the copy in is recorded at the submission, in a
+// command buffer of its own that goes ahead. Any use of the surface that cannot take the image (a blit, a kernel, its own target as a
+// texture) copies back first and ends it for that command buffer. Copies cost: a frame with one pass is dearer this way, so it is used
+// only while the frames just before it would have gained, measured by the areas they drew.
+// Off by default: bit 4 of the second number in xe-live for WindowServer (re-read every 250 ms); NVMTL_SCREEN_TILED=1 for one process, 2 always.
+static int nvmtl_scr_on(void)
+{
+    static int env = -1, ws;
+    if (env < 0) { ws = getprogname() && !strcmp(getprogname(), "WindowServer"); const char *e = getenv("NVMTL_SCREEN_TILED"); env = e && (e[0] == '1' || e[0] == '2') ? e[0] - '0' : 0; }
+    return env ? env : ws && (nvmtl_xe_live2_raw() & 4u);
+}
+static _Atomic uint64_t g_scr_until, g_scr_stat[6];   // until when frames are expected to gain; command buffers seen, with the image, dropped early, Mpx/1000 drawn, copied back, copied in
+static inline int nvmtl_r_empty(const int32_t r[4]) { return r[2] <= r[0] || r[3] <= r[1]; }
+static inline uint64_t nvmtl_r_area(const int32_t r[4]) { return nvmtl_r_empty(r) ? 0 : (uint64_t)(r[2] - r[0]) * (uint64_t)(r[3] - r[1]); }
+static void nvmtl_r_join(int32_t a[4], const int32_t b[4])
+{
+    if (nvmtl_r_empty(b)) return;
+    if (nvmtl_r_empty(a)) { memcpy(a, b, 16); return; }
+    a[0] = MIN(a[0], b[0]); a[1] = MIN(a[1], b[1]); a[2] = MAX(a[2], b[2]); a[3] = MAX(a[3], b[3]);
+}
+static void nvmtl_scr_draw(nvk_cmdbuf *c)   // each draw of a pass being followed
+{
+    const int32_t r[4] = { MAX(c->scr_sc[0], 0), MAX(c->scr_sc[1], 0), MIN(c->scr_sc[2], (int32_t)c->scr_w), MIN(c->scr_sc[3], (int32_t)c->scr_h) };
+    nvmtl_r_join(c->scr_ps, r);
+}
+static void nvmtl_scr_pass_end(nvk_cmdbuf *c)
+{
+    c->scr_trk = 0; if (nvmtl_r_empty(c->scr_ps)) { c->scr_open = 0; return; }
+    c->scr_np++; c->scr_sum += nvmtl_r_area(c->scr_ps); nvmtl_r_join(c->scr_all, c->scr_ps);
+    if (c->scr_open) nvmtl_r_join(c->scr_out, c->scr_ps);
+    c->scr_open = 0;
+}
+static void nvmtl_scr_copy_back(nvk_cmdbuf *c)   // outside a pass: what was drawn since the last time
+{
+    nvmtl_lsh_entry *e = (nvmtl_lsh_entry *)c->scr; nvk_image *t = (nvk_image *)c->scr_dst;
+    if (!e || !t || nvmtl_r_empty(c->scr_out)) return;
+    const int32_t *o = c->scr_out; const VkImageSubresourceRange r = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    VkImageMemoryBarrier pre[2] = {
+        { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, (VkImageLayout)e->img.layout,
+          VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, (VkImage)e->img.img, r },
+        { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, (VkImageLayout)t->layout,
+          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, (VkImage)t->img, r } };
+    nvmtl_hz_work(c->cb, 0); pvkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 2, pre);
+    VkImageCopy rg = { { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { o[0], o[1], 0 }, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { o[0], o[1], 0 }, { (uint32_t)(o[2] - o[0]), (uint32_t)(o[3] - o[1]), 1 } };
+    c->pb_copies++; c->pb_kpx += (uint32_t)(nvmtl_r_area(o) / 1000);
+    pvkCmdCopyImage(c->cb, (VkImage)e->img.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, (VkImage)t->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rg);
+    VkImageMemoryBarrier post = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, (VkImage)t->img, r };
+    pvkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &post);
+    e->img.layout = t->layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    atomic_fetch_add(&g_scr_stat[4], nvmtl_r_area(o) / 1000); memset(c->scr_out, 0, sizeof c->scr_out);
+}
+void nvmtl_vk_scr_drop(nvk_cmdbuf *c)
+{
+    if (!c->scr) return;
+    if (c->in_rp) { static int said; if (said++ < 8) nvlog("screen: the surface is used inside an open pass - its stand-in was not copied back"); return; }
+    nvmtl_scr_copy_back(c); c->scr = c->scr_dst = NULL; c->scr_off = 1; atomic_fetch_add(&g_scr_stat[2], 1);
+}
+nvk_image *nvmtl_vk_scr_image(nvk_cmdbuf *c)
+{
+    nvmtl_lsh_entry *e = (nvmtl_lsh_entry *)c->scr; if (!e) return NULL;
+    c->scr_read = 1; return &e->img;
+}
+// At the start of a pass: 1 when it draws into the stand-in. Copies back first when this pass needs the surface itself.
+static int nvmtl_scr_pass(nvk_cmdbuf *c, const nvk_pass *ps, const nvk_pipeline *p, uint32_t ncol, const uint32_t *cf)
+{
+    nvk_image *t = ps->col[0]; c->scr_trk = c->scr_open = 0;
+    const int on = c->scr || c->scr_tsurf ? nvmtl_scr_on() : 0;
+    if (!on && !c->scr) return 0;
+    int ok = t && t->linear && !t->storage && !c->in_rp && ncol == 1 && cf[0] && p->samples <= 1 && !p->has_depth && !p->view_mask && ps->layers <= 1 && !ps->ds && !ps->res[0] && t->bpp == 4 && t->mtl_type == 2
+        && !ps->col_level[0] && !ps->col_layer[0] && cf[0] == t->fmt && (!ps->colfmt[0] || ps->colfmt[0] == t->fmt)
+        && ps->colw[0] == ps->w && ps->colh[0] == ps->h && t->w == ps->w && t->h == ps->h && (uint64_t)t->w * t->h >= 1000000u && nvmtl_hz_mode() <= 0;
+    int uses = t && t == c->scr_dst;
+    for (uint32_t i = 0; i < NVMTL_NCOL; i++) { if (i && ps->col[i]) { ok = 0; uses |= ps->col[i] == c->scr_dst; } if (ps->res[i] && ps->res[i] == c->scr_dst) uses = 1; }
+    if (c->scr && ((uses && (!ok || c->self_early)) || c->scr_off)) nvmtl_vk_scr_drop(c);
+    if (!ok || !c->scr_tsurf || (c->scr && !uses)) return 0;
+    if (c->scr_tid && (c->scr_tid != c->scr_tsurf || c->scr_w != t->w || c->scr_h != t->h)) return 0;   // one surface in each command buffer
+    c->scr_tid = c->scr_tsurf; c->scr_w = t->w; c->scr_h = t->h;
+    c->scr_sc[0] = c->scr_sc[1] = 0; c->scr_sc[2] = (int32_t)t->w; c->scr_sc[3] = (int32_t)t->h; memset(c->scr_ps, 0, sizeof c->scr_ps); c->scr_trk = 1;
+    const int clears = !(ps->load & NVMTL_LOAD_COLOUR(0));
+    if (!c->scr && !c->scr_e && !c->scr_off && c->scr_first && !c->self_early && c->nlshs < 8 && (on == 2 || clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < atomic_load(&g_scr_until))) {
+        VkCommandBuffer cb = VK_NULL_HANDLE; const VkCommandBufferAllocateInfo ai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, (VkCommandPool)c->pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1 };
+        nvmtl_lsh_entry *e = nvmtl_lsh_get(t->fmt, t->bpp, t->w, t->h);
+        if (e) c->lshs[c->nlshs++] = e;
+        if (e && nvmtl_opaque_AllocateCommandBuffers(g_dev, &ai, &cb) == VK_SUCCESS) {
+            c->scr = c->scr_e = e; c->scr_dst = t; c->scr_img = t->img; c->scr_surf = c->scr_tsurf; c->scr_pre = (void *)cb; c->scr_clr = (uint8_t)clears;
+            c->scr_was = t->layout; t->layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL; e->img.layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        }
+    }
+    if (clears) { c->scr_ps[2] = (int32_t)t->w; c->scr_ps[3] = (int32_t)t->h; }
+    c->scr_open = c->scr != NULL;
+    return c->scr_open;
+}
+// Right before the submission: copy back, record the copy in, and judge whether the next frames gain. Costs measured on the 13450HX's UHD, in
+// ns a pixel: 0.76 drawn straight, 0.30 drawn tiled, 0.75 copied back, 0.28 copied in (g15/medir/tela-comum.m).
+static VkCommandBuffer nvmtl_scr_submit(nvk_cmdbuf *c)
+{
+    if (c->in_rp) return VK_NULL_HANDLE;
+    const int early = c->scr_off || c->scr_bad;
+    if (c->scr) { nvmtl_scr_copy_back(c); c->scr = c->scr_dst = NULL; }
+    if (c->scr_np) {
+        const double whole = (double)c->scr_w * c->scr_h, area = (double)nvmtl_r_area(c->scr_all), gain = .46 * (double)c->scr_sum - .75 * area - .28 * (c->scr_read ? whole : area);
+        const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        if (early) atomic_store(&g_scr_until, 0); else if (gain > .15 * whole) atomic_store(&g_scr_until, now + 100000000ull); else if (gain < -.3 * whole) atomic_store(&g_scr_until, 0);
+        const uint64_t n = atomic_fetch_add(&g_scr_stat[0], 1) + 1; if (c->scr_e) { atomic_fetch_add(&g_scr_stat[1], 1); atomic_fetch_add(&g_scr_stat[3], c->scr_sum / 1000); }
+        if (!(n & 4095) || n == 64) nvlog_raw("screen: %llu command buffers painted it, %llu in a tiled image (%llu left it early): %llu Mpx drawn there, %llu copied back, %llu copied in", (unsigned long long)n, (unsigned long long)atomic_load(&g_scr_stat[1]),
+            (unsigned long long)atomic_load(&g_scr_stat[2]), (unsigned long long)atomic_load(&g_scr_stat[3]) / 1000, (unsigned long long)atomic_load(&g_scr_stat[4]) / 1000, (unsigned long long)atomic_load(&g_scr_stat[5]) / 1000);
+    }
+    nvmtl_lsh_entry *e = (nvmtl_lsh_entry *)c->scr_e; VkCommandBuffer cb = (VkCommandBuffer)c->scr_pre;
+    if (!e || c->scr_clr || (!c->scr_read && nvmtl_r_empty(c->scr_all))) return VK_NULL_HANDLE;
+    const int32_t all[4] = { 0, 0, (int32_t)c->scr_w, (int32_t)c->scr_h }, *o = c->scr_read ? all : c->scr_all;
+    const VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, NULL };
+    const VkImageSubresourceRange r = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    if (pvkBeginCommandBuffer(cb, &bi) != VK_SUCCESS) { nvlog("screen: the copy in could not be recorded - this frame has old pixels"); return VK_NULL_HANDLE; }
+    VkImageMemoryBarrier pre[2] = {
+        { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, (VkImageLayout)c->scr_was, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+          VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, (VkImage)c->scr_img, r },
+        { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+          VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, (VkImage)e->img.img, r } };
+    (pvkCmdPipelineBarrier)(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 2, pre);
+    VkImageCopy rg = { { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { o[0], o[1], 0 }, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { o[0], o[1], 0 }, { (uint32_t)(o[2] - o[0]), (uint32_t)(o[3] - o[1]), 1 } };
+    (pvkCmdCopyImage)(cb, (VkImage)c->scr_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, (VkImage)e->img.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rg);
+    VkImageMemoryBarrier post = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, (VkImage)e->img.img, r };
+    (pvkCmdPipelineBarrier)(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &post);
+    if (pvkEndCommandBuffer(cb) != VK_SUCCESS) { nvlog("screen: the copy in could not be recorded - this frame has old pixels"); return VK_NULL_HANDLE; }
+    atomic_fetch_add(&g_scr_stat[5], nvmtl_r_area(o) / 1000);
+    return cb;
+}
+// </wtl>
 static void nvmtl_private_depth_layout(nvk_cmdbuf *, nvk_image *, VkImageLayout);
 int nvmtl_vk_cmd_begin_pass(nvk_cmdbuf *c, const nvk_pass *ps, nvk_pipeline *p)
 {
@@ -8099,6 +8234,7 @@ int nvmtl_vk_cmd_begin_pass(nvk_cmdbuf *c, const nvk_pass *ps, nvk_pipeline *p)
         if ((ps->colfmt[i] ? ps->colfmt[i] : img->fmt) != cf[i]) { static int said; if (said++ < 4) nvlog("begin_render: colour %u: the pipeline's format %u draws into a format-%u attachment - pass REFUSED", i, cf[i], ps->colfmt[i] ? ps->colfmt[i] : img->fmt); return -1; }
     }
     if (p->has_depth && !ps->dsview) { nvlog("begin_render: pipeline has a depth attachment but the encoder has no depth texture — pass REFUSED"); return -1; }
+    const int scr = c->scr || c->scr_tsurf ? nvmtl_scr_pass(c, ps, p, ncol, cf) : 0;   // <wtl> before anything touches the real target
     // Hazard model (NVMTL_HAZARD): decide this pass's barrier before its transitions, so a transition of an image no
     // earlier encoder touched needs no wait (nvmtl_hz_clean_src).
     hz_state *hzs = NULL; int hz_nodep = 0;
@@ -8193,7 +8329,8 @@ int nvmtl_vk_cmd_begin_pass(nvk_cmdbuf *c, const nvk_pass *ps, nvk_pipeline *p)
         (ps->load & (NVMTL_LOAD_DEPTH | NVMTL_LOAD_STENCIL)))
         nvmtl_private_depth_layout(c, ps->ds, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
     c->lsh = c->lsh_dst = NULL;
-    nvmtl_lsh_entry *lsh = nvmtl_lsh_for(c, ps, p, ncol, cf); nvk_image *lsh_dst = ps->col[0];
+    nvmtl_lsh_entry *lsh = scr ? NULL : nvmtl_lsh_for(c, ps, p, ncol, cf); nvk_image *lsh_dst = ps->col[0];
+    if (scr) { nvk_image *si = (nvk_image *)c->scr; if (ps != &full) full = *ps; full.col[0] = si; full.colview[0] = si->view; ps = &full; }   // <wtl/> img is the entry's first member
     if (lsh) { c->lshs[c->nlshs++] = lsh; if (ps != &full) full = *ps; full.col[0] = &lsh->img; full.colview[0] = lsh->img.view; ps = &full; }
     VkImageView views[2 * NVMTL_NCOL + 2]; uint32_t nviews = 0, was = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL; int first = 1;
     uint32_t prm = 0;
@@ -8671,6 +8808,7 @@ static void nvmtl_vk_zero_dummies(void)
 int nvmtl_vk_cmd_clear_image(nvk_cmdbuf *c, nvk_image *img, const float clear[4])
 {
     if (nvmtl_dup_on()) nvmtl_dup_write(c, img, NULL, nvmtl_dup_mix(7, clear, 16), 1);   // <wtl/>
+    if (c->scr && img == c->scr_dst) nvmtl_vk_scr_drop(c);   // <wtl/>
     VkImageSubresourceRange range = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
     VkImageMemoryBarrier toDst = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
         0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -8706,6 +8844,7 @@ static void nvmtl_cov_break(nvk_cmdbuf *c);
     if ((c)->skip_group) break; \
     if ((c)->cov && ((c)->self_tex || (c)->fetch_draw || (c)->semu_layout)) nvmtl_cov_break(c); \
     if ((c)->pt_open) (c)->pt_draws[(c)->pt_n]++; \
+    if ((c)->scr_trk) nvmtl_scr_draw(c); \
     if (!(c)->semu_layout) { if (g_cbuf_stats) nvmtl_uniform_cbuf_stats_draw(c); DRAW; break; } \
     uint32_t z_ = 0; const uint32_t m_ = (c)->st_wmask[0] | (c)->st_wmask[1]; \
     pvkCmdPushConstants((c)->cb, (VkPipelineLayout)(c)->semu_layout, VK_SHADER_STAGE_FRAGMENT_BIT, NVMTL_STENCIL_EMU_OFFSET, 4, &z_); \
@@ -8786,7 +8925,8 @@ void nvmtl_vk_cmd_draw(nvk_cmdbuf *c, uint32_t first, uint32_t count, uint32_t i
     NVMTL_SEMU_DRAW(c, pvkCmdDraw(c->cb, count, n, first, baseInstance));
 }
 void nvmtl_vk_cmd_set_scissor(nvk_cmdbuf *c, int32_t x, int32_t y, uint32_t w, uint32_t h)
-{ VkRect2D r = { { x, y }, { w, h } }; pvkCmdSetScissor(c->cb, 0, 1, &r); }
+{ VkRect2D r = { { x, y }, { w, h } }; pvkCmdSetScissor(c->cb, 0, 1, &r);
+  c->scr_sc[0] = x; c->scr_sc[1] = y; c->scr_sc[2] = x + (int32_t)MIN(w, 1u << 20); c->scr_sc[3] = y + (int32_t)MIN(h, 1u << 20); /* <wtl/> nvmtl_scr_draw */ }
 void nvmtl_vk_cmd_bind_pipeline(nvk_cmdbuf *c, nvk_pipeline *p) {
     p = nvmtl_uniform_cbuf_pick(c, p);
     if (p->pipe && c->graphics_pipeline == p->pipe) return;
@@ -9054,6 +9194,7 @@ void nvmtl_vk_cmd_end_render(nvk_cmdbuf *c) {
     nvmtl_np_pass_end(c->cb, c->np_in, c->np_wrote); c->np_in = 0;   // <wtl/>
     if (c->pt_open && c->pt_spool) pvkCmdEndQuery(c->cb, (VkQueryPool)c->pt_spool, c->pt_n);
     if (c->lsh) nvmtl_lsh_finish(c);
+    if (c->scr_trk) nvmtl_scr_pass_end(c);   // <wtl/>
     nvmtl_order_barrier(c);
     nvmtl_dwit_mark(c, 0x8000u | (c->fx.total & 0x7FFFu));   // a render pass end: marked, not counted as a dispatch
     c->in_rp = 0; nvmtl_hz_pass_exit(c);
@@ -9118,6 +9259,8 @@ static void nvmtl_cmd_retire(nvk_cmdbuf *c)
     if (c->cb && c->pool) {
         VkCommandBuffer cb = (VkCommandBuffer)c->cb;
         pvkFreeCommandBuffers(g_dev, (VkCommandPool)c->pool, 1, &cb);
+        if (c->scr_pre) { cb = (VkCommandBuffer)c->scr_pre; pvkFreeCommandBuffers(g_dev, (VkCommandPool)c->pool, 1, &cb); }   // <wtl/>
+        c->scr_pre = c->scr_e = c->scr = c->scr_dst = NULL;
         if (keep == 0 && nvmtl_keep_on()) { pthread_mutex_lock(&g_keep_lock); g_keep_pool_unproven++; pthread_mutex_unlock(&g_keep_lock); }
         if (keep >= 0 && !(keep > 0 && nvmtl_keep_pool_push((VkCommandPool)c->pool))) pvkDestroyCommandPool(g_dev, (VkCommandPool)c->pool, NULL);
         c->cb = NULL; c->pool = NULL;
@@ -9302,6 +9445,7 @@ int nvmtl_vk_submit_begin_at(nvk_cmdbuf *c, nvmtl_inflight *f, const char *who)
     if (c->timing_pool && !c->in_rp)
         pvkCmdWriteTimestamp(c->cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, (VkQueryPool)c->timing_pool, 1);
     else c->timing.clock.valid = 0;
+    const VkCommandBuffer scr_in = nvmtl_scr_submit(c);   // <wtl/>
     pt[0] = nvmtl_perf_now();
     const int pro = nvmtl_prologue_on();
     if (!pro && nvmtl_pre_submit_hook) { const int k0 = g_perf_kind; g_perf_kind |= 1; nvmtl_pre_submit_hook(); g_perf_kind = k0; }
@@ -9330,7 +9474,7 @@ int nvmtl_vk_submit_begin_at(nvk_cmdbuf *c, nvmtl_inflight *f, const char *who)
         g_pre_cur = up;
     }
     const uint64_t sD = nvmtl_perf_now();
-    VkCommandBuffer cbs[3]; uint32_t ncb = 0;
+    VkCommandBuffer cbs[4]; uint32_t ncb = 0;
     if (counter_reset) cbs[ncb++] = counter_reset;
     if (pre->begun) {
         VkResult pr = VK_SUCCESS;
@@ -9345,6 +9489,7 @@ int nvmtl_vk_submit_begin_at(nvk_cmdbuf *c, nvmtl_inflight *f, const char *who)
             nvmtl_cmd_retire(&pre->cb); nvmtl_pre_drop(pre); pre->begun = 0;
         }
     }
+    if (scr_in) cbs[ncb++] = scr_in;   // <wtl/>
     cbs[ncb++] = c->cb;
     VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 0, NULL, NULL, ncb, cbs, 0, NULL };
     c->wseq = wseq;
@@ -10564,6 +10709,7 @@ int nvmtl_vk_cmd_draw_patches(nvk_cmdbuf *c, const nvk_pipeline *p, uint64_t fac
     pvkCmdPushConstants(c->cb, (VkPipelineLayout)p->layout, VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, 0, sizeof pc, &pc);
     pvkCmdSetPrimitiveTopology(c->cb, VK_PRIMITIVE_TOPOLOGY_PATCH_LIST);
     pvkCmdSetPrimitiveRestartEnable(c->cb, VK_FALSE);
+    if (c->scr_trk) nvmtl_scr_draw(c);   // <wtl/>
     if (ind) pvkCmdDrawIndirect(c->cb, (VkBuffer)ind->buf, indoff, 1, 0);
     else pvkCmdDraw(c->cb, count, instances ? instances : 1, start, baseInstance);
     { static int told; if (!told++) nvlog("tess: first patch draw in this process (%s)", ind ? "indirect" : "direct"); }

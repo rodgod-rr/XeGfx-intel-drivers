@@ -123,6 +123,13 @@ typedef struct { void *cb; void *fb; void *pool; void *dset[2]; void *depth_view
                  /* tiled stand-in of a linear target (nvmtl_lsh_*): the open pass's one with its real target, and all this command buffer holds */
                  uint64_t fcid;   /* nvmtl_pclr_*: this command buffer, 0 until it needs a number */
                  void *lsh; void *lsh_dst; void *lshs[8]; unsigned nlshs;
+                 /* <wtl> the screen painted in a tiled image for the whole command buffer (nvmtl_scr_*, nvmtl_vk.c). scr: the stand-in in use, with
+                    its real target and surface; scr_e: the one this command buffer took, kept for the copy in that goes ahead of it. Rectangles
+                    are x0 y0 x1 y1: scr_sc the scissor, scr_ps drawn by the open pass, scr_out drawn and not copied back, scr_all drawn so far.
+                    scr_bad: something in it needs the surface itself after a pass drew there, whether the stand-in is in use or not */
+                 void *scr, *scr_dst, *scr_img, *scr_e, *scr_pre; uint32_t scr_was, scr_surf, scr_tsurf, scr_tid, scr_np, scr_w, scr_h;
+                 uint8_t scr_bad, scr_first, scr_hold, scr_trk, scr_open, scr_read, scr_clr, scr_off;
+                 int32_t scr_sc[4], scr_ps[4], scr_out[4], scr_all[4]; uint64_t scr_sum; /* </wtl> */
                  struct nvmtl_cov *cov; uint8_t cov_lines;   /* <wtl> covered layers (nvmtl_cov_*) </wtl> */
                  void *bmem[192]; unsigned nbmem;   /* <wtl> use list, checking only: what the buffers and textures bound live in (nvmtl_vk_use_list) </wtl> */
                  /* passtime extras: draws, colour 0 (1 load, 2 linear memory), and a pipeline statistics pool for shaded pixels */
@@ -177,6 +184,8 @@ int  nvmtl_vk_buffer_create(size_t size, int host_visible, nvk_buffer *out);
    not every memory of the process (nvmtl_vk_use_list_mode: 0 off, 1 on, 2 check: list everything, count what is missing).
    how: 1 the memory belongs to one Metal resource, 0 it is shared and always listed. The arrays must live until the submit. </wtl> */
 int  nvmtl_vk_use_list_mode(void);
+void nvmtl_vk_scr_drop(nvk_cmdbuf *c);   /* <wtl> copy back what the stand-in of the screen holds and draw straight from here on; outside a pass */
+nvk_image *nvmtl_vk_scr_image(nvk_cmdbuf *c);   /* the stand-in, to be read whole instead of the surface; NULL when there is none </wtl> */
 /* <wtl> Covered layers (nvmtl_vk.c, nvmtl_cov_*): a rectangle Core Animation draws, where the CPU can read its vertices.
    nvmtl_cov_rect: the pixels it covers, x0 y0 x1 y1, rounded inward (cover) or outward; 0 when it is not an upright rectangle. */
 typedef struct { const uint8_t *idx, *vtx, *mtx; uint32_t is32, stride; size_t vmax; int32_t base; float vp[6]; int32_t sc[4]; uint32_t w, h; uint8_t hide, cover; } nvmtl_cov_quad;
