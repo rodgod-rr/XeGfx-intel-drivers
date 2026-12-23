@@ -1301,6 +1301,68 @@ static void nvmtl_surf_diag(IOSurfaceRef surf, const void *root, unsigned kind) 
     if (at) for (char *p = out, *q; p; p = q) { q = strchr(p, '\n'); if (q) *q++ = 0; nvlog_raw("surf-diag %s", p); }
 }
 // </wtl>
+// <wtl> The panel's own surfaces in X tiles (xe-live's second number, 8; off by default). The GPU writes a composited pixel into the linear
+// surface in 0.79 ns and into X tiles in 0.20 to 0.37, and the display scans out both. WindowServer keeps one texture per panel surface, so the
+// pages are put in the other layout once, in place, and the texture changes image; XeGfxAccel is told, and flips that surface as tiled from then
+// on. Turning the bit off puts each surface back in rows at its next pass.
+// NVMTL_SCREEN_X in one process, for the bench: 1 every eligible surface is tiled from its first wrap, 2 tiled at a pass, 3 turned at every one.
+#define NVMTL_TILE_MAX 16
+static uint32_t gTiledSid[NVMTL_TILE_MAX]; static os_unfair_lock gTiledLock = OS_UNFAIR_LOCK_INIT;
+static int nvmtl_tile_env(void) { static int env = -1; if (env < 0) { const char *e = getenv("NVMTL_SCREEN_X"); env = e && e[0] >= '1' && e[0] <= '3' ? e[0] - '0' : 0; } return env; }
+static int nvmtl_tile_ws(void) { static int ws = -1; if (ws < 0) ws = nvmtl_vk_vendor() == 0x8086 && getprogname() && !strcmp(getprogname(), "WindowServer"); return ws; }
+static BOOL nvmtl_tile_fits(IOSurfaceRef surf, uint32_t w, uint32_t h, uint32_t bpp, size_t row) {
+    return bpp == 4 && (uint64_t)w * h >= 1024u * 600u && row % 512 == 0 && h % 8 == 0 && IOSurfaceGetHeight(surf) == h && IOSurfaceGetPlaneCount(surf) <= 1
+        && (size_t)w * 4 <= row && IOSurfaceGetAllocSize(surf) >= row * h;
+}
+static void nvmtl_tile_note(uint32_t sid, BOOL x) {
+    os_unfair_lock_lock(&gTiledLock);
+    unsigned k = 0; while (k < NVMTL_TILE_MAX && gTiledSid[k] != sid) k++;
+    if (!x) { if (k < NVMTL_TILE_MAX) gTiledSid[k] = 0; }
+    else if (k == NVMTL_TILE_MAX) for (k = 0; k < NVMTL_TILE_MAX; k++) if (!gTiledSid[k]) { gTiledSid[k] = sid; break; }
+    os_unfair_lock_unlock(&gTiledLock);
+}
+// A new texture over this surface finds X tiles there. The kernel has the last word: an ID goes to another surface once its own is gone.
+static int nvmtl_tile_born(IOSurfaceRef surf, uint32_t w, uint32_t h, uint32_t bpp, size_t row) {
+    if (nvmtl_tile_env()) return nvmtl_tile_env() == 1 && nvmtl_tile_fits(surf, w, h, bpp, row);
+    if (!nvmtl_tile_ws()) return 0;
+    const uint32_t sid = IOSurfaceGetID(surf); BOOL in = NO;
+    os_unfair_lock_lock(&gTiledLock); for (unsigned k = 0; k < NVMTL_TILE_MAX; k++) if (gTiledSid[k] == sid) in = YES; os_unfair_lock_unlock(&gTiledLock);
+    if (!in) return 0;
+    if (nvmtl_vk_surface_panel_tile(sid, 0) == 2) return 1;
+    nvmtl_tile_note(sid, NO); return 0;
+}
+// Before a pass on `r` is recorded: change its layout if it should be the other one and nothing holds its image.
+static void nvmtl_tile_turn(NVMTLTexture *r) {
+    const int env = nvmtl_tile_env(); if (!env && !nvmtl_tile_ws()) return;
+    if (env == 1 || !r->_surf || !r->_hostImg || r->_parent) return;
+    const BOOL want = env == 3 ? !r->_tiledX : env == 2 || (nvmtl_xe_live2_raw() & 8);
+    if (want == r->_tiledX) return;
+    const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (now < r->_tileNext) return;
+    const uint32_t sid = IOSurfaceGetID(r->_surf); const size_t row = IOSurfaceGetBytesPerRow(r->_surf); nvk_image *i = &r->_i;
+    if ((i->fmt != 44 /* VK_FORMAT_B8G8R8A8_UNORM */) || r->_plane || !nvmtl_tile_fits(r->_surf, i->w, i->h, i->bpp, row)) { r->_tileNext = UINT64_MAX; return; }
+    // no command buffer, open or in flight, uses it, and nothing else names its image (a view, a bindless handle, a twin)
+    const char *held = __atomic_load_n(&r->_resRefs, __ATOMIC_ACQUIRE) ? "in use" : __atomic_load_n(&r->_nviews, __ATOMIC_ACQUIRE) ? "has a view" : r->_resid ? "has a resource ID"
+                     : r->_ownView || r->_swzView || r->_tbView || r->_stTwin.img || r->_viewParent ? "has another view of its own" : NULL;
+    if (held) { static unsigned n; if (n++ < 12 || n % 5000 == 0) nvlog_raw("tile: surface %u waits, %s (%u waits so far)", sid, held, n); if (!env) r->_tileNext = now + 3000000ull; return; }
+    if (!env) {
+        const int k = nvmtl_vk_surface_panel_tile(sid, 0);
+        if (!k) { r->_tileNext = now + 500000000ull; return; }   // not a panel surface (yet)
+        nvmtl_vk_surface_panel_wait(sid);
+    }
+    const uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); nvk_buffer tmp = {0}; const char *why = NULL;
+    if (!r->_tileOther.img && (want ? nvmtl_vk_image_create_buffer_alias_x : nvmtl_vk_image_create_buffer_alias)(i->w, i->h, i->fmt, i->bpp, 0, i->storage == 1, 1, &r->_hostBuf, 0, row, &r->_tileOther))
+        why = "no image in that layout";
+    else if (nvmtl_vk_buffer_create(row * i->h, 1, &tmp)) why = "no memory for the copy";
+    else if (nvmtl_vk_image_xfer_host(r->_q, i, &tmp, 0, row, 0)) why = "copy out";
+    else if (nvmtl_vk_image_xfer_host(r->_q, &r->_tileOther, &tmp, 0, row, 1)) { why = "copy in"; (void)nvmtl_vk_image_xfer_host(r->_q, i, &tmp, 0, row, 1); }
+    else if (!env && nvmtl_vk_surface_panel_tile(sid, want ? 1 : 2) != (want ? 2 : 1)) { why = "the kernel said no"; (void)nvmtl_vk_image_xfer_host(r->_q, i, &tmp, 0, row, 1); }
+    else { const nvk_image old = *i; *i = r->_tileOther; r->_tileOther = old; r->_tiledX = want; nvmtl_tile_note(sid, want); }
+    if (tmp.buf) nvmtl_vk_buffer_destroy(&tmp);
+    if (why) r->_tileNext = UINT64_MAX;
+    static unsigned said; if (why || said++ < 24) nvlog_raw("tile: surface %u %ux%u %s %s%s%s (%llu us)", sid, i->w, i->h, why ? "stays in" : "now in", r->_tiledX ? "X tiles" : "rows", why ? ": " : "", why ?: "",
+                                                           (unsigned long long)((clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1000));
+}
+// </wtl>
 static void nvmtl_surf_dirty(NVMTLCommandBuffer *cb, NVMTLTexture *t) {
     if (!cb || !t) return;
     NVMTLTexture *r = t->_parent ? t->_parent : t;
@@ -1689,6 +1751,7 @@ void nvmtl_texture_desc_swizzle(NVMTLTexture *t, MTLTextureDescriptor *d) {
     }
     if (_y422Surf) { CFRelease(_y422Surf); _y422Surf = NULL; }
     if (!_parent && _vramOn) { if (!nvmtl_ic_put(&_vramBuf)) nvmtl_vk_buffer_destroy(&_vramBuf); _vramOn = NO; }
+    if (_tileOther.img) nvmtl_vk_image_destroy(&_tileOther);   // <wtl/>
     if (!_parent) nvmtl_vk_host_pages_drop(&_hostPages);
     if (!_parent && _hostState > 0) { nvmtl_vk_buffer_destroy(&_hostBuf); _hostState = 0; }
     if (!_parent && _hostAlias) { nvmtl_vk_surface_unalias(_hostAlias); _hostAlias = NULL; }
@@ -7983,6 +8046,7 @@ destinationBytesPerImage:(NSUInteger)img options:(MTLBlitOption)opt { NVPROF(NVP
     NVMTLRenderCommandEncoder *e = [NVMTLRenderCommandEncoder new];
     _nEnc++;
     e->_cb = self; e->_target = (NVMTLTexture *)d.colorAttachments[0].texture;
+    if (e->_target) nvmtl_tile_turn(e->_target->_parent ?: e->_target);   // <wtl/>
     // I-119 probe, xe-live bit 2048 with /tmp/nvmtl-dump-request: when a WindowServer pass on a display surface follows
     // a pass on a small private target (the backdrop blur cache), dump that target as the earlier passes left it.
     { static unsigned seq; const unsigned m = nvmtl_xe_live_mask_r(1);
@@ -8224,7 +8288,8 @@ static void nvmtl_late_present(void) {
 // 32768 (never in the default) two copies of a Managed buffer again, as on NVIDIA.
 // Every bit of the mask is taken. A second number in the file ("1979736576 1") holds what is read once when WindowServer starts:
 // 1 one CPU mapping per Mesa slab, 2 no generic CoreAnimation shaders (off by default); 4, re-read like the first number: the screen
-// painted in a tiled image (nvmtl_scr_*, off by default); 16, likewise: nvmtl_surf_diag. A file without it means 0; no file means 1.
+// painted in a tiled image (nvmtl_scr_*, off by default); 8, likewise: the panel surfaces themselves
+// in X tiles (nvmtl_tile_turn); 16, likewise: nvmtl_surf_diag. A file without it means 0; no file means 1.
 // 512 constant tables read as one block; read when the process starts, so it needs a restart to change (WindowServer survives a logout).
 // 2097152 surface textures kept 1.5 s for the next wrap (NVMTLDevice.m), 268435456 half constants read together, 536870912 shared blocks, 1073741824 list of the memory in use.
 #define NVMTL_XE_LIVE_DEFAULT (512u | 8192u | 16384u | 2097152u | 33554432u | 67108864u | 268435456u | 536870912u | 1073741824u)

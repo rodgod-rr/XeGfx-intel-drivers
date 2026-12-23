@@ -12,7 +12,14 @@ static IOSurfaceRef surf(void) { size_t bpr = IOSurfaceAlignProperty(kIOSurfaceB
 static id<MTLTexture> tex(IOSurfaceRef s, int w, int h) { MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:w height:h mipmapped:NO];
   d.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget | MTLTextureUsagePixelFormatView; d.storageMode = s ? MTLStorageModeManaged : MTLStorageModePrivate;
   return s ? [dev newTextureWithDescriptor:d iosurface:s plane:0] : [dev newTextureWithDescriptor:d]; }
-static uint64_t soma(IOSurfaceRef s) { IOSurfaceLock(s, kIOSurfaceLockReadOnly, NULL); const uint8_t *p = IOSurfaceGetBaseAddress(s); size_t b = IOSurfaceGetBytesPerRow(s); uint64_t h = 14695981039346656037ull;
+// LE=x: a superficie esta em blocos X (NVMTL_SCREEN_X=1) e a CPU desfaz os blocos; LE=gpu: lida pela textura (NVMTL_SCREEN_X=2 ou 3). SEMVISTA=1: sem vistas nem segunda textura (elas impedem a troca)
+static id<MTLCommandQueue> qs; static id<MTLTexture> dona[2]; static IOSurfaceRef de[2];
+static uint64_t soma(IOSurfaceRef s) { const char *le = getenv("LE"); if (le) { size_t b = IOSurfaceGetBytesPerRow(s); uint64_t h = 14695981039346656037ull; uint8_t *lin = malloc(b * H);
+    if (*le == 'g') { id<MTLBuffer> o = [dev newBufferWithLength:b * H options:0]; id<MTLCommandBuffer> c = [qs commandBuffer]; id<MTLBlitCommandEncoder> e = [c blitCommandEncoder];
+      [e copyFromTexture:dona[s == de[1]] sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(W, H, 1) toBuffer:o destinationOffset:0 destinationBytesPerRow:b destinationBytesPerImage:b * H]; [e endEncoding]; [c commit]; [c waitUntilCompleted]; memcpy(lin, o.contents, b * H); }
+    else { IOSurfaceLock(s, kIOSurfaceLockReadOnly, NULL); const uint8_t *p = IOSurfaceGetBaseAddress(s); for (size_t y = 0; y < H; y++) for (size_t x = 0; x < b; x += 512) memcpy(lin + y * b + x, p + (y / 8) * 8 * b + (x / 512) * 4096 + (y % 8) * 512, 512); IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, NULL); }
+    for (int y = 0; y < H; y++) { const uint64_t *q = (const uint64_t *)(lin + y * b); for (int x = 0; x < W / 2; x++) h = (h ^ q[x]) * 1099511628211ull; } free(lin); return h; }
+  IOSurfaceLock(s, kIOSurfaceLockReadOnly, NULL); const uint8_t *p = IOSurfaceGetBaseAddress(s); size_t b = IOSurfaceGetBytesPerRow(s); uint64_t h = 14695981039346656037ull;
   for (int y = 0; y < H; y++) { const uint64_t *q = (const uint64_t *)(p + y * b); for (int x = 0; x < W / 2; x++) h = (h ^ q[x]) * 1099511628211ull; } IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, NULL); return h; }
 static id<MTLRenderCommandEncoder> enc(id<MTLCommandBuffer> c, id<MTLTexture> t, MTLLoadAction l) { MTLRenderPassDescriptor *r = [MTLRenderPassDescriptor renderPassDescriptor];
   r.colorAttachments[0].texture = t; r.colorAttachments[0].loadAction = l; r.colorAttachments[0].clearColor = MTLClearColorMake(.1, .3, .2, 1); r.colorAttachments[0].storeAction = MTLStoreActionStore; return [c renderCommandEncoderWithDescriptor:r]; }
@@ -42,8 +49,8 @@ int main(int argc, char **argv) { @autoreleasepool { setvbuf(stdout, NULL, _IOLB
   id<MTLArgumentEncoder> ae = [[lib newFunctionWithName:@"a"] newArgumentEncoderWithBufferIndex:1]; id<MTLBuffer> ab = [dev newBufferWithLength:ae.encodedLength options:0]; [ae setArgumentBuffer:ab offset:0];
   const char *nome[] = { "5 passadas", "vidro: lida entre passadas", "limpa e depois carrega", "le a si mesma no meio da passada", "le a si mesma desde o inicio", "copia da tela no meio", "copia para a tela no meio", "calculo le a tela", "vista sRGB le e pinta",
     "outra textura da mesma superficie", "textura no vertice", "lista de argumentos", "limpeza sem desenho no meio", "uma passada pequena", "dois envios seguidos", "comeca por copia para a tela", "abandona um envio", "duas telas no mesmo envio", "gravada pela CPU entre quadros", "envio partido por evento", "sorteio", "le a si mesma, sem sobreposicao" };
-  for (int cena = 0; cena < 22; cena++) { if (so >= 0 && so != cena) continue; @autoreleasepool {
-    IOSurfaceRef s = surf(), s2 = surf(); id<MTLTexture> t = tex(s, W, H), o = getenv("MESMA") ? t : tex(s, W, H), t2 = tex(s2, W, H), p = tex(NULL, W, H), srgb = [t newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm_sRGB];
+  for (int cena = 0; cena < 22; cena++) { if (so >= 0 && so != cena) continue; if (getenv("SEMVISTA") && (cena == 8 || cena == 9)) continue; @autoreleasepool {
+    IOSurfaceRef s = surf(), s2 = surf(); id<MTLTexture> t = tex(s, W, H), o = getenv("MESMA") || getenv("SEMVISTA") ? t : tex(s, W, H), t2 = tex(s2, W, H), p = tex(NULL, W, H), srgb = getenv("SEMVISTA") ? nil : [t newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm_sRGB]; qs = q; dona[0] = t; dona[1] = t2; de[0] = s; de[1] = s2;
     id<MTLBuffer> buf = [dev newBufferWithLength:64 * 64 * 16 options:0]; id<MTLEvent> ev = [dev newEvent]; double gpu = 0, rel = 0; int ng = 0; NSMutableArray *todos = [NSMutableArray new];
     { id<MTLCommandBuffer> c = [q commandBuffer]; [enc(c, t, MTLLoadActionClear) endEncoding]; [enc(c, p, MTLLoadActionClear) endEncoding]; [enc(c, t2, MTLLoadActionClear) endEncoding]; [c commit]; [c waitUntilCompleted]; }
     if (cena == 20) srandom((unsigned)(argc > 2 ? atoi(argv[2]) : 1));

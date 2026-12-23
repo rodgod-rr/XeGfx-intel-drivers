@@ -122,6 +122,7 @@ extern id gNVMTLMainDevice;
 enum { NVMTL_SD_WRAP, NVMTL_SD_PASS, NVMTL_SD_PASS_VIEW, NVMTL_SD_READ, NVMTL_SD_KINDS };
 static void nvmtl_surf_diag(IOSurfaceRef surf, const void *root, unsigned kind);   // <wtl/> NVMTLObjects.m
 unsigned nvmtl_xe_live2_raw(void);
+static int nvmtl_tile_born(IOSurfaceRef surf, uint32_t w, uint32_t h, uint32_t bpp, size_t row);   // <wtl/> NVMTLObjects.m
 @interface NVMTLLibrary : NSObject <MTLLibrary> { @public NSDictionary<NSString *, NSData *> *_fns; NSMutableDictionary<NSString *, NSData *> *_compiledFns; NSDictionary<NSString *, NSString *> *_stages, *_airs; NSArray<NSString *> *_externs;
   NSData *_raw; id _appleTwin; BOOL _twinTried; NSString *_rawPath; } @end
 @interface NVMTLRenderPipelineState : NSObject <MTLRenderPipelineState> { @public nvk_pipeline _p;
@@ -295,6 +296,7 @@ id<MTLCounterSet> nvmtl_timestamp_counter_set(void);
   void *_tbView, *_tbAlias; BOOL _tbStorage;
   int _resRefs;
   int _nviews;
+  nvk_image _tileOther; BOOL _tiledX; uint64_t _tileNext;   // <wtl/> nvmtl_tile_turn: the same pages in the other layout, whether _i is the X-tiled one, when to try again
   int _rstate;
   uint64_t _lastUse;
   int _lruReg, _wantOn;

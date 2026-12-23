@@ -4,10 +4,15 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 ## Unreleased
 
-- **The display can scan out X-tiled frames** (kexts only; nothing draws them yet, so nothing changes in use). The GPU writes a composited pixel into
+- **The display can scan out X-tiled frames** (off by default). The GPU writes a composited pixel into
   X tiles in 0.20 to 0.37 ns, against 0.79 into the linear surface used today (bench, i5-13450HX). XeGfxIntelFB now switches plane 1 between the two
   layouts frame by frame, XeGfxAccel keeps which panel surfaces are tiled and turns such a frame back into rows when it has to copy it.
-  `debug.xeaccel_flip_test=17` shows a tiled copy of one frame for 5 seconds (`g15/tela-blocos-teste.sh`). Built, not yet run.
+  `debug.xeaccel_flip_test=17` shows a tiled copy of one frame for 5 seconds (`g15/tela-blocos-teste.sh`). On the test laptop's
+  panel (i5-13450HX) that frame was shown and the display went back without an error.
+- **WindowServer can draw the display's own surfaces in X tiles** (off by default; bit 8 of the second number in `xe-live`, read again while it runs).
+  WindowServer keeps one texture per panel surface, so each surface is put in the other layout once, in place, when nothing uses it, and the texture
+  changes image; turning the bit off puts it back in rows. On the bench a composited pixel goes from 0.75-0.84 ns to 0.21-0.40 and every image is identical,
+  also in 30 random sequences with 666 layout changes in the middle. Not yet run in WindowServer (`g15/ab-tela-blocos.sh`).
 - **The screen painted in a tiled image during animations** (off by default; bit 4 of the second number in `xe-live`, read again while WindowServer
   runs). The display surface is linear, and a frame of a window animation paints it in 5 to 10 passes. With the switch, those passes and the blurs
   that read them share one tiled image, and only the area that changed is copied back. On the bench, frames of this kind take 40 to 60% less time and

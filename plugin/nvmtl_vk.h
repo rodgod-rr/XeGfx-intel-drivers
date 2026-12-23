@@ -631,6 +631,8 @@ int nvmtl_vk_surface_dirty_try(uint32_t surfaceID, uint32_t plane);
 uint32_t nvmtl_vk_surface_gpu_mark(uint32_t surfaceID, int pending);
 /* Intel, WindowServer: returns once the surface is out of the panel's queue in the kernel (at most 1 s); an XeGfxAccel
    without selector 4 answers at once */
+int  nvmtl_vk_image_create_buffer_alias_x(uint32_t w, uint32_t h, uint32_t vkfmt, uint32_t bpp, int a8, int storage, int render,
+                                          const nvk_buffer *b, size_t offset, size_t row_pitch, nvk_image *out);
 int  nvmtl_vk_surface_panel_tile(uint32_t surfaceID, uint32_t op);
 void nvmtl_vk_surface_panel_wait(uint32_t surfaceID);
 // Intel: the GuC priority band (0 most urgent .. 3, 2 = default) of this thread's next command-buffer submission
