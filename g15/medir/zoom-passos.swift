@@ -1,7 +1,7 @@
 // Ampliar/reduzir uma janela: quantos PASSOS o app da por segundo x quantos QUADROS chegam a tela. Sem sudo, ~20 s.
 // Se passos = quadros, quem limita e o lado do app (AppKit + layout + desenho); se passos > quadros, e o WindowServer/GPU/entrega.
 //   swiftc -O g15/medir/zoom-passos.swift -o out/zoom-passos && out/zoom-passos [voltas=3]
-//   vazia = janela opaca sem conteudo; texto = NSTextView com 9 mil letras; ritmo = nos mesmos mudamos o tamanho a cada quadro da tela
+//   vazia = janela opaca sem conteudo; texto = NSTextView com 9 mil letras; fixo = o mesmo texto sem refazer as quebras de linha; ritmo = nos mesmos mudamos o tamanho a cada quadro da tela
 import AppKit
 import QuartzCore
 func sc(_ n: String) -> Int64 { var v: Int64 = 0; var s = 8; return sysctlbyname(n, &v, &s, nil, 0) == 0 ? (s == 4 ? v & 0xffffffff : v) : 0 }
@@ -20,10 +20,12 @@ nonisolated(unsafe) var gasto: [String: [(Double, Double, Double, Double)]] = [:
 final class Liso: NSView { override var isOpaque: Bool { true }; override func draw(_ r: NSRect) { NSColor.windowBackgroundColor.setFill(); r.fill() } }
 func espera(_ s: Double) { RunLoop.main.run(until: Date().addingTimeInterval(s)) }
 func med(_ v: [Double]) -> Double { let o = v.sorted(); return o.isEmpty ? 0 : o[o.count / 2] }
-func janela(_ texto: Bool) -> (NSWindow, D) {
+func janela(_ cena: String) -> (NSWindow, D) { let texto = cena != "vazia"
   let w = NSWindow(contentRect: NSRect(x: 350, y: 250, width: 900, height: 600), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
   w.isReleasedWhenClosed = false; w.title = "Teste de animacao (fecha sozinho)"
-  if texto { let t = NSTextView(frame: w.contentLayoutRect); t.string = String(repeating: "Texto de teste para a janela do G15. ", count: 250); t.autoresizingMask = [.width, .height]; w.contentView = t } else { w.contentView = Liso() }
+  if texto { let t = NSTextView(frame: w.contentLayoutRect); t.string = String(repeating: "Texto de teste para a janela do G15. ", count: 250); t.autoresizingMask = [.width, .height]
+    if cena == "fixo" { t.isHorizontallyResizable = false; t.textContainer!.widthTracksTextView = false; t.textContainer!.size = NSSize(width: 890, height: 1e7) }   // mesmo texto, sem refazer as linhas
+    w.contentView = t } else { w.contentView = Liso() }
   let d = D(); w.delegate = d; w.makeKeyAndOrderFront(nil); app.activate(ignoringOtherApps: true); espera(1); return (w, d) }
 func linha(_ nome: String, _ r: [(Int, Int, Double, Double, Double, Double)]) {
   func m(_ f: ((Int, Int, Double, Double, Double, Double)) -> Double) -> Double { r.map(f).reduce(0, +) / Double(max(1, r.count)) }
@@ -45,8 +47,8 @@ final class Ritmo: NSObject { var w: NSWindow, i = 0, n: Int, de: NSRect, ate: N
     w.setFrame(NSRect(x: f(de.minX, ate.minX), y: f(de.minY, ate.minY), width: f(de.width, ate.width), height: f(de.height, ate.height)), display: true); if i >= n { l.invalidate(); self.l = nil } }
   func roda() { l = w.displayLink(target: self, selector: #selector(passo(_:))); l?.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120); l?.add(to: .main, forMode: .common); while l != nil { espera(0.005) } } }
 print("tela a \(NSScreen.main?.maximumFramesPerSecond ?? 0) Hz")
-let cena = ProcessInfo.processInfo.environment["CENA"]   // vazia ou texto: so essa
-for texto in [false, true] where cena == nil || cena == (texto ? "texto" : "vazia") { let (w, d) = janela(texto), n = texto ? "texto" : "vazia"
+let cena = ProcessInfo.processInfo.environment["CENA"]   // vazia, fixo ou texto: so essa
+for n in ["vazia", "fixo", "texto"] where cena == nil || cena == n { let (w, d) = janela(n)
   var a: [(Int, Int, Double, Double, Double, Double)] = [], r = a, c = a
   for _ in 0..<voltas { atual = n + " ampliar"; a.append(mede(d) { w.zoom(nil) }); espera(0.3); atual = n + " reduzir"; r.append(mede(d) { w.zoom(nil) }); espera(0.3) }
   let peq = w.frame, gr = NSScreen.main!.visibleFrame
