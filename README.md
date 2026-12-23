@@ -14,8 +14,8 @@ in [`g15/`](g15/). It continues [gupaixao/xegfx-g15-5530](https://github.com/gup
 
 - Changes: [CHANGELOG.md](CHANGELOG.md). Downloads: the [releases page](https://github.com/rodgod-rr/XeGfx-intel-drivers/releases)
 - Known problems: [KNOWN-ISSUES.md](KNOWN-ISSUES.md)
-- Installing: [docs/INSTALL.md](docs/INSTALL.md)
-- The app, XeGfx Setup (diagnosis, install and update, test EFI, rescue stick, monitor): [docs/APP.md](docs/APP.md)
+- Installing with the app, XeGfx Setup (also diagnosis, updates, test EFI, rescue stick, monitor): [docs/APP.md](docs/APP.md)
+- Installing by hand, and every boot argument: [docs/INSTALL.md](docs/INSTALL.md)
 - How it works: [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md)
 - Contributing and test reports: [CONTRIBUTING.md](CONTRIBUTING.md)
 
@@ -54,9 +54,31 @@ plugin folder and app list (`/Library/GPUBundles/nvmtl-xe-allow.txt`). With Null
 
 ## Install
 
-Step by step in [docs/INSTALL.md](docs/INSTALL.md). In short: the kexts match only a fake device ID (`ffff`), so on a
-normal boot none of them takes the GPU. A second OpenCore EFI on a USB stick gives the iGPU that ID and adds
-`xegfxboot=1`. If you boot without the stick, nothing changes.
+The easiest way is **XeGfx Setup**, the app on the [releases page](https://github.com/rodgod-rr/XeGfx-intel-drivers/releases). It checks your
+Mac, prepares the test EFI, installs and updates the driver, and makes a rescue stick. The full guide is [docs/APP.md](docs/APP.md).
+
+The kexts match only a fake device ID (`ffff`), so on a normal boot none of them takes the GPU. A second OpenCore EFI, on a USB stick,
+gives the iGPU that ID and adds `xegfxboot=1`. If you boot without the stick, your Mac starts as before.
+
+**First installation**
+
+1. Read [what you need](docs/INSTALL.md#what-you-need). AMFI has to accept the driver, which has no Apple signature; if it would not, the app does not install it.
+2. Download `XeGfx-Setup-<version>.zip`, open it and move **XeGfx Setup** to the Applications folder. The first time, macOS blocks it: click
+   **Open Anyway** in System Settings > Privacy & Security.
+3. In **This Mac**, see what the app says about your GPU and whether the diagnosis passed.
+4. Copy your working EFI to a FAT32 USB stick. In **Install** > **Test EFI**, choose the stick and XeGfx, read **What will change**, and click **Prepare the stick…**.
+5. In your normal EFI, list `boot-args` under `NVRAM` > `Delete`, or the normal boot inherits the stick's. The app never changes the internal disk's EFI, so you do this one yourself.
+6. In **XeGfx graphics driver**, click **Check for updates**, then the button with the version. Type your password in the macOS window and wait for **Installed**.
+7. Restart and choose the stick in the computer's boot menu.
+
+If the screen stays black, hold the power button and start without the stick.
+
+**Updating:** click **Check for updates** again. The app offers to make a rescue stick first; accept it if you have none. The app does not
+update itself: get the new one from the releases page. **Removing:** click **Remove…**.
+
+### Without the app
+
+The same driver installs from Terminal. You prepare the test EFI by hand, as in [docs/INSTALL.md](docs/INSTALL.md).
 
 ```bash
 shasum -a 256 -c XeGfx-<version>.zip.sha256
@@ -77,6 +99,8 @@ collection, copies the kexts and the plugin, and checks that every kext you alre
 
 **Do not run `package/install.sh` on your daily system.** It moves Apple's kexts aside, rebuilds the auxiliary kernel
 collection, lowers SIP and AMFI, and adds a LaunchDaemon that can reboot the machine.
+
+### After installing
 
 **The first start after installing or updating can be slow.** Every update makes macOS compile the shaders again, so the
 desktop, and each app the first time you open it, can take longer and heat the CPU. After that they come from the disk caches.
@@ -133,7 +157,7 @@ video decoder ranks above NVIDIA's, so playing a video does not wake the NVIDIA 
 | Other Alder and Raptor Lake, Rocket Lake | not tested |
 
 A GPU is marked as working only after someone has run it. [Tell us about yours](CONTRIBUTING.md), also when it failed:
-`bash tools/report.sh > report.txt`.
+**Send report…** in the app, or `bash tools/report.sh > report.txt`.
 
 ## Known issues
 

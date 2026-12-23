@@ -4,6 +4,8 @@
 
 The idea is to keep your daily drivers as they are. The kexts in the zip match only the fake device ID `ffff`, so on a normal boot none of them takes the GPU. A second EFI, on a USB stick, gives the iGPU that ID. No stick, no XeGfx.
 
+**The app does steps 1 and 2 for you.** [XeGfx Setup](APP.md) prepares the stick and installs the driver, except the `NVRAM` > `Delete` row on your normal EFI. This page is the manual way, and explains what the app changes.
+
 ## What you need
 
 - macOS 26 (built and tested on 26.7.3, 25G342) and an Intel iGPU from Tiger Lake on. This build was tested on the Dell G15 5530 (`8086:a78b`); an earlier one also works on an Alder Lake laptop (`8086:46a8`).
@@ -54,7 +56,7 @@ by every OpenCore version; use the one from 0.1.3 or from a later version.
 
 ## Tell us how it went
 
-`bash report.sh > report.txt` on the test boot, then open a [test report](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/new/choose). It leaves out serial numbers, UUIDs and user names; read it before you post it. A failure is as useful as a success.
+**Send report…** in the app, or `bash report.sh > report.txt`, on the test boot, then open a [test report](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/new/choose). It leaves out serial numbers, UUIDs and user names; read it before you post it. A failure is as useful as a success.
 
 Do not run `spindump` or `stackshot` with the driver loaded: they panicked another G15.
 

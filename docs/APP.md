@@ -48,7 +48,7 @@ numbers, UUIDs, addresses, and user and computer names are taken out. **Show fil
 
 The app compares the download with the checksum on GitHub and rehearses the installation before the real one. The first start after an update is slower, because the shaders are compiled again.
 
-- **The driver works only with an EFI prepared for it.** On a first installation, prepare a [test EFI](#test-efi) too.
+- **The driver works only with an EFI prepared for it.** On a first installation, prepare a [test EFI](#test-efi) too. The [README](../README.md#install) has the whole order.
 - **AMFI:** the driver has no Apple signature. If this Mac would refuse it, the app does not install it. AMFIPass, or AMFI turned off, is needed.
 - **Your own certificate:** if the Mac accepts only your own signature, the app asks for your signing script. The script gets the files as arguments and
   runs as administrator. The app tries it on a throwaway file first and stops if the file is not signed.
@@ -69,7 +69,7 @@ The app does not format the stick. An EFI already on it is kept as `EFI-old-<dat
 
 Here you try an EFI with XeGfx or IntelHybridCores from a USB stick, without touching the one that works.
 
-1. Copy your working EFI to a FAT32 stick, and choose the stick in the app.
+1. Copy your working EFI to a FAT32 stick, and choose the stick in the app. In the working EFI, list `boot-args` under `NVRAM` > `Delete`, or the normal boot inherits the stick's.
 2. Choose what to prepare: XeGfx, IntelHybridCores (for CPUs with P and E cores), the rescue entries, and the NVIDIA driver off for the first test.
 3. Read **What will change**. The list follows each choice.
 4. Click **Prepare the stick…**, restart, and choose the stick in the computer's boot menu.
@@ -123,7 +123,8 @@ If the message says **FAILED**, the computer did not accept the change. Nothing 
 
 It never writes to the internal disk's EFI, never turns off SIP or AMFI, and never uploads anything.
 
-**Tested so far:** the diagnosis, the monitor, the menu bar, the preparation and undo of an EFI folder, and both rescue entries, on a Dell G15 5530. **Installing the
-driver through the app and making the whole rescue stick with its button have not been confirmed on a real Mac yet.**
+**Tested so far, on one Mac (Dell G15 5530):** the diagnosis, the monitor, the menu bar, the preparation and undo of an EFI folder, both rescue entries in the OpenCore
+menu, installing and updating the driver (0.2.0, 0.2.1 and 0.2.1-2), and making a rescue stick, whose files were checked. **Not confirmed yet:** starting a Mac from a
+rescue stick made entirely by the app, and a first installation on a Mac that never had XeGfx.
 
 Problems: [open an issue](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues) and paste the text of **Send report…**.
