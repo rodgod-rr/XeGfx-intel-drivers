@@ -11,10 +11,12 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   model of the registers (`g15/teste_dc13.cpp`): **not run on a display 13 machine; the screen may stay black after waking.** Display 12 is unchanged.
 - **GPU submissions no longer leave kernel memory behind** (from [WTLIntelGfx #59](https://github.com/watchthelight-labs/WTLIntelGfx/pull/59)).
   Every request made an XNU thread call for its watchdog timer and nothing freed it: 8,000 submissions left 8,300 to 9,900 blocks of 128 bytes on the
-  test laptop (`g15/medir/vazamento.sh`). All timers now share one sorted queue and one thread call. Built, host tests pass, not booted yet.
+  test laptop (`g15/medir/vazamento.sh`). All timers now share one sorted queue and one thread call. On the
+  same laptop 8,000 submissions now leave 140 to 360 blocks, about what the idle system changes by itself.
 - **The thread table empties itself** (from [WTLIntelGfx #60](https://github.com/watchthelight-labs/WTLIntelGfx/pull/60)). It had 4,096 entries that were
   never given back, and a full table was a panic. A thread now has an entry only while it is inside the driver; this fork's own ways in (sandboxed apps,
-  the zero-copy screen, clock and usage) do the same. `debug.xegfx_threads` shows how many are in use. Built, host tests pass, not booted yet.
+  the zero-copy screen, clock and usage) do the same. `debug.xegfx_threads` shows how many are in use: 54 on the test laptop
+  before and after 24,000 submissions; the old table had grown to 612 in 28 minutes.
 - **Smaller fixes from the same pull requests and #55**: destroying a GPU sync object twice no longer panics, a spinlock is free before its owner can be
   switched out, a wakeup sent while another waiter times out is not lost, a wait that signals may interrupt uses XNU's value for it, and an ioctl
   by number checks its owner under the lock that takes the file.
