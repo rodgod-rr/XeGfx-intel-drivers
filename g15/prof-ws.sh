@@ -13,7 +13,7 @@ trap volta EXIT
 WS=$(pgrep -x WindowServer | head -1)
 ANTES=$(wc -l < "$L" 2>/dev/null || echo 0)
 p=$(sysctl -n debug.xeaccel_pipe_perform)
-echo $(( ${ANT:-1979736064} | BIT )) > "$F"
+read -r A1 A2 <<< "${ANT:-1979736064}"; echo "$(( A1 | BIT ))${A2:+ $A2}" > "$F"   # o arquivo pode ter dois numeros
 echo "perfil ligado por $N s (WindowServer pid $WS)..."
 sleep "$N"
 q=$(sysctl -n debug.xeaccel_pipe_perform)
