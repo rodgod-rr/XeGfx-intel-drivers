@@ -21,7 +21,7 @@ Copy your working EFI to a FAT32 stick, then change the copy only (except the la
 | Where | Change |
 |---|---|
 | `DeviceProperties` > `PciRoot(0x0)/Pci(0x2,0x0)` | only `device-id` = `FFFF0000` (data). Remove `AAPL,ig-platform-id` and the framebuffer properties |
-| `Kernel` > `Add` | disable WhateverGreen, WhateverXe, NootedBlue and XeGuC |
+| `Kernel` > `Add` | disable WhateverGreen, WhateverXe, NootedBlue and XeGuC. For P and E cores use [IntelHybridCores](https://github.com/rodgod-rr/IntelHybridCores) in place of CpuTopologyRebuild |
 | `Kernel` > `Block` | `com.apple.iokit.IONDRVSupport` must not be blocked |
 | `DeviceProperties` > the NVIDIA GPU (laptops with two GPUs) | `AAPL,iokit-ignore-ndrv` = `01000000` (data), when the NVIDIA GPU has no driver: otherwise Apple's generic framebuffer takes it and sleep waits 30 s with no lock screen |
 | `boot-args` | add `-xegfxteste xegfxboot=1`; remove the arguments of the kexts above. With an NVIDIA GPU on the NullMoth driver, add `-nvoff nvfb=0 nvaccel=0` |

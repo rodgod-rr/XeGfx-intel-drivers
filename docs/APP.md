@@ -88,7 +88,7 @@ The app does not format the stick. An EFI already on it is kept as `EFI-old-<dat
 Here you try an EFI with XeGfx or IntelHybridCores from a USB stick, without touching the one that works.
 
 1. Copy your working EFI to a FAT32 stick, and choose the stick in the app. In the working EFI, list `boot-args` under `NVRAM` > `Delete`, or the normal boot inherits the stick's.
-2. Choose what to prepare: XeGfx, IntelHybridCores (for CPUs with P and E cores), the rescue entries, and the NVIDIA driver off for the first test.
+2. Choose what to prepare: XeGfx, IntelHybridCores (for CPUs with P and E cores; it takes the place of CpuTopologyRebuild), the rescue entries, and the NVIDIA driver off for the first test.
 3. Read **What will change**. The list follows each choice.
 4. Click **Prepare the stick…**, restart, and choose the stick in the computer's boot menu.
 

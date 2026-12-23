@@ -17,7 +17,8 @@ private let gpuKnown: [String: (Level, String, String)] = [
     "46a6": (.caution, "a partida automática travou o boot num relato (issue 6)", "the automatic start hung the boot in one report (issue 6)")]
 private let cpuKnown: [(String, Level, String, String)] = [
     ("i5-13450HX", .recommended, "testado todos os dias", "in daily use"),
-    ("i9-13900H", .reported, "há relato de uso", "reported by a user"), ("i7-12700F", .reported, "há relato de uso", "reported by a user")]
+    ("i9-13900H", .reported, "há relato de uso", "reported by a user"), ("i7-12700F", .reported, "há relato de uso", "reported by a user"),
+    ("i5-1235U", .reported, "há relato de uso", "reported by a user"), ("i7-1265U", .reported, "há relato de uso", "reported by a user")]
 let knownArgs = ["xegfx", "-xegfx", "xeintelfb", "-xeintelfb", "-xefb", "hc", "-hc", "nv", "-nvrm", "-nvoff", "-nvkms", "amfi", "ctrsmt", "-wegnoegpu", "ipc_control_port_options"]
 
 func modules(_ m: Machine, kexts: Set<String>) -> [Module] {
@@ -78,7 +79,7 @@ func diagnose() -> Diagnosis {
     let bad = ["WhateverGreen", "WhateverXe", "NootedBlue", "NootedGreen", "XeGuC", "NMXGPU", "NMXAccel"].filter(has)
     add("conflicts", Loc("Kexts em conflito", "Conflicting kexts"), bad.isEmpty ? .ok : .failure, bad.isEmpty ? Loc("nenhum", "none") : Loc(bad.joined(separator: ", ")))
     if has("CpuTopologyRebuild") {
-        add("ctr", "CpuTopologyRebuild", args.contains("ctrsmt=off") ? .info : .warning, Loc("dois travamentos com o XeGfx num relato (issue 7)", "two panics together with XeGfx in one report (issue 7)")) }
+        add("ctr", "CpuTopologyRebuild", args.contains("ctrsmt=off") ? .info : .warning, Loc("use o IntelHybridCores no lugar dele (issue 7)", "use IntelHybridCores in its place (issue 7)")) }
 
     // the video driver, only when it is there
     if video.installed {

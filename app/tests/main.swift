@@ -6,7 +6,7 @@ func mac(_ gpu: String, _ cpu: String, hybrid: Bool) -> Machine {
     var g = GPU(vendor: "8086", id: gpu); g.integrated = true; g.family = gpuFamilies[UInt16(gpu, radix: 16)!] ?? ""; m.gpus = [g]; return m }
 func lv(_ m: Machine) -> [Level] { modules(m, kexts: []).map(\.level) }
 t("G15", lv(mac("a78b", "13th Gen Intel(R) Core(TM) i5-13450HX", hybrid: true)) == [.recommended, .recommended])
-t("issue 7 laptop", lv(mac("46a8", "12th Gen Intel(R) Core(TM) i5-1235U", hybrid: true)) == [.recommended, .experimental])
+t("issue 7 laptop", lv(mac("46a8", "12th Gen Intel(R) Core(TM) i5-1235U", hybrid: true)) == [.recommended, .reported])
 t("Tiger Lake: no hybrid cores", lv(mac("9a49", "11th Gen Intel(R) Core(TM) i7-1165G7", hybrid: false)) == [.reported, .unsupported])
 t("issue 6 laptop: caution", lv(mac("46a6", "12th Gen Intel(R) Core(TM) i7-12700H", hybrid: true)) == [.caution, .experimental])
 t("i7-12700H is not the i7-12700F", lv(mac("46a6", "x i7-12700F", hybrid: true))[1] == .reported)
