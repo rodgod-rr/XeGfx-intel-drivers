@@ -10,6 +10,12 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   instead of 0.34, and finding the memory of a submission takes 45 % less CPU with Mission Control and 37 % less in full screen; frames per second
   did not change there. No contiguous pages were found, so all of it comes from the batches. Tested outside the kernel with threads holding and releasing
   overlapping ranges in both modes (address, undefined-behaviour and thread sanitizers). `debug.xegfx_pages` also counts the contiguous stretches (`hold_segs`). To turn it off: `sudo sysctl debug.xegfx_hold_block=0`, or the boot-arg `-xegfxnoholdblock`.
+- **Window textures are kept for 1.5 s and used again (`xe-live` bit 2097152, now on by default).** During animations WindowServer wraps the same
+  window surfaces in new textures again and again, and each wrap was a new GPU object whose pages had to be held from scratch: about 340 MB per
+  opening of Mission Control on the G15, for some 41 MB of windows. The last 24 textures (256 MB at most, per process) now stay for 1.5 s after their last use. On the G15 with
+  Mission Control: 90 % fewer new objects, 93 % less memory held, 83 % less time finding the memory of a submission and 29 % less WindowServer CPU per submission; in full
+  screen the memory held falls by about 90 %, and frames per second are about the same. A test with three threads wrote, drew and replaced 90 surfaces
+  and read no old content. If a `xe-live` file already exists its number decides: delete the file to get the new defaults.
 - **Native start: no more giving up after 60 seconds.** The driver turned the display pipe on only if WindowServer opened the display within a minute.
   When it came later, the pipe stayed off for the whole boot and every WindowServer aborted after 10 seconds ("Failed to create MetalDevice"), which
   looked like a hang at the Apple logo ([#6](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/6)). It now waits up to 30 minutes. Booted on the G15, where
