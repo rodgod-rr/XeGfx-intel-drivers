@@ -31,7 +31,7 @@ sleep 10
 sysctl debug.xefb_mux_back="$T" >&3 2>&1; sysctl debug.xefb_mux="$M" >&3 2>&1; t0=$SECONDS; pediu=; p=$SECONDS; fez=; acordou=
 while :; do   # o contador do kernel para com o Mac dormindo: o tempo dormido sai da conta
   sleep 1; [ $((SECONDS-p)) -gt 5 ] && { g "o Mac ficou $((SECONDS-p)) s parado"; t0=$((t0+SECONDS-p)); }; p=$SECONDS
-  [ -n "$D" ] && [ -z "$fez" ] && [ $((SECONDS-t0)) -ge 15 ] && { fez=1; g "$D: dormir"; [ "$D" = tela ] && pmset displaysleepnow >&3 2>&1 || pmset sleepnow >&3 2>&1; }
+  [ -n "$D" ] && [ -z "$fez" ] && [ $((SECONDS-t0)) -ge 15 ] && { fez=1; g "$D: dormir"; if [ "$D" = tela ]; then pmset displaysleepnow; else pmset sleepnow; fi >&3 2>&1; }
   [ "$D" = tela ] && [ -z "$acordou" ] && [ $((SECONDS-t0)) -ge 35 ] && { acordou=1; g "tela: acordar"; caffeinate -u -t 5 & }
   I=$(s debug.xefb_mux_info); g "$((SECONDS-t0)) s: ${I%% | told*}"
   case "$I" in "panel here, asked for here"*) [ $((SECONDS-t0)) -ge 3 ] && break;; esac
