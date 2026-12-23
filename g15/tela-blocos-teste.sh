@@ -5,7 +5,8 @@ set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "rode com sudo"; exit 1; }
 R=$(cd "$(dirname "$0")/.." && pwd); F=/Library/GPUBundles/nvmtl-xe/xe-live; U=${SUDO_USER:?}; T=$(mktemp -d /tmp/blocos.XXXXXX)
 K=/Library/Extensions/XeGfxAccel.kext/Contents/MacOS/XeGfxAccel   # a kext com a novidade tem de ser a instalada E a carregada
-grep -aq xeaccel_iop_xe_tile_ok "$K" && kmutil showloaded --list-only 2>/dev/null | grep -q "$(dwarfdump --uuid "$K" | awk '{print $2}')" ||
+CARREGADAS=$(kmutil showloaded --list-only 2>/dev/null || true); ID=$(dwarfdump --uuid "$K" | awk '{print $2}')
+grep -aq xeaccel_iop_xe_tile_ok "$K" && [ -n "$ID" ] && [[ "$CARREGADAS" == *"$ID"* ]] ||
   { echo "a kext carregada nao tem a novidade: instale o pacote e reinicie"; exit 1; }
 [ -f "$F" ] || { echo "falta o arquivo $F"; exit 1; }
 ANTES=$(cat "$F"); read -r N1 N2 <<<"$ANTES" || true; N2=${N2:-0}; INI=$(date '+%Y-%m-%d %H:%M:%S'); FLIP=$(sysctl -n debug.xeaccel_iop_xe_flip)
