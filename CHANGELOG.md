@@ -15,9 +15,9 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   only with the Intel picture stopped, and comes back by itself unless the change is confirmed; before a shutdown it goes back to the Intel GPU.
   Older laptops where `MXDS` means the opposite are left alone, and the firmware's own GPU setting is only read, never changed.
   A NullMoth that knows `debug.nvrmfb_mux=2` is asked to wake its GPU first, with the Intel picture still on, and if it then cannot light the panel the mux
-  comes straight back (error 8). The panel's EDID is published for it (`built-in-edid`). This order is tested against a model only.
-  NullMoth 3.4.1 does not light a panel connected after the start, so no picture on the NVIDIA side is expected yet. Run on one laptop, before that change
-  (Dell G15 5530): the panel went and came back at the first try in all five runs, two of them with the display or the whole Mac asleep in between and one with
+  comes straight back (error 8). The panel's EDID is published for it (`built-in-edid`). That part is tested against a model only: the NullMoth in use does not have the switch.
+  NullMoth 3.4.1 does not light a panel connected after the start, so no picture on the NVIDIA side is expected yet. Run on one laptop
+  (Dell G15 5530): the panel went and came back at the first try in all seven runs, two of them with the display or the whole Mac asleep in between and two with
   the mux moved to the NVIDIA GPU for 20 s; 120 Hz, self refresh and DC6 were back afterwards. Not tried: an external monitor on the NVIDIA GPU, other laptops.
   With no screen left, macOS takes about 30 s longer to go to sleep.
 - **An app can ask for the Intel GPU by its ID when it opens a video session** (VideoToolbox's preferred and required GPU, for decoding and for encoding).
