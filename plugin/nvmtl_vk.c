@@ -7767,13 +7767,15 @@ static nvmtl_gpu_clock nvmtl_clock_snapshot(void)
    host's submit and the fence wake-up (submit -> GPU start: kernel, scheduling, waits on other work; GPU start -> end;
    end -> wake), and how long the GPU sat idle between consecutive command buffers of this process */
 static pthread_mutex_t g_gp_lock = PTHREAD_MUTEX_INITIALIZER;
-static uint64_t g_gp[6]; static double g_gp_last_end;
+static uint64_t g_gp[8]; static double g_gp_last_end;   // [6] the submission's own CPU path, [7] from its end to the GPU's start
 static void nvmtl_vk_gpu_prof_note(const nvk_cmdbuf *c, double a, double b)
 {
     const double hb = (double)c->timing.host_before_ns / 1e9, ha = (double)c->timing.host_after_ns / 1e9;
     pthread_mutex_lock(&g_gp_lock);
     g_gp[0]++;
     if (a > hb) g_gp[1] += (uint64_t)((a - hb) * 1e9);
+    const double hs = (double)c->timing.host_submitted_ns / 1e9;
+    if (hs > hb) { g_gp[6] += (uint64_t)((hs - hb) * 1e9); if (a > hs) g_gp[7] += (uint64_t)((a - hs) * 1e9); }
     g_gp[2] += (uint64_t)((b - a) * 1e9);
     if (ha > b) g_gp[3] += (uint64_t)((ha - b) * 1e9);
     if (g_gp_last_end > 0 && a > g_gp_last_end && a - g_gp_last_end < 0.25) g_gp[4] += (uint64_t)((a - g_gp_last_end) * 1e9);
@@ -7781,7 +7783,7 @@ static void nvmtl_vk_gpu_prof_note(const nvk_cmdbuf *c, double a, double b)
     if ((uint64_t)((b - a) * 1e9) > g_gp[5]) g_gp[5] = (uint64_t)((b - a) * 1e9);
     pthread_mutex_unlock(&g_gp_lock);
 }
-void nvmtl_vk_gpu_prof_take(uint64_t out[6])
+void nvmtl_vk_gpu_prof_take(uint64_t out[8])
 {
     pthread_mutex_lock(&g_gp_lock);
     memcpy(out, g_gp, sizeof g_gp); memset(g_gp, 0, sizeof g_gp);
@@ -9574,6 +9576,7 @@ int nvmtl_vk_submit_begin_at(nvk_cmdbuf *c, nvmtl_inflight *f, const char *who)
        A later submit must never acquire an earlier lifetime sequence. */
     c->fx_seq = nvmtl_life_submit();
     pthread_mutex_unlock(&nvmtl_submit_mutex);
+    c->timing.host_submitted_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);   // <wtl/> the profile
     pt[4] = nvmtl_perf_now();
     for (nvmtl_address_page *pg = c->address_pages; pg; pg = pg->next) nvmtl_pl_stamp(&pg->life, c->fx_seq);
     if (pre->begun) for (nvmtl_address_page *pg = pre->cb.address_pages; pg; pg = pg->next) nvmtl_pl_stamp(&pg->life, c->fx_seq);

@@ -217,7 +217,7 @@ static void nvlog_line(const char *t) {
 enum { NVP2_DRAW, NVP2_BIND, NVP2_PASS, NVP2_ENC, NVP2_COMMIT, NVP2_WORKER, NVP2_WRAP, NVP2_ALLOC, NVP2_N };
 static const char *const g_nvp2_name[NVP2_N] = { "draw", "bind", "pass", "blit/compute", "commit", "worker", "wrap", "alloc" };
 static unsigned nvmtl_xe_live_raw(void);   // NVMTLObjects.m
-void nvmtl_vk_gpu_prof_take(uint64_t out[6]);   // nvmtl_vk.c
+void nvmtl_vk_gpu_prof_take(uint64_t out[8]);   // nvmtl_vk.c
 static _Atomic uint64_t g_nvp2_ticks[NVP2_N], g_nvp2_calls[NVP2_N], g_nvp2_commits, g_nvp2_last;
 static _Atomic int g_nvp2_lock;
 static __thread int t_nvp2_depth;
@@ -268,6 +268,15 @@ static inline nvs_scope nvs_begin(int k) { nvs_scope s = { nvp2_on() ? mach_abso
 static inline void nvs_end(nvs_scope *s) { if (s->t0) atomic_fetch_add(&g_nvs_ticks[s->k], mach_absolute_time() - s->t0); }
 #define NVSUB(kind) nvs_scope __nvs_##kind __attribute__((cleanup(nvs_end), unused)) = nvs_begin(kind)
 #define NVSUB_DO(kind, stmt) do { NVSUB(kind); stmt; } while (0)
+// The profile's lines: to the log file, or to the system log in a release plugin, which has no file for WindowServer.
+static void nvp2_say(const char *fmt, ...)
+{
+    char t[640]; va_list a; va_start(a, fmt); vsnprintf(t, sizeof t, fmt, a); va_end(a);
+#if NVMTL_RELEASE
+    if (!nvmtl_process_env_on()) { syslog(LOG_NOTICE, "NVMTL: %s", t); return; }
+#endif
+    nvlog_line(t);
+}
 static void nvp2_flush(uint64_t now)
 {
     int z = 0;
@@ -291,11 +300,12 @@ static void nvp2_flush(uint64_t now)
         for (int k = 0; k < NVS_N; k++) od += snprintf(d + od, sizeof d - (size_t)od, " %s %.1f%%", g_nvs_name[k], (double)atomic_exchange(&g_nvs_ticks[k], 0) / 1e7 / sec);
         char e[200]; int oe = 0; e[0] = 0;
         for (int k = 0; k < NVC_N; k++) oe += snprintf(e + oe, sizeof e - (size_t)oe, " %s %.0f%s", g_nvc_name[k], (double)atomic_exchange(&g_nvc[k], 0) / sec, k == NVC_RECYCLED ? ")" : "");
-        uint64_t gp[6]; nvmtl_vk_gpu_prof_take(gp);
+        uint64_t gp[8]; nvmtl_vk_gpu_prof_take(gp);
         const double gn = gp[0] ? (double)gp[0] : 1;
-        nvlog_every("%s | total %.1f%% of one core (CPU) | draw parts:%s | sets/s:%s", b, tot, d, e);
-        nvlog_every("prof gpu %.1f s: %.0f cb/s, GPU busy %.1f%% | per cb: submit->start %.2f ms, run %.2f ms, end->wake %.2f ms, GPU idle before it %.2f ms | longest run %.1f ms",
-                    sec, (double)gp[0] / sec, (double)gp[2] / 1e7 / sec, (double)gp[1] / 1e6 / gn, (double)gp[2] / 1e6 / gn,
+        nvp2_say("%s | total %.1f%% of one core (CPU)", b, tot);
+        nvp2_say("prof draw parts:%s | sets/s:%s", d, e);
+        nvp2_say("prof gpu %.1f s: %.0f cb/s, GPU busy %.1f%% | per cb: submit->start %.2f ms (CPU inside the submission %.2f, then waiting for the GPU %.2f), run %.2f ms, end->wake %.2f ms, GPU idle before it %.2f ms | longest run %.1f ms",
+                    sec, (double)gp[0] / sec, (double)gp[2] / 1e7 / sec, (double)gp[1] / 1e6 / gn, (double)gp[6] / 1e6 / gn, (double)gp[7] / 1e6 / gn, (double)gp[2] / 1e6 / gn,
                     (double)gp[3] / 1e6 / gn, (double)gp[4] / 1e6 / gn, (double)gp[5] / 1e6);
     } else { for (int k = 0; k < NVP2_N; k++) { atomic_store(&g_nvp2_ticks[k], 0); atomic_store(&g_nvp2_calls[k], 0); }
              for (int k = 0; k < NVS_N; k++) atomic_store(&g_nvs_ticks[k], 0);

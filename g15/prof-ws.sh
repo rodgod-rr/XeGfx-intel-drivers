@@ -19,6 +19,6 @@ sleep "$N"
 q=$(sysctl -n debug.xeaccel_pipe_perform)
 volta; trap - EXIT
 echo "quadros/s $(( (q-p)/N ))"
-tail -n +"$((ANTES+1))" "$L" | grep "^pid $WS NVMTL: prof" | sed 's/^pid [0-9]* NVMTL: //' | tail -6
+{ tail -n +"$((ANTES+1))" "$L" 2>/dev/null | grep "^pid $WS NVMTL: prof" || true; /usr/bin/log show --last "$((N+5))s" --style compact --predicate "processID == $WS AND eventMessage BEGINSWITH \"NVMTL: prof\"" 2>/dev/null | grep "NVMTL: prof" || true; } | sed 's/^.*NVMTL: //' | tail -6
 echo "--- outros processos (ultima linha de cada):"
 tail -n +"$((ANTES+1))" "$L" | grep "NVMTL: prof" | grep -v "^pid $WS " | awk '{p=$2; l[p]=$0} END{for(p in l) print l[p]}' | cut -c1-240

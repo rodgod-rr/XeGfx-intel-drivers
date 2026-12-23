@@ -29,7 +29,7 @@ echo "esperas pela GPU antes da troca: $(( w1-w0 )) em $(( q-p )) quadros"
 sort -n -k1 "$S" | awk '{a[NR]=$1; v+=$2; f+=$3; if ($3>fm) fm=$3} END{ if (NR) printf "troca (GPU pronta + vblank + painel): mediana %.1f ms, p90 %.1f ms | espera do vblank media %.1f ms | GPU media %d MHz, max %d (%d amostras)\n", a[int(NR/2)+1]/1000, a[int(NR*0.9)+1]/1000, v/NR/1000, f/NR, fm, NR }'
 rm -f "$S"
 echo "--- perfil do plugin no WindowServer (linhas de 5 s):"
-tail -n +"$((ANTES+1))" "$L" | grep "^pid $WS NVMTL: prof" | sed 's/^pid [0-9]* NVMTL: //' | cut -c1-400 | tail -4
+{ tail -n +"$((ANTES+1))" "$L" 2>/dev/null | grep "^pid $WS NVMTL: prof" || true; /usr/bin/log show --last "$((N+5))s" --style compact --predicate "processID == $WS AND eventMessage BEGINSWITH \"NVMTL: prof\"" 2>/dev/null | grep "NVMTL: prof" || true; } | sed 's/^.*NVMTL: //' | cut -c1-400 | tail -6
 echo "--- GPU dos outros processos (ultima linha 'prof gpu' de cada log do plugin alterado no ultimo minuto):"
 for f in $(find /tmp /private/var/folders /Users/*/Library/Containers -name nvmtl.log -mmin -1 2>/dev/null); do
   grep "NVMTL: prof gpu" "$f" | grep -v "^pid $WS " | awk '{l[$2]=$0} END{for (p in l) print l[p]}' | while read -r ln; do
