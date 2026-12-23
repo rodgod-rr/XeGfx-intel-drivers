@@ -431,7 +431,8 @@ static void nvmtl_hz_slot_bound(nvk_cmdbuf *c, nvmtl_bindtable *t, uint32_t set,
 int nvmtl_hz_bind_texture(nvk_cmdbuf *c, const nvk_image *im, int untracked, uint32_t set, uint32_t index, void *view)
 { nvmtl_hz_pend_res(c, im, 2, untracked != 0); int r = nvmtl_vk_bind_texture_view(c, set, index, view); nvmtl_hz_pend_clear(c); return r; }
 int nvmtl_hz_bind_storage(nvk_cmdbuf *c, const nvk_image *im, int untracked, uint32_t set, uint32_t index, void *view)
-{ nvmtl_hz_pend_res(c, im, 2, untracked != 0); int r = nvmtl_vk_bind_storage_view(c, set, index, view); nvmtl_hz_pend_clear(c); return r; }
+{ if (view && nvmtl_dup_on()) nvmtl_dup_write(c, (nvk_image *)im, NULL, 0, 0);   // <wtl/>
+  nvmtl_hz_pend_res(c, im, 2, untracked != 0); int r = nvmtl_vk_bind_storage_view(c, set, index, view); nvmtl_hz_pend_clear(c); return r; }
 int nvmtl_hz_bind_texel(nvk_cmdbuf *c, const nvk_image *im, int untracked, uint32_t set, uint32_t index, void *view, int storage)
 { nvmtl_hz_pend_res(c, im, 2, untracked != 0); int r = nvmtl_vk_bind_texel_view(c, set, index, view, storage); nvmtl_hz_pend_clear(c); return r; }
 // nvmtl_vk_bind_buffer itself names the buffer (any caller); this only says whether it is untracked.

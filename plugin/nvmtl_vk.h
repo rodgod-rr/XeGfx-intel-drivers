@@ -36,6 +36,7 @@ typedef struct { void *img; void *mem; void *view; uint32_t w, h; size_t alloc; 
                  uint8_t ccs;    /* <wtl> made with a format list so that ANV compresses it (nvmtl_ccs_formats) </wtl> */
                  uint8_t linear; /* a linear image over a buffer (IOSurface pages) */
                  uint64_t fc_cb; uint32_t fc_wrote, fc_w, fc_h; float fc_col[4];   /* nvmtl_pclr_*: cleared whole to fc_col in command buffer fc_cb, only fc_w x fc_h drawn since */
+                 uint64_t cid[2]; uint32_t cid_ep, cid_seed; const void *cid_surf;   /* <wtl> what it holds (nvmtl_dup.h, diagnosis only) </wtl> */
                  uint8_t hz_ut; } nvk_image;   /* hazard model: 0 not yet known, 1 tracked, 2 untracked (Metal hazardTrackingMode) */
 #define NVMTL_NVAR 16
 #define NVMTL_NVAR_MAX 4096
@@ -125,6 +126,7 @@ typedef struct { void *cb; void *fb; void *pool; void *dset[2]; void *depth_view
                  struct nvmtl_cov *cov; uint8_t cov_lines;   /* <wtl> covered layers (nvmtl_cov_*) </wtl> */
                  void *bmem[192]; unsigned nbmem;   /* <wtl> use list, checking only: what the buffers and textures bound live in (nvmtl_vk_use_list) </wtl> */
                  /* passtime extras: draws, colour 0 (1 load, 2 linear memory), and a pipeline statistics pool for shaded pixels */
+                 uint64_t pt_id[128][2]; void *dup;   /* <wtl/> nvmtl_dup.h */
                  uint32_t pt_draws[128], pt_btw[128][4]; uint8_t pt_kind[128]; void *pt_spool; uint8_t pt_px;
                  /* NVMTL_DISPATCH_TIME: per-dispatch timestamps, allocated on first use */
                  void *dt_pool; unsigned dt_n; struct nvmtl_dt_rec *dt;
@@ -422,6 +424,15 @@ typedef struct { nvk_image *col[NVMTL_NCOL]; void *colview[NVMTL_NCOL]; uint32_t
     uint32_t ds_level, ds_layer;
     uint32_t colfmt[NVMTL_NCOL], resfmt[NVMTL_NCOL];
     uint32_t col_level[NVMTL_NCOL], col_layer[NVMTL_NCOL];  } nvk_pass;
+// <wtl> nvmtl_dup.h: which passes draw again what an earlier one had drawn (diagnosis only)
+#define NVMTL_DUP_TEX 8
+#define NVMTL_DUP_SPAN 12
+enum { NVMTL_DUP_PASS, NVMTL_DUP_DRAW, NVMTL_DUP_WRITE };
+typedef struct { uint8_t kind, is32, whole; uint16_t pass; uint32_t count, stride; int32_t base; uint64_t key, vmax, vmask[2]; nvk_image *dst, *tex[NVMTL_DUP_TEX];
+                 const uint8_t *idx, *vtx, *sp[NVMTL_DUP_SPAN]; uint32_t sn[NVMTL_DUP_SPAN]; } nvmtl_dup_rec;
+int nvmtl_dup_on(void); uint64_t nvmtl_dup_mix(uint64_t h, const void *p, size_t n); nvmtl_dup_rec *nvmtl_dup_add(nvk_cmdbuf *c, int kind); void nvmtl_dup_forget(nvk_image *i);
+void nvmtl_dup_write(nvk_cmdbuf *c, nvk_image *dst, nvk_image *src, uint64_t key, int whole); void nvmtl_dup_pass(nvk_cmdbuf *c, const nvk_pass *ps);
+// </wtl>
 typedef struct { uint32_t ncol, cfmts[NVMTL_NCOL], has_depth, dfmt, samples, view_mask; } nvk_rtsig;
 /* the most views one multiview pass can run on this device; 0 when vertex amplification is off or the device cannot do it */
 uint32_t nvmtl_vk_multiview_views(void);

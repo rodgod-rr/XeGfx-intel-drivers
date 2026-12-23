@@ -8241,6 +8241,7 @@ int nvmtl_vk_cmd_begin_pass(nvk_cmdbuf *c, const nvk_pass *ps, nvk_pipeline *p)
               c->pt_draws[c->pt_n] = 0;
               { const uint32_t bt[4] = { c->pb_copies, c->pb_kpx, c->pb_disp, c->pb_bars }; memcpy(c->pt_btw[c->pt_n], bt, sizeof bt); c->pb_copies = c->pb_kpx = c->pb_disp = c->pb_bars = 0; }
               c->pt_kind[c->pt_n] = (uint8_t)(((ps->load & NVMTL_LOAD_COLOUR(0)) ? 1 : 0) | (ncol && ps->col[0] && ps->col[0]->linear ? 2 : 0));
+              nvmtl_dup_pass(c, ps);
               if (!c->pt_n) c->pt_px = 0;
               if (!c->pt_n && nvmtl_pt_pixels()) {   // for the whole command buffer: every pass gets a query, so all are available
                   VkQueryPoolCreateInfo si = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, NULL, 0, VK_QUERY_TYPE_PIPELINE_STATISTICS, 128, VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT };
@@ -8639,6 +8640,7 @@ static void nvmtl_vk_zero_dummies(void)
 
 int nvmtl_vk_cmd_clear_image(nvk_cmdbuf *c, nvk_image *img, const float clear[4])
 {
+    if (nvmtl_dup_on()) nvmtl_dup_write(c, img, NULL, nvmtl_dup_mix(7, clear, 16), 1);   // <wtl/>
     VkImageSubresourceRange range = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
     VkImageMemoryBarrier toDst = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
         0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -8917,6 +8919,8 @@ int nvmtl_pt_armed(void)
     return g_pt_left > 0;
 }
 
+#include <IOSurface/IOSurface.h>
+#include "nvmtl_dup.h"
 // <wtl> Covered layers. While a window is animated, WindowServer paints it whole into one image for every new frame of it: for Safari,
 // six window-sized layers and then the page tiles, and the sixth is opaque, so the five below it are never seen. The vertices may
 // still change until the commit, so a large rectangle is recorded as an indirect draw, and right before the submission the instance
@@ -9028,7 +9032,7 @@ void nvmtl_vk_cmd_end_render(nvk_cmdbuf *c) {
 
 static void nvmtl_cmd_retire(nvk_cmdbuf *c)
 {
-    nvmtl_fcopy_release(c); nvmtl_lsh_release(c); nvmtl_cov_release(c);
+    nvmtl_fcopy_release(c); nvmtl_lsh_release(c); nvmtl_cov_release(c); nvmtl_dup_release(c);
     nvmtl_counter_retire(c);
     nvmtl_vk_cmd_retire_occlusion(c);
     if (c->timing_pool) {
@@ -9280,7 +9284,7 @@ int nvmtl_vk_submit_begin_at(nvk_cmdbuf *c, nvmtl_inflight *f, const char *who)
                                VK_ACCESS_HOST_READ_BIT | VK_ACCESS_MEMORY_READ_BIT };
         pvkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &hb, 0, NULL, 0, NULL);
     }
-    nvmtl_cov_resolve(c);   // <wtl/>
+    nvmtl_cov_resolve(c); nvmtl_dup_resolve(c);   // <wtl/>
     VkResult result = pvkEndCommandBuffer(c->cb);
     const uint64_t sB = nvmtl_perf_now();
     if (result != VK_SUCCESS) { nvmtl_cmd_retire(c); return -1; }
@@ -9449,10 +9453,10 @@ int nvmtl_vk_submit_finish(nvmtl_inflight *f)
             for (unsigned i = 0; pf && i < n; i++) {
                 const double gpu = (double)((r[2 * i + 1] - r[2 * i]) & mask) * us;
                 const double gap = i ? (double)((r[2 * i] - r[2 * i - 1]) & mask) * us : 0.0;
-                fprintf(pf, "cb %llu pass %u %ux%u fmt %u gpu_us %.1f gap_us %.1f fs %08x %08x %08x %08x draws %u load %u linear %u px %lld at_us %.1f btw copies %u kpx %u disp %u bars %u\n", (unsigned long long)seq, i, c->pt_w[i], c->pt_h[i], c->pt_f[i], gpu, gap,
+                fprintf(pf, "cb %llu pass %u %ux%u fmt %u gpu_us %.1f gap_us %.1f fs %08x %08x %08x %08x draws %u load %u linear %u px %lld at_us %.1f btw copies %u kpx %u disp %u bars %u id %016llx %016llx\n", (unsigned long long)seq, i, c->pt_w[i], c->pt_h[i], c->pt_f[i], gpu, gap,
                         c->pt_fs[i][0], c->pt_fs[i][1], c->pt_fs[i][2], c->pt_fs[i][3], c->pt_draws[i], c->pt_kind[i] & 1u, (c->pt_kind[i] >> 1) & 1u,
                         havepx ? (long long)px[i] : -1ll, (double)(r[2 * i] & mask) * us,   // at_us: the GPU clock, wraps with the timestamp
-                        c->pt_btw[i][0], c->pt_btw[i][1], c->pt_btw[i][2], c->pt_btw[i][3]);   // recorded between the pass before and this one
+                        c->pt_btw[i][0], c->pt_btw[i][1], c->pt_btw[i][2], c->pt_btw[i][3], (unsigned long long)c->pt_id[i][0], (unsigned long long)c->pt_id[i][1]);   // recorded between the pass before and this one
             }
             if (pf) fflush(pf);
         }
@@ -10048,6 +10052,7 @@ static int nvmtl_copy_into_multisample(const char *who, const nvk_image *img)
 }
 int nvmtl_vk_image_write_host(nvk_queue *q, nvk_image *img, void *base, size_t row_bytes, size_t bytes, nvk_buffer *cache)
 {
+    nvmtl_dup_forget(img);   // <wtl/>
     if (nvmtl_copy_into_multisample("image_write_host", img)) return -1;
     const size_t bpp = img->bpp ? img->bpp : 4;
     // bufferRowLength counts texels, so the row pitch has to be a whole number of them
@@ -10096,6 +10101,7 @@ static int nvmtl_async_surface_upload(void)
 }
 int nvmtl_vk_image_write(nvk_queue *q, nvk_image *img, const void *src, size_t row_bytes)
 {
+    nvmtl_dup_forget(img);   // <wtl/>
     if (nvmtl_copy_into_multisample("image_write", img)) return -1;
     if (nvmtl_async_surface_upload() && img->bw <= 1 && img->bh <= 1 && (img->layers ? img->layers : 1) == 1) {
         g_up_force_async = 1;
@@ -10252,6 +10258,7 @@ int nvmtl_vk_surface_host_import(void *base, size_t alloc, nvk_buffer *out)
 // to_image: buffer -> image (surface-in), else image -> buffer (surface-out); off/row_bytes locate the plane in hb
 int nvmtl_vk_image_xfer_host(nvk_queue *q, nvk_image *img, nvk_buffer *hb, size_t off, size_t row_bytes, int to_image)
 {
+    if (to_image) nvmtl_dup_forget(img);   // <wtl/>
     const size_t bpp = img->bpp ? img->bpp : 4;
     if (!hb->buf || img->bw > 1 || img->bh > 1 || (img->layers ? img->layers : 1) != 1 || !img->w || !img->h
         || row_bytes % bpp || row_bytes < (size_t)img->w * bpp
@@ -10396,6 +10403,7 @@ int nvmtl_vk_image_write_region_level(nvk_queue *q, nvk_image *img, const void *
 int nvmtl_vk_image_write_region_level_layer(nvk_queue *q, nvk_image *img, const void *src, size_t row_bytes,
                                       uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t level, uint32_t layer)
 {
+    nvmtl_dup_forget(img);   // <wtl/>
     if (nvmtl_copy_into_multisample("image_write_region", img)) return -1;
     if (layer >= (img->layers ? img->layers : 1)) { nvlog("image_write_region: layer %u — this image has %u", layer, img->layers ? img->layers : 1); return -1; }
     { const uint32_t lw = img->w >> level ? img->w >> level : 1, lh = img->h >> level ? img->h >> level : 1;
@@ -11708,6 +11716,7 @@ int nvmtl_vk_cmd_copy_buffer_to_image_layer(nvk_cmdbuf *c, nvk_buffer *b, size_t
 int nvmtl_vk_cmd_copy_buffer_to_image_level_layer(nvk_cmdbuf *c, nvk_buffer *b, size_t off, uint32_t row_bytes,
                                   nvk_image *img, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t level, uint32_t layer)
 {
+    if (nvmtl_dup_on()) nvmtl_dup_write(c, img, NULL, 0, 0);   // <wtl/>
     // A texture with no VkImage reached here from RealityKit's texture setup (Logic Pro, Dolby Atmos mixer): the layout
     // barrier below handed NVK a null image and the app crashed in nvk_CmdPipelineBarrier2 (read at 0x520). Refuse the
     // copy and name the texture, so the path that left it without an image can be found from the log.
@@ -12524,6 +12533,7 @@ int nvmtl_vk_cmd_copy_image_sub3(nvk_cmdbuf *c, nvk_image *src, uint32_t sl, uin
                                  nvk_image *dst, uint32_t dl, uint32_t ds, uint32_t dx, uint32_t dy, uint32_t dz,
                                  uint32_t w, uint32_t h, uint32_t depth)
 {
+    if (nvmtl_dup_on()) { const uint32_t k_[12] = { sl, ss, sx, sy, sz, dl, ds, dx, dy, w, h, depth }; nvmtl_dup_write(c, dst, src, nvmtl_dup_mix(3, k_, sizeof k_), dst && !dx && !dy && w >= dst->w && h >= dst->h); }   // <wtl/>
     if (!depth) depth = 1;
     const int s3 = src && src->mtl_type == 7, d3 = dst && dst->mtl_type == 7;
     /* Two formats join when vkCmdCopyImage accepts them (nvmtl_copy_compat.h): the same texel size, or the same BC class.
@@ -12846,6 +12856,7 @@ int nvmtl_vk_cmd_dlss_fg(nvk_cmdbuf *c, void **feature, const nvmtl_vk_dlss_fg_a
 }
 int nvmtl_vk_cmd_blit_image_2d(nvk_cmdbuf *c, nvk_image *src, nvk_image *dst, uint32_t w, uint32_t h)
 {
+    if (nvmtl_dup_on()) nvmtl_dup_write(c, dst, src, 5, 0);   // <wtl/>
     if (!c || !src || !dst || !src->img || !dst->img || !w || !h || w > src->w || h > src->h || w > dst->w || h > dst->h
         || (src->samples ? src->samples : 1) > 1 || (dst->samples ? dst->samples : 1) > 1) {
         nvlog("blit_image_2d: refused (%ux%u, VkFormat %u -> %u)", w, h, src ? src->fmt : 0, dst ? dst->fmt : 0);
@@ -12965,6 +12976,7 @@ void nvmtl_vk_pipeline_destroy(nvk_pipeline *p)
 int nvmtl_vk_cmd_blit_convert(nvk_cmdbuf *c, nvk_image *src, uint32_t sl, uint32_t ss, uint32_t sx, uint32_t sy,
                               nvk_image *dst, uint32_t dl, uint32_t ds, uint32_t dx, uint32_t dy, uint32_t w, uint32_t h)
 {
+    if (nvmtl_dup_on()) nvmtl_dup_write(c, dst, NULL, 0, 0);   // <wtl/>
     if (!c || !src || !dst || !src->img || !dst->img || !w || !h) return -1;
     nvmtl_vk_cmd_barrier(c);
     img_to(c, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT,

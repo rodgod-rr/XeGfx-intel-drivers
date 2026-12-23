@@ -337,7 +337,7 @@ NSUInteger nvmtl_air_max_tg(NVMTLFunction *fn);
 BOOL nvmtl_air_grid_only(NVMTLFunction *fn);
 // _gridOnly: 0 not yet asked, 1 the kernel's result does not depend on its threadgroup shape, -1 it may
 @interface NVMTLComputePipelineState () { @public int8_t _gridOnly; } @end
-@interface NVMTLRenderCommandEncoder () { @public NSString *_label; } @end
+@interface NVMTLRenderCommandEncoder () { @public NSString *_label; __unsafe_unretained NVMTLTexture *_dupTex[NVMTL_DUP_TEX]; } @end   // <wtl/> _dupTex: nvmtl_dup.h
 @interface NVMTLRenderCommandEncoder () { @public BOOL _dbOn; float _dbLo, _dbHi; } @end   // setDepthTestMinBound:maxBound:
 @interface NVMTLRenderCommandEncoder () { @public uint32_t _vstride[NVMTL_NVIN]; uint32_t _vstrideSet; } @end
 @interface NVMTLTexture () { @public uint32_t _y422; NSMutableData *_y422Raw; BOOL _y422GpuWritten; IOSurfaceRef _y422Surf; NSUInteger _y422Plane; uint32_t _y422Seed; BOOL _y422Synced; }

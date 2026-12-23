@@ -4747,6 +4747,7 @@ static NVMTLBuffer *nvmtl_bytes_ring(NVMTLCommandBuffer *cb, NSUInteger len, siz
                if (nvmtl_self_live_on()) _cb->_c.self_live = 1;
                _cb->_c.self_tex = 1; if (!nvmtl_self_live_on()) nvmtl_self_snap(_target->_parent ?: _target, YES); }
     }
+    if (i < NVMTL_DUP_TEX) _dupTex[i] = nt;   // <wtl/>
     { NVMTLTexture *rt = nt->_parent ? nt->_parent : nt; nvtrace("FTEX[%lu] %ux%u surf %u view %d", (unsigned long)i, [nt nvi]->w, [nt nvi]->h,
         rt->_surf ? (unsigned)IOSurfaceGetID(rt->_surf) : 0u, nt->_parent != nil); }
     if (nt->_tbView) nvmtl_hz_bind_texel(&_cb->_c, [nt nvi], nvmtl_hz_untracked_tex(nt), NVMTL_SET_FRAGMENT, (uint32_t)i, nt->_tbView, nt->_tbStorage);
@@ -4789,9 +4790,35 @@ static NVMTLBuffer *nvmtl_bytes_ring(NVMTLCommandBuffer *cb, NSUInteger len, siz
         nvlog_raw("%s", line);
     }
 }
+// <wtl> What this draw is made of, for the count of repeated passes (nvmtl_dup.h); nothing is recorded unless a profile asked for it.
+- (void)nvmtlDupDraw:(NSUInteger)count start:(NSUInteger)start index:(NVMTLBuffer *)ib offset:(NSUInteger)off is32:(BOOL)is32 base:(NSInteger)base instances:(NSUInteger)inst {
+    nvmtl_dup_rec *r = nvmtl_dup_add(&_cb->_c, NVMTL_DUP_DRAW); if (!r) return;
+    const uint64_t k[4] = { (uint64_t)(uintptr_t)_ps->_p.pipe, count, inst, ib ? 0 : start }; uint64_t h = 1469598103934665603ull;
+    for (int i = 0; i < 4; i++) h = (h ^ k[i]) * 1099511628211ull;
+    if (_hasVP) for (int i = 0; i < 6; i++) { uint32_t w = 0; const float f = (float)_vp[i]; memcpy(&w, &f, 4); h = (h ^ w) * 1099511628211ull; }
+    if (_hasSC) for (int i = 0; i < 4; i++) h = (h ^ (uint64_t)_sc[i]) * 1099511628211ull;
+    r->key = h; r->count = (uint32_t)count; r->base = (int32_t)(ib ? base : (NSInteger)start); r->is32 = is32;
+    MTLVertexDescriptor *vd = _ps->_descriptor.vertexDescriptor; int stream = -1, n = 0; BOOL tex = NO; for (int i = 0; i < NVMTL_DUP_TEX; i++) tex |= _dupTex[i] != nil;
+    if (ib) { const uint8_t *p = [ib contents]; if (p && off + count * (is32 ? 4 : 2) <= ib->_b.size) r->idx = p + off; }
+    for (int i = 0; vd && i < 31 && stream < 0; i++) if (vd.attributes[i].format != MTLVertexFormatInvalid) stream = (int)vd.attributes[i].bufferIndex;
+    for (int set = 0; set < 2; set++) for (int i = 0; i < NVMTL_NBUFAT; i++) {
+        NVMTLBuffer *b = set ? _fbufAt[i] : _vbufAt[i]; const NSUInteger o = set ? _fbufOff[i] : _vbufOff[i]; if (!b || o >= b->_b.size) continue;
+        const uint8_t *p = (b->_ropt & MTLResourceStorageModePrivate) ? NULL : [b contents];
+        if (!set && i == stream && p) { r->vtx = p + o; r->vmax = b->_b.size - o; r->stride = (uint32_t)vd.layouts[i].stride; if (!r->stride) r->vtx = NULL;
+            for (int a = 0; a < 31; a++) { MTLVertexAttributeDescriptor *ad = vd.attributes[a]; if (ad.format == MTLVertexFormatInvalid || (int)ad.bufferIndex != stream) continue;
+                const NSUInteger f = ad.format, sz = f >= 28 && f <= 31 ? 4 * (f - 27) : f >= 32 && f <= 39 ? 4 * ((f - 32) % 4 + 1) : f >= 25 && f <= 27 ? 2 * (f - 23) : (f >= 16 && f <= 24) ? 2 * ((f - 16) % 3 + 2) : 4;
+                for (NSUInteger w = ad.offset / 4; w < (ad.offset + sz + 3) / 4 && w < 64; w++) { if (a != 2) r->vmask[0] |= 1ull << w; if (a != 2 || tex) r->vmask[1] |= 1ull << w; } }
+            continue; }
+        if (!p) { r->key = (r->key ^ (uintptr_t)(__bridge void *)b ^ o) * 1099511628211ull; continue; }
+        if (n < NVMTL_DUP_SPAN) { r->sp[n] = p + o; r->sn[n++] = (uint32_t)MIN((NSUInteger)256, b->_b.size - o); } }
+    for (int i = 0; i < NVMTL_DUP_TEX; i++) if (_dupTex[i]) { NVMTLTexture *t = _dupTex[i]->_parent ?: _dupTex[i]; nvk_image *im = [t nvi]; im->cid_surf = t->_surf; r->tex[i] = im; }
+    if (_target) { NVMTLTexture *t = _target->_parent ?: _target; [t nvi]->cid_surf = t->_surf; }
+}
+// </wtl>
 - (void)drawPrimitives:(MTLPrimitiveType)type vertexStart:(NSUInteger)start vertexCount:(NSUInteger)count
          instanceCount:(NSUInteger)instances baseInstance:(NSUInteger)baseInstance { NVPROF(NVP2_DRAW);
     if (!_begun) { nvlog("encoder: draw with no pipeline set"); return; }
+    if (nvmtl_dup_on()) [self nvmtlDupDraw:count start:start index:nil offset:0 is32:NO base:0 instances:instances];   // <wtl/>
     [self nvmtlXePassDraw:count];
     if (![self nvmtlBindSamplerPipeline]) return;
     nvtrace("DRAW type %u | vs %s | fs %s | blend %s", (unsigned)type, _ps ? _ps->_vname.UTF8String : "-", _ps ? _ps->_fname.UTF8String : "-", _ps ? _ps->_blend.UTF8String : "-");
@@ -5246,6 +5273,7 @@ static uint8_t nvmtl_cov_pipeline(NVMTLRenderPipelineState *p) {
     [self nvmtlXePassDraw:count];
     NVMTLBuffer *b = (NVMTLBuffer *)ib;
     if (!b) { nvlog("drawIndexedPrimitives with no index buffer"); return; }
+    if (nvmtl_dup_on()) [self nvmtlDupDraw:count start:0 index:b offset:off is32:it == MTLIndexTypeUInt32 base:baseVertex instances:instances];   // <wtl/>
     nvmtl_retain_resource(_cb, b);
     if (nvmtl_hz_mode() && !nvmtl_hz_untracked_buf(b)) nvmtl_hz_declare_buffer(&_cb->_c, &b->_b, 0, 1);
     if (![self nvmtlBindSamplerPipeline]) return;

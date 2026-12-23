@@ -68,3 +68,4 @@ for f in ("parado", "entrar", "sair"):
                  sum(px) / max(len(px), 1) / (a * b), "carrega" if tipo[0] else "limpa  ", "linear" if tipo[1] else "comum ")
         print("%5.1f%% | %5.2f ms cada | %5.2f por envio | %-9s |%s %s" % (100 * sum(t) / g, sum(t) / len(t), len(t) / n, tam, ex, " + ".join(nome.get(x, x) for x in fs) or "(limpeza)"))
 P
+echo; echo "=== passadas que refazem uma imagem ja feita (precisa do plugin de diagnostico, com nvmtl_dup.h)"; python3 -I "$R/g15/medir/repetidas.py" "$B" || true
