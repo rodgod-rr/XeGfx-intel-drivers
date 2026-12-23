@@ -1125,8 +1125,11 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         int mode() { return f->fMuxAcpi.mode(); }
         bool turn(int to) { return f->fMuxAcpi.turn(to); }
         void wait(uint32_t ms) { IOSleep(ms); }
-        // a NullMoth with this sysctl treats the built-in panel as unplugged (1) or lights it again (0); others are not told
-        bool other(bool takes) { int v = takes ? 0 : 1; return !sysctlbyname("debug.nvrmfb_mux", nullptr, nullptr, &v, sizeof v); }
+        // a NullMoth with this sysctl lights the built-in panel (0) or lets it go (1), and one that also knows 2 (get ready)
+        // returns only when that is done, or could not be; others are not told
+        bool tellNv(int v) { return !sysctlbyname("debug.nvrmfb_mux", nullptr, nullptr, &v, sizeof v); }
+        bool prepare() { return tellNv(2); }
+        bool other(bool takes) { return tellNv(takes ? 0 : 1); }
     };
     XifbMuxAcpi fMuxAcpi; bool fMuxLooked = false; uint32_t fMuxRetry = 0;
     void muxLook() {   // read only
@@ -2320,6 +2323,7 @@ public:
                     wmLatency();
                     if (xifbReadEdid(fEdid, &fEdidLen)) {
                         xifbSizeMm(fEdid, fEdidLen, &fMmW, &fMmH);
+                        setProperty("built-in-edid", fEdid, (unsigned)fEdidLen);   // for the other GPU's driver of a laptop with a display mux
                         XIFBLOG("EDID %d B, maker %02x%02x product %02x%02x, %ux%u mm", fEdidLen, fEdid[8], fEdid[9], fEdid[11],
                                 fEdid[10], fMmW, fMmH);
                     }
