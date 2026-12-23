@@ -4,6 +4,8 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 ## Unreleased (test version: v0.2.2-beta.1)
 
+**After updating:** the shaders are compiled again, so the first start and the first use of each app can be slow. This is normal.
+
 - **XeGfx Setup can sign the driver with a key made on the Mac, for running with AMFI on** ([#10](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/10)).
   It uses AMFIAnchor by b00t0x and rcodesign, both inside the app, and works only on a test EFI. `amfi_get_out_of_my_way` is taken out by the app, once
   AMFIAnchor accepts the key and every installed driver has a certificate. On the G15, started from a USB stick with AMFI on, macOS trusted a program signed with the key. **Installing the driver signed with it, and taking the
@@ -93,6 +95,8 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 ## rodgod-rr 0.2.1-2, memoji fix (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
 
+**After updating:** the shaders are compiled again, so the first start and the first use of each app can be slow. This is normal.
+
 - **Memoji thumbnails without a head.** In the Memoji editor of macOS 26, many thumbnails showed only eyes, mouth and hair. The plugin came from
   the NVIDIA driver and kept two copies of every Managed buffer, one for the CPU and one for the GPU, joined by the ranges an app reports as
   changed. Apple's VFX does not report the 64 bytes that place each mesh. That usually went unseen, because our upload covers everything between the first and the last
@@ -104,6 +108,8 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 - XeGfx Setup accepts versions like 0.2.1-2. **The app from 0.2.1 does not**: it says that GitHub's answer was not as expected. Download the new app once.
 
 ## rodgod-rr 0.2.1 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
+
+**After updating:** the shaders are compiled again, so the first start and the first use of each app can be slow. This is normal.
 
 0.2.0 was withdrawn the day it came out: it had everything below but the second Memoji fix (expressions and hair layers).
 
