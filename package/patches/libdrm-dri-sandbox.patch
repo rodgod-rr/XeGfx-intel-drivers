@@ -1,5 +1,5 @@
 diff --git a/xf86drm.c b/xf86drm.c
-index 91320c5f..bb0c1fb1 100644
+index 91320c5..bb0c1fb 100644
 --- a/xf86drm.c
 +++ b/xf86drm.c
 @@ -60,6 +60,8 @@
@@ -231,7 +231,7 @@ index 91320c5f..bb0c1fb1 100644
      if (devices != NULL)
          return MIN2(device_count, max_devices);
 diff --git a/xf86drm_xegfx.c b/xf86drm_xegfx.c
-index 040c5f74..0333ecbf 100644
+index 040c5f7..7c4efee 100644
 --- a/xf86drm_xegfx.c
 +++ b/xf86drm_xegfx.c
 @@ -16,11 +16,16 @@
@@ -339,7 +339,7 @@ index 040c5f74..0333ecbf 100644
          errno = (int)out;
          return -1;
      }
-@@ -127,16 +194,140 @@ drm_public int drmXeGfxRawIoctl(int fd, unsigned long request, void *arg)
+@@ -127,16 +194,154 @@ drm_public int drmXeGfxRawIoctl(int fd, unsigned long request, void *arg)
      return ret;
  }
  
@@ -446,6 +446,20 @@ index 040c5f74..0333ecbf 100644
          fd = open(path, (flags & ~O_ACCMODE) | O_RDONLY);
 +    if (fd < 0 && (errno == EPERM || errno == EACCES))
 +        fd = nodeless_open(path, flags, errno);
++    /* An app may be allowed to open any file and still be refused every ioctl on the node (GarageBand: the
++     * temporary-exception for "/", 22/12): such a descriptor is useless, so open with no node as well. */
++    if (fd >= 0 && vfd_minor(fd) < 0) {
++        struct drm_version v = { 0 };
++        int saved = errno;
++
++        if (drmXeGfxRawIoctl(fd, DRM_IOCTL_VERSION, &v) != 0 && (errno == EPERM || errno == EACCES)) {
++            const int err = errno;
++
++            close(fd);
++            return nodeless_open(path, flags, err);
++        }
++        errno = saved;
++    }
      return fd;
  }
  
@@ -481,7 +495,7 @@ index 040c5f74..0333ecbf 100644
  #define raw_ioctl drmXeGfxRawIoctl
  
  static void syncobj_destroy(int drm_fd, uint32_t h)
-@@ -150,7 +341,8 @@ static int still_ours(const struct xg_efd *e)
+@@ -150,7 +355,8 @@ static int still_ours(const struct xg_efd *e)
  {
      struct stat st;
  
@@ -491,7 +505,7 @@ index 040c5f74..0333ecbf 100644
  }
  
  /* with xg_lock held: forget entry i, and its syncobj */
-@@ -161,27 +353,41 @@ static void drop(int i)
+@@ -161,27 +367,41 @@ static void drop(int i)
      xg_tab[i] = xg_tab[--xg_n];
  }
  
@@ -541,7 +555,7 @@ index 040c5f74..0333ecbf 100644
      if (xg_n == xg_cap) {
          int cap = xg_cap ? 2 * xg_cap : 64;
 diff --git a/xf86drm_xegfx.h b/xf86drm_xegfx.h
-index de3979c4..3fd95ae4 100644
+index de3979c..3fd95ae 100644
 --- a/xf86drm_xegfx.h
 +++ b/xf86drm_xegfx.h
 @@ -11,5 +11,8 @@ int drmXeGfxIoctl(int fd, unsigned long request, void *arg, int *ret);
