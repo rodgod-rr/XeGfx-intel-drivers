@@ -8,7 +8,9 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   runs). The display surface is linear, and a frame of a window animation paints it in 5 to 10 passes. With the switch, those passes and the blurs
   that read them share one tiled image, and only the area that changed is copied back. On the bench, frames of this kind take 40 to 60% less time and
   every image is identical, also with random mixes of reads, blits and clears in the middle. It is used only while recent frames would have gained,
-  since a frame with a single pass costs more this way. Not yet run in WindowServer.
+  since a frame with a single pass costs more this way. First run in WindowServer: it entered only 46 of 1495 frames, because WindowServer reads the
+  screen inside the pass that paints it, and that read needed the surface itself. That read now uses the tiled image as well (a bench frame of this
+  kind: 6 ms of GPU time down to 2, identical image). Not yet run in WindowServer with this change.
 - **A shader function could stay missing for good.** The first time a library is seen, its functions are listed in a record on disk. If one of them
   could not be read at that moment, the incomplete record was kept, and in every later process that function did not exist: its draws came out with
   no fragment shader, or an app could not find its kernel. Incomplete records are no longer stored, and the old ones are ignored. Found on the test bench; no

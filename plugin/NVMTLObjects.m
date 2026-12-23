@@ -4472,6 +4472,7 @@ static BOOL nvmtl_pixel_sampler_update(NSMutableDictionary *states, NSString *in
     uint32_t keep = _pass.load; _pass.load = load;
     int rc = nvmtl_vk_cmd_begin_pass(&_cb->_c, &_pass, &_ps->_p);
     _pass.load = keep;
+    if (!rc) [self nvmtlScreenRebind];   // <wtl/>
     return rc == 0;
 }
 - (void)nvmtlApplyDepthStencil {
@@ -4615,6 +4616,7 @@ static MTLPixelFormat nvmtl_swizzle_twin_mtl(MTLPixelFormat f) { return (MTLPixe
         if (_hasVP) nvmtl_vk_cmd_set_viewport(&_cb->_c, _vp[0], _vp[1], _vp[2], _vp[3], _vp[4], _vp[5]);
         if (_hasSC) nvmtl_vk_cmd_set_scissor(&_cb->_c, (int32_t)_sc[0], (int32_t)_sc[1], _sc[2], _sc[3]);
         [self nvmtlApplyDepthStencil];
+        [self nvmtlScreenRebind];   // <wtl/>
     } else if (!nvmtl_vk_pipeline_compatible(&_passSig, &p->_p)) {
         static int said; if (said++ < 8) nvlog("G12 setRenderPipelineState: pipeline (fmt %u depth %d) does NOT match the pass in progress "
             "(fmt %u depth %d) — NOT bound, the earlier pipeline keeps drawing", p->_p.cfmt, p->_p.has_depth, _passFmt, _passDepth);
@@ -4695,18 +4697,35 @@ static NVMTLBuffer *nvmtl_bytes_ring(NVMTLCommandBuffer *cb, NSUInteger len, siz
 - (void)setFragmentBytes:(const void *)b length:(NSUInteger)l atIndex:(NSUInteger)i { NVPROF(NVP2_BIND); [self nvmtlBindBytes:b length:l atIndex:i set:NVMTL_SET_FRAGMENT]; }
 // <wtl> A shader is to read the surface whose stand-in is in use: the image to bind instead, or NULL when there is none. Its own target, or a view the
 // stand-in has no equal of, needs the surface itself: an open pass is ended and begun again, and what was drawn is copied back in between.
-- (nvk_image *)nvmtlScreenRead:(NVMTLTexture *)nt {
+// A fragment shader reading its own target reads the stand-in too, behind the barrier before each draw it has for the surface (nvmtl_self_live_on):
+// 499 of 500 frames of a full-screen animation that would gain were kept out by that read. slot: the fragment index, -1 for a vertex texture.
+- (nvk_image *)nvmtlScreenRead:(NVMTLTexture *)nt slot:(NSInteger)slot {
     nvk_cmdbuf *c = &_cb->_c; NVMTLTexture *r = nt->_parent ?: nt;
-    if (!r->_surf || !(c->scr || c->scr_tid)) return NULL;
+    if (!r->_surf || !(c->scr || c->scr_tid || (c->scr_tsurf && !_begun))) return NULL;
     const uint32_t sid = IOSurfaceGetID(r->_surf);
-    if (sid != c->scr_tid) return NULL;
-    NVMTLTexture *own = _target ? (_target->_parent ?: _target) : nil; nvk_image *ti = [nt nvi], *d = c->scr ? (nvk_image *)c->scr_dst : ti;
-    const BOOL self_ = own && own->_surf && IOSurfaceGetID(own->_surf) == sid;
-    if (!self_ && (nt == r ? [nt nvsampleview] == ti->view : nt->_fmt == r->_fmt && !nt->_swzView && !r->_swzView && !nt->_baseLevel && !nt->_baseSlice && nt.textureType == r.textureType)
-        && !nt->_tbView && !nt->_stex && ti->fmt == d->fmt && ti->w == d->w && ti->h == d->h && ti->mips <= 1 && ti->layers <= 1) { c->scr_read = 1; return nvmtl_vk_scr_image(c); }
-    if (!c->scr_bad) c->scr_bad = self_ ? 3 : 4; if (!c->scr) return NULL;
+    NVMTLTexture *own = _target ? (_target->_parent ?: _target) : nil;
+    const BOOL self_ = own && own->_surf && IOSurfaceGetID(own->_surf) == sid, first = self_ && !_begun && !c->scr_tid;   // first: this pass may take the stand-in when it begins
+    if (sid != c->scr_tid && !first) return NULL;
+    nvk_image *ti = [nt nvi], *d = c->scr ? (nvk_image *)c->scr_dst : first ? [own nvi] : ti;
+    const BOOL can = !self_ || (slot >= 0 && slot < NVMTL_SNAPSLOTS && nvmtl_self_live_on() && !nvmtl_self_snap_off() && (_pass.load & NVMTL_LOAD_COLOUR(0)));
+    if (can && (nt == r ? [nt nvsampleview] == ti->view : nt->_fmt == r->_fmt && !nt->_swzView && !r->_swzView && !nt->_baseLevel && !nt->_baseSlice && nt.textureType == r.textureType)
+        && !nt->_tbView && !nt->_stex && ti->fmt == d->fmt && ti->w == d->w && ti->h == d->h && ti->mips <= 1 && ti->layers <= 1) {
+        c->scr_read = 1; nvk_image *im = nvmtl_vk_scr_image(c);
+        if (self_) { _scrSlots[slot >> 6] |= 1ull << (slot & 63); if (im) { _scrBound = YES; c->self_live = 1; if (_begun) c->self_tex = 1; } }
+        return im;
+    }
+    if (!c->scr_bad) c->scr_bad = self_ ? 3 : 4; if (first) c->self_early = 1; if (!c->scr) return NULL;
     static int said; if (said++ < 8) nvlog("screen: %s read %ux%u fmt %u view %d needs the surface itself - copied back", self_ ? "its own target" : "a", ti->w, ti->h, ti->fmt, nt != r);
     [self nvmtlScreenDrop]; return NULL;
+}
+// A pass has just begun: what its shaders read of its own target has to be what it draws into, the stand-in or the surface.
+- (void)nvmtlScreenRebind {
+    if (!_target || _scrBound == (_cb->_c.scr_open != 0)) return;
+    uint64_t s[NVMTL_SNAPSLOTS / 64], any = 0; memcpy(s, _scrSlots, sizeof s); for (unsigned k = 0; k < NVMTL_SNAPSLOTS / 64; k++) any |= s[k];
+    _scrBound = NO; if (!any) return;
+    NVMTLTexture *root = _target->_parent ?: _target;
+    for (NSUInteger i = 0; i < NVMTL_SNAPSLOTS; i++) if (s[i >> 6] & (1ull << (i & 63))) [self setFragmentTexture:root atIndex:i];
+    _cb->_c.self_tex = _cb->_c.self_live = 1;
 }
 - (void)nvmtlScreenDrop {
     nvk_cmdbuf *c = &_cb->_c;
@@ -4724,7 +4743,7 @@ static NVMTLBuffer *nvmtl_bytes_ring(NVMTLCommandBuffer *cb, NSUInteger len, siz
     NVMTLTexture *nt = (NVMTLTexture *)t;
     if (!nt) { nvlog("setVertexTexture: nil at index %lu", (unsigned long)i); return; }
     nvmtl_retain_resource(_cb, nt);
-    nvk_image *scr = nt->_surf || nt->_parent ? [self nvmtlScreenRead:nt] : NULL;   // <wtl/>
+    nvk_image *scr = nt->_surf || nt->_parent ? [self nvmtlScreenRead:nt slot:-1] : NULL;   // <wtl/>
     _cb->_c.scr_hold = 1; nvmtl_surface_in_for_cb(_cb, nt); _cb->_c.scr_hold = 0;   // judged above
     if (scr) { if (nvmtl_hz_bind_texture(&_cb->_c, scr, 1, NVMTL_SET_VERTEX, (uint32_t)i, scr->view)) nvlog("setVertexTexture: bind FAILED"); return; }   // <wtl/>
     if (nt->_tbView) nvmtl_hz_bind_texel(&_cb->_c, [nt nvi], nvmtl_hz_untracked_tex(nt), NVMTL_SET_VERTEX, (uint32_t)i, nt->_tbView, nt->_tbStorage);
@@ -4766,14 +4785,15 @@ static NVMTLBuffer *nvmtl_bytes_ring(NVMTLCommandBuffer *cb, NSUInteger len, siz
                 [(_target->_parent ?: _target) nvi]->h, [r nvi]->w, [r nvi]->h, (unsigned long)nt->_fmt, (unsigned long)r->_fmt, [nt nvi]->fmt, r->_surf ? (unsigned)IOSurfaceGetID(r->_surf) : 0u, nt->_parent != nil, nt->_mips); } }
     nvmtl_retain_resource(_cb, nt);
     nvmtl_surface_cpu_dump(nt->_parent ? nt->_parent : nt);
-    nvk_image *scr = nt->_surf || nt->_parent ? [self nvmtlScreenRead:nt] : NULL;   // <wtl/>
+    if (i < NVMTL_SNAPSLOTS) _scrSlots[i >> 6] &= ~(1ull << (i & 63));   // <wtl/>
+    nvk_image *scr = nt->_surf || nt->_parent ? [self nvmtlScreenRead:nt slot:(NSInteger)MIN(i, (NSUInteger)NVMTL_SNAPSLOTS)] : NULL;   // <wtl/>
     _cb->_c.scr_hold = 1; nvmtl_surface_in_for_cb(_cb, nt); _cb->_c.scr_hold = 0;   // judged above
     if (i < NVMTL_SNAPSLOTS) _snapSlots[i >> 6] &= ~(1ull << (i & 63));
     if (scr) { if (i < NVMTL_DUP_TEX) _dupTex[i] = nt; if (nvmtl_hz_bind_texture(&_cb->_c, scr, 1, NVMTL_SET_FRAGMENT, (uint32_t)i, scr->view)) nvlog("setFragmentTexture: bind FAILED"); return; }   // <wtl/>
     // the pass samples its own target: read the copy taken before the pass (nvmtl_self_snap), else put a barrier before
     // its draws (nvmtl_self_tex_barrier); xe-live bit 256 or NVMTL_NO_SELF_SNAP=1 turns both off
     if (_target && (nt->_parent ?: nt) == (_target->_parent ?: _target) && !nvmtl_self_snap_off()) {
-        if (!_begun) _cb->_c.self_early = 1;   // the pass about to begin draws straight into its target, not into a tiled stand-in
+        if (!_begun && !(i < NVMTL_SNAPSLOTS && (_scrSlots[i >> 6] >> (i & 63) & 1))) _cb->_c.self_early = 1;   // the pass about to begin draws straight into its target, not into a tiled stand-in, unless it is bound again then (nvmtlScreenRebind)
         // <wtl> the copy is taken here, the first time THIS pass reads its target. Taken before every later pass of a
         // target that had read itself once, it was 73% of WindowServer's GPU time while scrolling (70 of 81 full-screen
         // passes never read it; ~590 us per 1920x1080 copy): 66 ms a request, 25 frames/s, against 13.6 ms and 60 without.
