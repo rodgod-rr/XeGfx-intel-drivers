@@ -768,7 +768,12 @@ xg_boot_set(const char *name, int v)
  * IOGraphics gives a framebuffer its controller in IOFramebuffer::open(). Arming the accelerator's display pipe before
  * that delivers a mode change into a NULL controller (panic at CR2 0x120 in getAttributeExt, 2026-12-10). open() also
  * publishes IOFBUIScale while it holds the controller gate, so once the property exists a later call waits for it.
+ *
+ * The wait is long on purpose. It used to be 60 s. On a 46a6 it ran out, the pipe was then never armed, and every
+ * WindowServer after that waited 10 s for it and aborted in CoreDisplay (issue 6; that WindowServer came just after
+ * the 60 s is read from the crash times, not seen). The thread only sleeps, and IOKit is not held busy by it.
  */
+#define XG_FB_OPEN_WAIT_S 1800
 static bool
 xg_boot_wait_fb_open(void)
 {
@@ -777,7 +782,9 @@ xg_boot_wait_fb_open(void)
 	bool open = false;
 
 	OSSafeReleaseNULL(m);
-	for (int i = 0; fb && !open && i < 600; i++) {
+	for (int i = 0; fb && !open && i < XG_FB_OPEN_WAIT_S * 10; i++) {
+		if (i == 600)
+			IOLog("XeGfx: boot: nobody has opened the framebuffer in 60 s: still waiting\n");
 		OSObject *p = fb->copyProperty("IOFBUIScale");
 		open = p != nullptr;
 		OSSafeReleaseNULL(p);
