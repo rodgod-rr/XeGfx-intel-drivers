@@ -962,7 +962,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         wr(0x60400, s.func);
         wr(XIFB_TRANSCONF, s.conf);
         if (!waitReg(XIFB_TRANSCONF, 1u << 30, 1u << 30, 100)) { if (!fPanelErr) fPanelErr = 6; }
-        if (!fBlank) { wr(XIFB_P1_CTL, s.p1); wr(XIFB_P1_SURF, rd(XIFB_P1_SURF)); }
+        if (!fBlank) { wr(XIFB_P1_CTL, tileNow(s.p1)); wr(XIFB_P1_SURF, rd(XIFB_P1_SURF)); }
         // backlight on after the backlight-on delay (T8): PWM, then the panel's backlight enable
         IOSleep(50);
         if (!fBlDark) wr(fBlCtl + 8, s.blduty);
@@ -1069,7 +1069,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     void blank(bool on) {
         IOInterruptState is = IOSimpleLockLockDisableInterrupt(fCurLock);
         if (on) { fBlankCtl = rd(XIFB_P1_CTL); fBlank = true; wr(XIFB_P1_CTL, fBlankCtl & ~(1u << 31)); }
-        else { fBlank = false; wr(XIFB_P1_CTL, fBlankCtl); }
+        else { fBlank = false; wr(XIFB_P1_CTL, tileNow(fBlankCtl)); }
         wr(XIFB_P1_SURF, rd(XIFB_P1_SURF));
         if (fCurDdb) curRegs(fCurX, fCurY, fCurVis && fCurImg);
         IOSimpleLockUnlockEnableInterrupt(fCurLock, is);
@@ -1946,6 +1946,8 @@ public:
     #define XIFB_CTL_TILEX (1u << 10)
     bool fXTile = false;
     bool oddTile(uint32_t ctl) const { return (ctl & XIFB_CTL_TILE) && !(fXTile && (ctl & XIFB_CTL_TILE) == XIFB_CTL_TILEX); }
+    // a PLANE_CTL kept from before the picture went off, with the tiling the plane has now: a flip may have gone home meanwhile
+    uint32_t tileNow(uint32_t kept) const { return (kept & ~XIFB_CTL_TILE) | (fXTile ? XIFB_CTL_TILEX : 0u); }
     IOReturn scanoutArm(uint64_t off, uint32_t pitch, bool x = false) {
         if (pitch && (fFlipHold || fWsAsleep || fBlank || fPwrState < 2)) return kIOReturnNotReady;
         if (pitch && fFlipped && !scanoutLive()) return kIOReturnBusy;
