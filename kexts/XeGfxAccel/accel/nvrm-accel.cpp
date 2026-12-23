@@ -235,6 +235,7 @@ OSDefineMetaClassAndStructors(IOAccelNVRMCarrier, IOService)
 // user clients. libdrm sends its ioctls here with the minor of its read-only fd, XeGfx checks the caller opened it.
 static unsigned nvXeSurfMark(unsigned int id, bool pending);
 static unsigned nvXePanelWait(unsigned int id);
+static unsigned nvXeTileCtl(unsigned id, unsigned op);
 extern "C" void *_ZN13IOSurfaceRoot13lookupSurfaceEjP4task(void *root, unsigned int id, task_t task);
 extern "C" void *_ZNK9IOSurface19getMemoryDescriptorEv(void *surface);
 // I-120: WindowServer draws into display surfaces it holds only a read-only mapping of (the plugin's host import refuses
@@ -452,6 +453,14 @@ public:
         if (sel == 6) {
             if (a->scalarInputCount != 1 || a->scalarOutputCount != 1) return kIOReturnBadArgument;
             a->scalarOutput[0] = (uint64_t)nodeClose((int)a->scalarInput[0]);
+            return kIOReturnSuccess;
+        }
+        // selector 7: how a panel surface is laid out (surface id, 0 ask / 1 X tiles / 2 rows -> 0 not one, 1 rows, 2 X
+        // tiles); only WindowServer, which draws them, may change it
+        if (sel == 7) {
+            if (a->scalarInputCount != 2 || a->scalarOutputCount != 1 || a->scalarInput[1] > 2) return kIOReturnBadArgument;
+            if (a->scalarInput[1] && fWs != 1) return kIOReturnNotPermitted;
+            a->scalarOutput[0] = nvXeTileCtl((unsigned)a->scalarInput[0], (unsigned)a->scalarInput[1]);
             return kIOReturnSuccess;
         }
         if (sel != 0 || a->scalarInputCount != 3 || a->scalarOutputCount != 1) return kIOReturnBadArgument;
@@ -2113,6 +2122,90 @@ static bool nvXeSwapWaitGpu(IOSurface *s)
     }
     return done;
 }
+// Frames in X tiles (512 bytes by 8 rows, 4 KB each, no address swizzling on these GPUs). The GPU writes a composited
+// pixel into them in 0.20-0.37 ns against 0.79 into rows (g15/medir/leitura.m, UHD of the i5-13450HX, 1450 MHz), the display plane reads
+// them, and they fill the same pages as the rows when the pitch is a multiple of 512 and the height of 8. The plugin
+// asks for it per surface (selector 7) and lays its images over the surface accordingly; the list below is what both
+// sides go by. A surface enters it when a frame of it has been on the panel, and holds a reference, so its id stays its own.
+#define XE_TILE_W 512u
+static void nvXeTileRows(unsigned char *d, const unsigned char *s, unsigned h, unsigned pitch)
+{
+    for (unsigned y = 0; y < h; y++) for (unsigned t = 0; t < pitch / XE_TILE_W; t++)
+        memcpy(d + (size_t)(y >> 3) * 8 * pitch + (size_t)t * 4096 + (y & 7) * XE_TILE_W, s + (size_t)y * pitch + t * XE_TILE_W, XE_TILE_W);
+}
+static void nvXeUntileRows(unsigned char *d, unsigned dpitch, const unsigned char *s, unsigned h, unsigned pitch)
+{
+    const unsigned row = dpitch < pitch ? dpitch : pitch;
+    for (unsigned y = 0; y < h; y++) for (unsigned t = 0; t * XE_TILE_W < row; t++) {
+        const unsigned at = t * XE_TILE_W, n = row - at < XE_TILE_W ? row - at : XE_TILE_W;
+        memcpy(d + (size_t)y * dpitch + at, s + (size_t)(y >> 3) * 8 * pitch + (size_t)t * 4096 + (y & 7) * XE_TILE_W, n);
+    }
+}
+static struct { IOSurface *s; unsigned id; bool x; unsigned long long use; } gXeTile[16];
+static unsigned long long gXeTileTick;
+static IOLock *gXeTileLock;
+static int gXeTileCan = -1;            // the framebuffer kext shows X tiles (asked once, with the first frame)
+static SInt64 gCntXeTileFlip, gCntXeTileCopy;
+static IOLock *nvXeTileLk(void)
+{
+    if (!gXeTileLock) { IOLock *l = IOLockAlloc(); if (l && !OSCompareAndSwapPtr(nullptr, l, (void *volatile *)&gXeTileLock)) IOLockFree(l); }
+    return gXeTileLock;
+}
+static bool nvXeTileIs(IOSurface *s)
+{
+    IOLock *l = s ? nvXeTileLk() : nullptr;
+    if (!l) return false;
+    bool x = false;
+    IOLockLock(l);
+    for (unsigned i = 0; i < 16; i++) if (gXeTile[i].s == s) { x = gXeTile[i].x; break; }
+    IOLockUnlock(l);
+    return x;
+}
+// a frame of s is on the panel (swap worker)
+static void nvXeTileShown(IOService *fb, IOSurface *s, unsigned h, unsigned pitch)
+{
+    if (gXeTileCan < 0) {
+        const OSSymbol *sym = OSSymbol::withCStringNoCopy("xgScanoutTiles");
+        gXeTileCan = sym && fb->callPlatformFunction(sym, false, nullptr, nullptr, nullptr, nullptr) == kIOReturnSuccess;
+        if (sym) sym->release();
+    }
+    IOLock *l = nvXeTileLk();
+    if (gXeTileCan != 1 || !l || (pitch % XE_TILE_W) || (h & 7)) return;
+    OSObject *gone[16]; unsigned ng = 0; int k = -1;
+    IOLockLock(l);
+    for (unsigned i = 0; i < 16; i++) if (gXeTile[i].s == s) { gXeTile[i].use = ++gXeTileTick; IOLockUnlock(l); return; }
+    // only this list still holds it: its owner let it go
+    for (unsigned i = 0; i < 16; i++) if (gXeTile[i].s && ((OSObject *)gXeTile[i].s)->getRetainCount() == 1) { gone[ng++] = (OSObject *)gXeTile[i].s; gXeTile[i].s = nullptr; }
+    for (int i = 0; i < 16; i++) {
+        if (!gXeTile[i].s) { k = i; break; }
+        if (!gXeTile[i].x && (k < 0 || gXeTile[i].use < gXeTile[k].use)) k = i;   // a tiled one never leaves while it lives
+    }
+    if (k >= 0) {
+        if (gXeTile[k].s) gone[ng++] = (OSObject *)gXeTile[k].s;
+        ((OSObject *)s)->retain();
+        gXeTile[k].s = s; gXeTile[k].id = (unsigned)s->getSurfaceID(); gXeTile[k].x = false; gXeTile[k].use = ++gXeTileTick;
+    }
+    IOLockUnlock(l);
+    while (ng) gone[--ng]->release();
+}
+// selector 7: op 0 asks, 1 the plugin draws this surface in X tiles from now on, 2 in rows again (WindowServer, after
+// nvXePanelWait: no frame of it is queued). Answers 0 not a panel surface, 1 one in rows, 2 one in X tiles.
+static unsigned nvXeTileCtl(unsigned id, unsigned op)
+{
+    IOLock *l = id ? nvXeTileLk() : nullptr;
+    if (!l) return 0;
+    unsigned st = 0; bool turned = false;
+    IOLockLock(l);
+    for (unsigned i = 0; i < 16; i++) if (gXeTile[i].s && gXeTile[i].id == id) {
+        if (op) { turned = gXeTile[i].x != (op == 1); gXeTile[i].x = op == 1; }
+        st = gXeTile[i].x ? 2 : 1; break;
+    }
+    IOLockUnlock(l);
+    if (turned) { static SInt32 n; if (OSIncrementAtomic(&n) < 24) ALOG("iop: panel surface %u drawn in %s", id, st == 2 ? "X tiles" : "rows"); }
+    return st;
+}
+SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_tile_ok, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXeTileFlip, "Intel panel frames shown in X tiles");
+SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_tile_copied, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXeTileCopy, "X-tiled panel frames put back in rows and copied instead");
 static bool nvXeSwapCopy(void)
 {
     const unsigned w = gXeSwap.w, h = gXeSwap.h, pitch = gXeSwap.pitch, head = gXeSwap.head;
@@ -2136,7 +2229,8 @@ static bool nvXeSwapCopy(void)
     const uint64_t t0 = mach_absolute_time();
     unsigned char *d = (unsigned char *)q.kva;
     NVXeClk *clk = nvXeClkBefore((const volatile unsigned *)d, q.pitch / 4, src, pitch / 4, w, h, (unsigned)gXeSwap.s->getSurfaceID());
-    if (pitch == q.pitch) memcpy(d, src, (size_t)h * pitch);
+    if (nvXeTileIs(gXeSwap.s)) { nvXeUntileRows(d, q.pitch, (const unsigned char *)src, h, pitch); OSAddAtomic64(1, &gCntXeTileCopy); }
+    else if (pitch == q.pitch) memcpy(d, src, (size_t)h * pitch);
     else {
         const size_t row = ((pitch < q.pitch) ? pitch : q.pitch) & ~3u;
         for (unsigned y = 0; y < h; y++) memcpy(d + (size_t)y * q.pitch, (const unsigned char *)src + (size_t)y * pitch, row);
@@ -2156,9 +2250,9 @@ static int gXeFlipTest;            // armed value, 0 when idle
 static volatile SInt32 gXeFlipTestState;   // 0 idle, 1 armed, 2 showing
 static SInt64 gCntFlipTestOk, gCntFlipTestRefused;
 static struct { IOSurface *s; IOMemoryDescriptor *md; IOService *fb; uint64_t off; unsigned id; struct thread_call *back; } gXeFlipT;
-static IOReturn nvXeFlipCall(IOService *fb, uint64_t off, unsigned pitch)
+static IOReturn nvXeFlipCall(IOService *fb, uint64_t off, unsigned pitch, bool x = false)
 {
-    const OSSymbol *sym = OSSymbol::withCStringNoCopy("xgScanoutFlip");
+    const OSSymbol *sym = OSSymbol::withCStringNoCopy(x ? "xgScanoutFlipX" : "xgScanoutFlip");
     const IOReturn r = sym ? fb->callPlatformFunction(sym, false, (void *)(uintptr_t)off, (void *)(uintptr_t)pitch, nullptr, nullptr) : kIOReturnNoMemory;
     if (sym) sym->release();
     return r;
@@ -2186,14 +2280,22 @@ static void nvXeFlipTestBack(void *, void *) { nvXeFlipTestEnd("shown 5 s"); }
 static void nvXeFlipTestTry(IOService *fb, IOSurface *s, const void *src, unsigned w, unsigned h, unsigned pitch)
 {
     if (!OSCompareAndSwap(1, 2, &gXeFlipTestState)) return;
-    const unsigned pat = (unsigned)((gXeFlipTest & 7) - 1); const bool flush = gXeFlipTest & 8;
+    const bool flush = gXeFlipTest & 8, x = gXeFlipTest & 16;
+    const unsigned pat = x ? 0xffu : (unsigned)((gXeFlipTest & 7) - 1);
+    IOBufferMemoryDescriptor *own = nullptr;   // +16: a copy of the frame in X tiles, in memory of our own
     const unsigned id = (unsigned)s->getSurfaceID();
     const char *why = nullptr;
     IOMemoryDescriptor *md = s->getMemoryDescriptor();
     const unsigned n = (unsigned)(((uint64_t)h * pitch + 4095) >> 12);
     unsigned long long *pg = nullptr;
     if (!gXeFlipT.back) gXeFlipT.back = thread_call_allocate(nvXeFlipTestBack, nullptr);
+    if (x && s->getPixelFormat() == 0x42475241u && !(pitch % XE_TILE_W) && !(h & 7) && !nvXeTileIs(s)) {
+        own = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, kIODirectionInOut | kIOMapWriteCombineCache, (mach_vm_size_t)h * pitch, 0x7ffffff000ull);
+        if (own) { nvXeTileRows((unsigned char *)own->getBytesNoCopy(), (const unsigned char *)src, h, pitch); __asm__ __volatile__("sfence" ::: "memory"); }
+        md = own;
+    }
     if (s->getPixelFormat() != 0x42475241u) why = "is not BGRA";
+    else if (x && !own) why = "cannot be copied into X tiles (pitch not a multiple of 512, height not of 8, tiled already, or no memory)";
     else if (pitch & 63) why = "has a row pitch that is not a multiple of 64";
     else if (!md || (uint64_t)h * pitch > md->getLength()) why = "has no memory descriptor that large";
     else if (!gXeFlipT.back || !(pg = (unsigned long long *)IOMalloc((size_t)n * 8))) why = "found no memory for the test";
@@ -2202,6 +2304,7 @@ static void nvXeFlipTestTry(IOService *fb, IOSurface *s, const void *src, unsign
         OSAddAtomic64(1, &gCntFlipTestRefused);
         ALOG("flip test: surface %u %ux%u pitch %u %s; nothing changed", id, w, h, pitch, why);
         if (pg) IOFree(pg, (size_t)n * 8);
+        if (own) own->release();
         gXeFlipTest = 0; __atomic_store_n(&gXeFlipTestState, 0, __ATOMIC_RELEASE);
         return;
     }
@@ -2212,7 +2315,7 @@ static void nvXeFlipTestTry(IOService *fb, IOSurface *s, const void *src, unsign
     }
     struct { unsigned long long off; int err; } m = { 0, ENXIO };
     if (!why) {
-        if (flush) nvXeIopClflush(src, (size_t)h * pitch);
+        if (flush && !x) nvXeIopClflush(src, (size_t)h * pitch);
         IOService *res = nvXeResident();
         const OSSymbol *sym = OSSymbol::withCStringNoCopy("xgScanoutMap");
         if (!res || !sym || res->callPlatformFunction(sym, false, pg, (void *)(uintptr_t)n, (void *)(uintptr_t)pat, &m) != kIOReturnSuccess) m.err = ENXIO;
@@ -2223,15 +2326,16 @@ static void nvXeFlipTestTry(IOService *fb, IOSurface *s, const void *src, unsign
     if (why) {
         OSAddAtomic64(1, &gCntFlipTestRefused);
         ALOG("flip test: surface %u %ux%u pitch %u %s (%d); nothing changed", id, w, h, pitch, why, m.err);
-        md->complete();
+        md->complete(); if (own) own->release();
         gXeFlipTest = 0; __atomic_store_n(&gXeFlipTestState, 0, __ATOMIC_RELEASE);
         return;
     }
-    md->retain(); ((OSObject *)s)->retain(); fb->retain();
+    if (!own) md->retain();
+    ((OSObject *)s)->retain(); fb->retain();
     gXeFlipT.s = s; gXeFlipT.md = md; gXeFlipT.fb = fb; gXeFlipT.off = m.off; gXeFlipT.id = id;
-    const IOReturn r = nvXeFlipCall(fb, m.off, pitch);
+    const IOReturn r = nvXeFlipCall(fb, m.off, pitch, x);
     ALOG("flip test: surface %u %ux%u pitch %u, %u pages at GGTT 0x%llx PAT %u%s: flip 0x%x", id, w, h, pitch, n,
-         m.off, pat, flush ? " flushed" : "", (unsigned)r);
+         m.off, pat, x ? " in X tiles" : flush ? " flushed" : "", (unsigned)r);
     if (r != kIOReturnSuccess) { OSAddAtomic64(1, &gCntFlipTestRefused); nvXeFlipTestEnd("refused by the framebuffer"); return; }
     OSAddAtomic64(1, &gCntFlipTestOk);
     uint64_t dl; clock_interval_to_deadline(5, kSecondScale, &dl);
@@ -2242,7 +2346,7 @@ static int xeaccel_flip_test_sysctl SYSCTL_HANDLER_ARGS
     int v = gXeFlipTest;
     int err = sysctl_handle_int(oidp, &v, 0, req);
     if (err || !req->newptr) return err;
-    if ((v & ~8) < 1 || (v & ~8) > 4) return EINVAL;
+    if ((v & ~24) < 1 || (v & ~24) > 4) return EINVAL;
     if (gIopXeFlip) return EBUSY;   // the per-frame flip owns the plane
     if (!OSCompareAndSwap(0, 1, &gXeFlipTestState)) return EBUSY;
     gXeFlipTest = v;
@@ -2250,7 +2354,7 @@ static int xeaccel_flip_test_sysctl SYSCTL_HANDLER_ARGS
     return 0;
 }
 SYSCTL_PROC(_debug, OID_AUTO, xeaccel_flip_test, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, 0, 0, xeaccel_flip_test_sysctl, "I",
-            "1-4: show the next Intel panel frame from its own pages for 5 s with PAT index N-1 (+8: flush it first)");
+            "1-4: show the next Intel panel frame from its own pages for 5 s with PAT index N-1 (+8: flush it first, +16: a copy of it in X tiles)");
 SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_flip_test_ok, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gCntFlipTestOk, "flip tests shown");
 SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_flip_test_refused, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gCntFlipTestRefused, "flip tests refused (see the log)");
 // Scan-out without the CPU copy, step 2: debug.xeaccel_iop_xe_flip=1 (the default) shows each composited frame from its own pages
@@ -2271,9 +2375,9 @@ static bool gXeFlipOnPlane;            // the plane was last armed at one of our
 static unsigned long long gXeFlipTick;
 static unsigned gXeFlipLogs;
 #define nvXeFlipLog(...) do { if (gXeFlipLogs < 32) { gXeFlipLogs++; ALOG(__VA_ARGS__); } } while (0)
-static IOReturn nvXeFlipArm(IOService *fb, uint64_t off, unsigned pitch)
+static IOReturn nvXeFlipArm(IOService *fb, uint64_t off, unsigned pitch, bool x)
 {
-    const OSSymbol *sym = OSSymbol::withCStringNoCopy("xgScanoutFlip");
+    const OSSymbol *sym = OSSymbol::withCStringNoCopy(x ? "xgScanoutFlipX" : "xgScanoutFlip");
     const IOReturn r = sym ? fb->callPlatformFunction(sym, false, (void *)(uintptr_t)off, (void *)(uintptr_t)pitch, (void *)1, nullptr) : kIOReturnNoMemory;
     if (sym) sym->release();
     return r;
@@ -2373,7 +2477,8 @@ static int nvXeFlipFrame(void)
     const int k = nvXeFlipEntry(s, h, pitch);
     if (k < 0) { OSAddAtomic64(1, &gCntXeFlipFallback); return 2; }
     const uint64_t t0 = mach_absolute_time();
-    const IOReturn r = nvXeFlipArm(fb, gXeFlipC[k].off, pitch);
+    const bool x = nvXeTileIs(s);
+    const IOReturn r = nvXeFlipArm(fb, gXeFlipC[k].off, pitch, x);
     if (r == kIOReturnBusy) { OSAddAtomic64(1, &gCntXeFlipBusy); OSAddAtomic64(1, &gCntXeFlipFallback); return 2; }
     if (r != kIOReturnSuccess) {
         OSAddAtomic64(1, &gCntXeFlipFallback);
@@ -2381,6 +2486,7 @@ static int nvXeFlipFrame(void)
         return 2;
     }
     gXeFlipOnPlane = true;
+    if (x) OSAddAtomic64(1, &gCntXeTileFlip); else nvXeTileShown(fb, s, h, pitch);
     if (gXeFlipFront != k) { gXeFlipPrev = gXeFlipFront; gXeFlipFront = k; }
     // the SURF write latches at the next vblank: sleep to it, then poll the live address briefly, then by the ms
     OSAddAtomic64(1, nvXeWaitVblank(a->fPCI, a->fPanelLines ? a->fPanelLines : h) ? &gCntIopVblHit : &gCntIopVblMiss);
@@ -2617,7 +2723,8 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
         const uint64_t t0 = mach_absolute_time();
         if (gIopClflush) nvXeIopClflush(src, (size_t)h * pitch);
         NVXeClk *clk = nvXeClkBefore(d, dpr, src, spr, w, h, s ? (unsigned)s->getSurfaceID() : 0u);
-        if (pitch == q.pitch) memcpy((void *)d, (const void *)src, (size_t)h * pitch);
+        if (!fromRes && nvXeTileIs(s)) { nvXeUntileRows((unsigned char *)q.kva, q.pitch, (const unsigned char *)src, h, pitch); OSAddAtomic64(1, &gCntXeTileCopy); }
+        else if (pitch == q.pitch) memcpy((void *)d, (const void *)src, (size_t)h * pitch);
         else for (unsigned y = 0; y < h; y++)
             memcpy((void *)(d + (unsigned long)y * dpr), (const void *)(src + (unsigned long)y * spr), (size_t)words * 4);
         nvXeClkAfter(clk, src, spr, w, h);

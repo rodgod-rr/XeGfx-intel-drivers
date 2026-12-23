@@ -2129,6 +2129,7 @@ static char nvmtl_surface_cache_key;
     if (!w || !h || w > UINT32_MAX || h > UINT32_MAX) return nil;
     if (surf && plane >= MAX((size_t)1, IOSurfaceGetPlaneCount(surf))) return nil;
     NVMTLTexture *t = [NVMTLTexture new];
+    if (surf) nvmtl_surf_diag(surf, (__bridge const void *)t, NVMTL_SD_WRAP);   // <wtl/>
     t->_ropt = (MTLResourceOptions)d.cpuCacheMode | ((MTLResourceOptions)NVMTL_SINCE(10.15, NSUInteger, d.hazardTrackingMode, 0) << MTLResourceHazardTrackingModeShift)
              | ((MTLResourceOptions)d.storageMode << MTLResourceStorageModeShift);
     t->_fbo = nvmtl_desc_fbo(d);

@@ -557,9 +557,9 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         // start in bits 11:0, last block in bits 27:16). All 2048 blocks on the Legion, 1024-2047 here (Raptor Lake-S).
         // curDdb() carves the cursor's 32 blocks from its end. A GOP framebuffer at GGTT 0 is also valid.
         const uint32_t surf = rd(XIFB_P1_SURF), pctl = rd(XIFB_P1_CTL);
-        const uint64_t fbBytes = ((uint64_t)(rd(XIFB_P1_STRIDE) & 0x7ffu) * 64u) * (((rd(XIFB_P1_SIZE) >> 16) & 0xffffu) + 1u);
+        const uint64_t fbBytes = ((uint64_t)(rd(XIFB_P1_STRIDE) & 0x7ffu) * (fXTile ? 512u : 64u)) * (((rd(XIFB_P1_SIZE) >> 16) & 0xffffu) + 1u);
         const uint64_t fbEnd = (uint64_t)surf + ((fbBytes + 0xfffu) & ~0xfffull);
-        const bool tiled = (pctl & (7u << 10)) != 0;                       // PLANE_CTL_TILED bits 12:10, 0 is linear
+        const bool tiled = oddTile(pctl);                                  // PLANE_CTL_TILED bits 12:10, 0 is linear
         const bool overlap = !fbBytes || fbEnd > XIFB_CUR_GGTT;      // the block must end at or below our 128 pages (also refuses one above)
         const uint32_t ddb = rd(XIFB_P1_BUF);
         fDdbStart = ddb & 0xfffu; fDdbLast = (ddb >> 16) & 0xfffu;
@@ -676,7 +676,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         const uint32_t w = (rd(XIFB_P1_SIZE) & 0x1fffu) + 1u;
         for (unsigned i = 0; i < XIFB_WM_LEVELS; i++) fWmFw[i] = rd(XIFB_P1_WM0 + 4 * i);
         // the plain layout only: our cursor, a linear plane 1 that is on, and no second plane to leave behind
-        if (!fWmLevels || !fCurReady || !fTimingOk || !(ctl & (1u << 31)) || (ctl & (7u << 10)) || (rd(XIFB_P1_CTL + 0x100) & (1u << 31)) ||
+        if (!fWmLevels || !fCurReady || !fTimingOk || !(ctl & (1u << 31)) || oddTile(ctl) || (rd(XIFB_P1_CTL + 0x100) & (1u << 31)) ||
             !(fWmFw[0] & (1u << 31))) return;
         const uint32_t khz = fT[NVK5_T_PCLK] / 1000, ht = fT[NVK5_T_HTOT];
         uint32_t cur = 32;
@@ -1867,6 +1867,10 @@ public:
         // refresh). Pitch 0 goes back to the GOP's surface. Waits for PLANE_SURFLIVE (at most 100 ms; thread context)
         // unless nowait is set: then it only arms, and "xgScanoutLive" (uint32_t *) says whether the last arm is live.
         // Busy: the previous arm has not landed yet. Not ready: a mode change or display sleep holds the GOP's surface.
+        // "xgScanoutFlipX": the same for a range in X tiles (pitch a multiple of 512); "xgScanoutTiles" answers that it exists.
+        // A framebuffer kext without them refuses both, and XeGfxAccel puts the frame back in rows and copies it.
+        if (fn && fn->isEqualTo("xgScanoutFlipX")) return scanoutFlip((uint64_t)(uintptr_t)a, (uint32_t)(uintptr_t)b, c == nullptr, true);
+        if (fn && fn->isEqualTo("xgScanoutTiles")) return fR && !oddTile(rd(XIFB_P1_CTL)) ? kIOReturnSuccess : kIOReturnUnsupported;
         if (fn && fn->isEqualTo("xgScanoutFlip")) return scanoutFlip((uint64_t)(uintptr_t)a, (uint32_t)(uintptr_t)b, c == nullptr);
         // "xgPipeColour" (const xefb_colour *): linearization, matrix and gamma of pipe A, all three replaced
         if (fn && a && fn->isEqualTo("xgPipeColour")) return colourSet((const xefb_colour *)a);
@@ -1935,34 +1939,44 @@ public:
     }
     // the last PLANE_SURF written by a flip (or the way back) is the one the plane reads (0: nothing armed)
     bool scanoutLive() { return !fArmedSurf || (rd(0x701ac) & ~0xfffu) == (fArmedSurf & ~0xfffu); }
-    IOReturn scanoutArm(uint64_t off, uint32_t pitch) {
+    // Plane 1's tiling, PLANE_CTL bits 12:10: 0 linear, 1 X (512 bytes by 8 rows). X is there only while a flip of ours
+    // put it there (fXTile); the firmware's surface is linear, and anything else is not ours to touch. The watermarks are
+    // the linear ones: from display 10 on i915 computes the same for both (skl_compute_plane_wm_params).
+    #define XIFB_CTL_TILE  (7u << 10)
+    #define XIFB_CTL_TILEX (1u << 10)
+    bool fXTile = false;
+    bool oddTile(uint32_t ctl) const { return (ctl & XIFB_CTL_TILE) && !(fXTile && (ctl & XIFB_CTL_TILE) == XIFB_CTL_TILEX); }
+    IOReturn scanoutArm(uint64_t off, uint32_t pitch, bool x = false) {
         if (pitch && (fFlipHold || fWsAsleep || fBlank || fPwrState < 2)) return kIOReturnNotReady;
         if (pitch && fFlipped && !scanoutLive()) return kIOReturnBusy;
         if (pitch && (!fFlipped)) { fGopSurf = rd(XIFB_P1_SURF); fGopStride = rd(XIFB_P1_STRIDE); }
         if (!pitch && !fFlipped) return kIOReturnSuccess;
-        if (pitch && ((off & 0x3ffff) || off + 0x1000 > 0x100000000ull || (pitch & 63) || pitch / 64 > 0x7ffu ||
-                      (rd(XIFB_P1_CTL) & (7u << 10)))) return kIOReturnBadArgument;
+        if (pitch && ((off & 0x3ffff) || off + 0x1000 > 0x100000000ull || (pitch & (x ? 511u : 63u)) || pitch / 64 > 0x7ffu ||
+                      oddTile(rd(XIFB_P1_CTL)))) return kIOReturnBadArgument;
         const uint32_t surf = pitch ? ((uint32_t)off | (fGopSurf & 0xfffu)) : fGopSurf;
-        const uint32_t stride = pitch ? ((fGopStride & ~0x7ffu) | (pitch / 64)) : fGopStride;
+        const uint32_t stride = pitch ? ((fGopStride & ~0x7ffu) | pitch / (x ? 512u : 64u)) : fGopStride;
+        const uint32_t ctl = rd(XIFB_P1_CTL), want = (ctl & ~XIFB_CTL_TILE) | (pitch && x ? XIFB_CTL_TILEX : 0u);
+        if ((fXTile || x) && ctl != want) wr(XIFB_P1_CTL, want);   // latched with the stride by the PLANE_SURF write below
+        fXTile = pitch && x;
         wr(XIFB_P1_STRIDE, stride);
         wr(XIFB_P1_SURF, surf);
         fFlipped = pitch != 0; fArmedSurf = surf;
         return kIOReturnSuccess;
     }
-    IOReturn scanoutFlip(uint64_t off, uint32_t pitch, bool wait) {
+    IOReturn scanoutFlip(uint64_t off, uint32_t pitch, bool wait, bool x = false) {
         if (!fR) return kIOReturnNotReady;
         if (fBig && (!fBigUp || fBigOwn) && !bigShow()) return kIOReturnNotReady;
         IOLock *l = flipLock();
         if (!l) return kIOReturnNoMemory;
         IOLockLock(l);
         const bool was = fFlipped;
-        const IOReturn r = scanoutArm(off, pitch);
+        const IOReturn r = scanoutArm(off, pitch, x);
         const uint32_t surf = fArmedSurf;
         IOLockUnlock(l);
         if (r != kIOReturnSuccess || !wait || (!pitch && !was)) return r;
         for (int i = 0; i < 100; i++) {
             if ((rd(0x701ac) & ~0xfffu) == (surf & ~0xfffu)) {
-                if (fFlipLogs < 16) { fFlipLogs++; XIFBLOG("scanout flip: plane 1 at %08x after %d ms", surf, i); }
+                if (fFlipLogs < 16) { fFlipLogs++; XIFBLOG("scanout flip: plane 1 at %08x%s after %d ms", surf, x ? " in X tiles" : "", i); }
                 return kIOReturnSuccess;
             }
             IOSleep(1);

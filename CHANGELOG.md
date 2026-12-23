@@ -4,13 +4,18 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 ## Unreleased
 
+- **The display can scan out X-tiled frames** (kexts only; nothing draws them yet, so nothing changes in use). The GPU writes a composited pixel into
+  X tiles in 0.20 to 0.37 ns, against 0.79 into the linear surface used today (bench, i5-13450HX). XeGfxIntelFB now switches plane 1 between the two
+  layouts frame by frame, XeGfxAccel keeps which panel surfaces are tiled and turns such a frame back into rows when it has to copy it.
+  `debug.xeaccel_flip_test=17` shows a tiled copy of one frame for 5 seconds (`g15/tela-blocos-teste.sh`). Built, not yet run.
 - **The screen painted in a tiled image during animations** (off by default; bit 4 of the second number in `xe-live`, read again while WindowServer
   runs). The display surface is linear, and a frame of a window animation paints it in 5 to 10 passes. With the switch, those passes and the blurs
   that read them share one tiled image, and only the area that changed is copied back. On the bench, frames of this kind take 40 to 60% less time and
   every image is identical, also with random mixes of reads, blits and clears in the middle. It is used only while recent frames would have gained,
   since a frame with a single pass costs more this way. First run in WindowServer: it entered only 46 of 1495 frames, because WindowServer reads the
   screen inside the pass that paints it, and that read needed the surface itself. That read now uses the tiled image as well (a bench frame of this
-  kind: 6 ms of GPU time down to 2, identical image). Not yet run in WindowServer with this change.
+  kind: 6 ms of GPU time down to 2, identical image). Run again in WindowServer: used in 534 of 1825 frames, no net gain
+  (7% less GPU time entering full screen, 8% more leaving, the same frame rate), so it stays off.
 - **A shader function could stay missing for good.** The first time a library is seen, its functions are listed in a record on disk. If one of them
   could not be read at that moment, the incomplete record was kept, and in every later process that function did not exist: its draws came out with
   no fragment shader, or an app could not find its kernel. Incomplete records are no longer stored, and the old ones are ignored. Found on the test bench; no

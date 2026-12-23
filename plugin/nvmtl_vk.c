@@ -3056,6 +3056,16 @@ uint32_t nvmtl_vk_surface_gpu_mark(uint32_t surfaceID, int pending)
     if (!pnvk_surface_dirty || !g_dev) return 0x80000002u;
     return pnvk_surface_dirty(g_dev, surfaceID, 0x80000000u | (pending ? 1u : 0u));
 }
+// How XeGfxAccel shows a surface on the panel (its selector 7): op 0 asks, 1 X tiles from now on, 2 rows again.
+// 0 it never was on the panel (or the kext has no such call), 1 in rows, 2 in X tiles
+int nvmtl_vk_surface_panel_tile(uint32_t surfaceID, uint32_t op)
+{
+    if (!g_dev || nvmtl_vk_vendor() != 0x8086) return 0;
+    pthread_once(&g_xe_mark_once, nvmtl_xe_mark_open);
+    uint64_t in[2] = { surfaceID, op }, out = 0;
+    uint32_t n = 1;
+    return g_xe_mark_conn && IOConnectCallScalarMethod(g_xe_mark_conn, 7, in, 2, &out, &n) == KERN_SUCCESS ? (int)out : 0;
+}
 void nvmtl_vk_surface_panel_wait(uint32_t surfaceID)
 {
     static _Atomic int off;

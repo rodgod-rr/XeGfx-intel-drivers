@@ -1268,6 +1268,39 @@ void nvmtl_vk_buffer_retire(nvk_buffer *b);
 static inline void nvmtl_scr_touch(NVMTLCommandBuffer *cb, NVMTLTexture *r, uint8_t why) {
     if (cb && cb->_c.scr_tid && !cb->_c.scr_hold && r->_surf && IOSurfaceGetID(r->_surf) == cb->_c.scr_tid) { if (!cb->_c.scr_bad) cb->_c.scr_bad = why; nvmtl_vk_scr_drop(&cb->_c); } }
 // </wtl>
+// <wtl> xe-live's second number, 16 (diagnosis, off by default): which large surfaces WindowServer draws and reads, through how many textures,
+// and which of them the kernel shows on the panel. One line per surface in use every 5 s, in the system log.
+static void nvmtl_surf_diag(IOSurfaceRef surf, const void *root, unsigned kind) {
+    static int ws = -1; if (ws < 0) ws = getprogname() && !strcmp(getprogname(), "WindowServer");
+    if (!ws || !surf || !(nvmtl_xe_live2_raw() & 16) || (uint64_t)IOSurfaceGetWidth(surf) * IOSurfaceGetHeight(surf) < 1024u * 600u) return;
+    static struct { uint32_t sid, n[NVMTL_SD_KINDS], textures; const void *last[4]; } e[32]; static uint64_t since; static unsigned total;
+    static os_unfair_lock lk = OS_UNFAIR_LOCK_INIT;
+    const uint32_t sid = IOSurfaceGetID(surf); const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    char out[2048]; size_t at = 0; BOOL first = NO;
+    os_unfair_lock_lock(&lk);
+    unsigned k = 0; while (k < 32 && e[k].sid && e[k].sid != sid) k++;
+    if (k < 32) {
+        first = !e[k].sid; e[k].sid = sid; e[k].n[kind]++;
+        unsigned q = 0; while (q < 4 && e[k].last[q] != root) q++;
+        if (q == 4) e[k].last[e[k].textures++ & 3] = root;   // a different texture object than the last four
+    }
+    if (now - since > 5000000000ull) {
+        if (since) for (unsigned i = 0; i < 32 && e[i].sid && at < sizeof out - 160; i++)
+            at += (size_t)snprintf(out + at, sizeof out - at, "%ssurface %u panel %d: wraps %u, passes %u (+%u through a view), reads %u, textures %u", at ? "\n" : "",
+                                   e[i].sid, nvmtl_vk_surface_panel_tile(e[i].sid, 0), e[i].n[0], e[i].n[1], e[i].n[2], e[i].n[3], e[i].textures);
+        memset(e, 0, sizeof e); since = now;
+    }
+    const BOOL tell = first && total < 60; if (tell) total++;
+    os_unfair_lock_unlock(&lk);
+    if (tell) {
+        CFDictionaryRef v = IOSurfaceCopyAllValues(surf);
+        nvlog_raw("surf-diag new %u: %zux%zu pitch %zu fmt %08x use %d %.600s", sid, IOSurfaceGetWidth(surf), IOSurfaceGetHeight(surf), IOSurfaceGetBytesPerRow(surf),
+                  (unsigned)IOSurfaceGetPixelFormat(surf), (int)IOSurfaceGetUseCount(surf), v ? [[(__bridge id)v description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "].UTF8String : "-");
+        if (v) CFRelease(v);
+    }
+    if (at) for (char *p = out, *q; p; p = q) { q = strchr(p, '\n'); if (q) *q++ = 0; nvlog_raw("surf-diag %s", p); }
+}
+// </wtl>
 static void nvmtl_surf_dirty(NVMTLCommandBuffer *cb, NVMTLTexture *t) {
     if (!cb || !t) return;
     NVMTLTexture *r = t->_parent ? t->_parent : t;
@@ -1457,6 +1490,7 @@ static void nvmtl_surface_in_for_cb(NVMTLCommandBuffer *cb, NVMTLTexture *t) {
     if (!t) return;
     NVMTLTexture *r = t->_parent ? t->_parent : t;
     nvmtl_scr_touch(cb, r, 2);   // <wtl/>
+    if (r->_surf && !cb->_c.scr_hold) nvmtl_surf_diag(r->_surf, (__bridge const void *)r, NVMTL_SD_READ);   // <wtl/>
     if (cb && r->_surf && [cb->_surfOverwrites containsObject:r]) return;
     // A prior committed buffer defines this GPU backing's contents.
     // Importing the old CPU surface here would run ahead of this buffer and
@@ -7998,6 +8032,7 @@ destinationBytesPerImage:(NSUInteger)img options:(MTLBlitOption)opt { NVPROF(NVP
             (unsigned long)d.colorAttachments[0].storeAction, d.colorAttachments[0].clearColor.red, d.colorAttachments[0].clearColor.green,
             d.colorAttachments[0].clearColor.blue, d.colorAttachments[0].clearColor.alpha, d.depthAttachment.texture != nil);
         if (sr->_surf) {
+            nvmtl_surf_diag(sr->_surf, (__bridge const void *)sr, e->_target->_parent ? NVMTL_SD_PASS_VIEW : NVMTL_SD_PASS);   // <wtl/>
             {   // <wtl> the surface this encoder draws into, and whether this command buffer wrote it before (nvmtl_scr_*)
                 const uint32_t sid = IOSurfaceGetID(sr->_surf); BOOL had = NO;
                 for (NVMTLTexture *x in _surfDirty) if (x->_surf && IOSurfaceGetID(x->_surf) == sid) { had = YES; break; }
@@ -8189,7 +8224,7 @@ static void nvmtl_late_present(void) {
 // 32768 (never in the default) two copies of a Managed buffer again, as on NVIDIA.
 // Every bit of the mask is taken. A second number in the file ("1979736576 1") holds what is read once when WindowServer starts:
 // 1 one CPU mapping per Mesa slab, 2 no generic CoreAnimation shaders (off by default); 4, re-read like the first number: the screen
-// painted in a tiled image (nvmtl_scr_*, off by default). A file without it means 0; no file means 1.
+// painted in a tiled image (nvmtl_scr_*, off by default); 16, likewise: nvmtl_surf_diag. A file without it means 0; no file means 1.
 // 512 constant tables read as one block; read when the process starts, so it needs a restart to change (WindowServer survives a logout).
 // 2097152 surface textures kept 1.5 s for the next wrap (NVMTLDevice.m), 268435456 half constants read together, 536870912 shared blocks, 1073741824 list of the memory in use.
 #define NVMTL_XE_LIVE_DEFAULT (512u | 8192u | 16384u | 2097152u | 33554432u | 67108864u | 268435456u | 536870912u | 1073741824u)

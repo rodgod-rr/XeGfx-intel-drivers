@@ -119,6 +119,9 @@ static inline uint32_t nvmtl_vk_layers_for_desc(uint32_t t, uint32_t n, uint32_t
   NSUInteger _airSize, _airAlign;
 } @end
 extern id gNVMTLMainDevice;
+enum { NVMTL_SD_WRAP, NVMTL_SD_PASS, NVMTL_SD_PASS_VIEW, NVMTL_SD_READ, NVMTL_SD_KINDS };
+static void nvmtl_surf_diag(IOSurfaceRef surf, const void *root, unsigned kind);   // <wtl/> NVMTLObjects.m
+unsigned nvmtl_xe_live2_raw(void);
 @interface NVMTLLibrary : NSObject <MTLLibrary> { @public NSDictionary<NSString *, NSData *> *_fns; NSMutableDictionary<NSString *, NSData *> *_compiledFns; NSDictionary<NSString *, NSString *> *_stages, *_airs; NSArray<NSString *> *_externs;
   NSData *_raw; id _appleTwin; BOOL _twinTried; NSString *_rawPath; } @end
 @interface NVMTLRenderPipelineState : NSObject <MTLRenderPipelineState> { @public nvk_pipeline _p;
