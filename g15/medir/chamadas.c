@@ -17,8 +17,10 @@ static kern_return_t m(mach_port_t c, uint32_t sel, const uint64_t *in, uint32_t
 static kern_return_t e(mach_port_t c, uint32_t sel, const uint64_t *in, uint32_t nin, uint64_t *out, uint32_t *nout) {
     const uint64_t a = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); kern_return_t r = IOConnectCallScalarMethod(c, sel, in, nin, out, nout);
     nota(sel == 0 && nin == 3 ? (unsigned)(in[1] & 0xff) : 256, a, clock_gettime_nsec_np(CLOCK_UPTIME_RAW)); return r; }
+static int finge; __attribute__((constructor)) static void ini(void) { const char *v = getenv("FINGE"); finge = v && *v == '1'; }   // FINGE=1: como se o kext novo ja estivesse instalado
 static int i(int fd, unsigned long req, void *arg) {   // a libdrm usa o no quando o processo pode abri-lo
     const uint64_t a = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); int r = ioctl(fd, req, arg); const int er = errno; const unsigned g = (req >> 8) & 0xff;
+    if (finge && g == 'd' && (req & 0xff) == 0xc3 && r == 0) ((unsigned *)arg)[7] = 1;   // o aviso que o kernel novo da: nenhuma trava com erro
     if (g == 'd' || g == 'N') nota(g == 'd' ? (unsigned)(req & 0xff) : 256, a, clock_gettime_nsec_np(CLOCK_UPTIME_RAW)); errno = er; return r; }
 __attribute__((used, section("__DATA,__interpose"))) static struct { const void *n, *v; } it[] = { { m, IOConnectCallMethod }, { e, IOConnectCallScalarMethod }, { i, ioctl } };
 static const char *nome(int k) { switch (k) { case 0x69: return "EXECBUFFER2"; case 0x64: return "MMAP_OFFSET (0x64)"; case 0x5b: return "GEM_CREATE"; case 0x3c: return "GEM_CREATE_EXT"; case 0x72: return "RESET_STATS";

@@ -171,6 +171,7 @@ static char g_name[256];
 static VkPhysicalDeviceLimits g_lim;
 static uint32_t g_sm_count;
 static _Atomic int g_state;
+static int g_fence_keep;   // signalled fences are reused (nvmtl_fence_take)
 /* device-loss bookkeeping (nvmtl_vk_note_loss) */
 static _Atomic int g_lost_after_up;
 static _Atomic uint64_t g_up_ns;
@@ -1147,6 +1148,11 @@ static int nvmtl_vk_initialize(void)
         if (sm && *sm ? sm[0] == '1' : ws ? (nvmtl_xe_live_second() & 1u) != 0 : !(nvmtl_xe_live_second() & 32u)) {
             setenv("XEGFX_SLAB_MAP", "1", 1); if (ws || sm) nvlog_raw("vk: one mapping per slab"); }
         else unsetenv("XEGFX_SLAB_MAP");
+        // Bit 64 of the second number goes back to a new fence per submit and to asking for the reset statistics after every
+        // wait (Mesa otherwise goes by what the kernel answers with the wait). NVMTL_WAIT_FAST=0 or 1 with NVMTL_PROCESS_ENV=1.
+        const char *wf = getenv("NVMTL_WAIT_FAST");
+        g_fence_keep = wf && *wf ? wf[0] == '1' : !(nvmtl_xe_live_second() & 64u);
+        if (g_fence_keep) unsetenv("XEGFX_WAIT_REPORT"); else setenv("XEGFX_WAIT_REPORT", "0", 1);
     }
     g_lib = dlopen(NVMTL_ICD_LIB, RTLD_NOW | RTLD_LOCAL);
     if (g_lib) {
@@ -9451,6 +9457,41 @@ int nvmtl_vk_use_list_mode(void)
 static _Thread_local struct { void **m; unsigned char *how; unsigned n, cap; } t_use;
 void nvmtl_vk_use_list(void **mems, unsigned char *how, unsigned n, unsigned cap) { t_use.m = mems; t_use.how = how; t_use.n = n; t_use.cap = cap; }
 // </wtl>
+// Fences that have signalled, kept for later submits: 16 go back to the unsignalled state with one call into the kernel,
+// where a new fence per submit costs two. Intel only (g_fence_keep); a fence of a failed wait or submit never comes here.
+static struct { pthread_mutex_t lock; VkFence ready[16], used[32]; unsigned nready, nused; } g_fences = { .lock = PTHREAD_MUTEX_INITIALIZER };
+static VkResult nvmtl_fence_take(VkFence *out)
+{
+    VkFence f = VK_NULL_HANDLE, batch[16]; unsigned n = 0;
+    if (g_fence_keep) {
+        pthread_mutex_lock(&g_fences.lock);
+        if (g_fences.nready) f = g_fences.ready[--g_fences.nready];
+        else if (g_fences.nused >= 16) { n = 16; g_fences.nused -= n; memcpy(batch, g_fences.used + g_fences.nused, sizeof batch); }
+        pthread_mutex_unlock(&g_fences.lock);
+    }
+    if (n) {
+        if (pvkResetFences(g_dev, n, batch) == VK_SUCCESS) f = batch[--n];
+        if (f) {
+            pthread_mutex_lock(&g_fences.lock);
+            while (n && g_fences.nready < 16) g_fences.ready[g_fences.nready++] = batch[--n];
+            pthread_mutex_unlock(&g_fences.lock);
+        }
+        while (n) pvkDestroyFence(g_dev, batch[--n], NULL);
+    }
+    if (f) { *out = f; return VK_SUCCESS; }
+    VkFenceCreateInfo fci = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+    return pvkCreateFence(g_dev, &fci, NULL, out);
+}
+static void nvmtl_fence_give(VkFence f)   // f has signalled
+{
+    int kept = 0;
+    if (g_fence_keep) {
+        pthread_mutex_lock(&g_fences.lock);
+        if (g_fences.nused < 32) { g_fences.used[g_fences.nused++] = f; kept = 1; }
+        pthread_mutex_unlock(&g_fences.lock);
+    }
+    if (!kept) pvkDestroyFence(g_dev, f, NULL);
+}
 int nvmtl_vk_submit_begin_at(nvk_cmdbuf *c, nvmtl_inflight *f, const char *who)
 {
     __typeof__(t_use) use = t_use; memset(&t_use, 0, sizeof t_use);
@@ -9486,8 +9527,8 @@ int nvmtl_vk_submit_begin_at(nvk_cmdbuf *c, nvmtl_inflight *f, const char *who)
     VkResult result = pvkEndCommandBuffer(c->cb);
     const uint64_t sB = nvmtl_perf_now();
     if (result != VK_SUCCESS) { nvmtl_cmd_retire(c); return -1; }
-    VkFenceCreateInfo fci = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO }; VkFence fence;
-    result = pvkCreateFence(g_dev, &fci, NULL, &fence);
+    VkFence fence;
+    result = nvmtl_fence_take(&fence);
     const uint64_t sC = nvmtl_perf_now();
     if (result != VK_SUCCESS) { nvmtl_cmd_retire(c); return -1; }
     nvmtl_prologue *const pre = &f->pre;
@@ -9662,7 +9703,7 @@ int nvmtl_vk_submit_finish(nvmtl_inflight *f)
         pvkDestroyQueryPool(g_dev, (VkQueryPool)c->pt_pool, NULL); c->pt_pool = NULL; c->pt_n = 0;
     }
     if (c->pt_spool) { pvkDestroyQueryPool(g_dev, (VkQueryPool)c->pt_spool, NULL); c->pt_spool = NULL; }
-    pvkDestroyFence(g_dev, fence, NULL);
+    nvmtl_fence_give(fence);
     if (c->nsets > g_peak_sets) { g_peak_sets = c->nsets; nvlog("vk: commit high-water: %u descriptor sets = %u draws in one command buffer (%u pools open)", c->nsets, c->nsets / 2, g_ndescPools); }
     if (c->nfb > g_peak_fbs) g_peak_fbs = c->nfb;
     if (c->skipped) nvlog("vk: commit with %u draws/dispatches SKIPPED (no descriptor set could be allocated)", c->skipped);
