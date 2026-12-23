@@ -4,9 +4,11 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 ## Unreleased
 
-- **App memory held in blocks (switch `debug.xegfx_hold_block`, off by default, not run yet).** Memory an app shares with the GPU was registered page
+- **App memory held in blocks (switch `debug.xegfx_hold_block`, off by default).** Memory an app shares with the GPU was registered page
   by page: on the G15, opening Mission Control, about 520 pages and 300 us of every GPU submission. With the switch at 1, contiguous pages are one
-  entry, and the rest is done in batches with one lock and no allocation per page. Tested outside the kernel with threads holding and releasing
+  entry, and the rest is done in batches with one lock and no allocation per page. On the G15 a page costs 0.13 us
+  instead of 0.34, and finding the memory of a submission takes 45 % less CPU with Mission Control and 37 % less in full screen; frames per second
+  did not change there. No contiguous pages were found, so all of it comes from the batches. Tested outside the kernel with threads holding and releasing
   overlapping ranges in both modes (address, undefined-behaviour and thread sanitizers). `debug.xegfx_pages` also counts the contiguous stretches (`hold_segs`).
 - **Native start: no more giving up after 60 seconds.** The driver turned the display pipe on only if WindowServer opened the display within a minute.
   When it came later, the pipe stayed off for the whole boot and every WindowServer aborted after 10 seconds ("Failed to create MetalDevice"), which
