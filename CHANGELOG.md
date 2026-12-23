@@ -6,14 +6,16 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 - **Native start: no more giving up after 60 seconds.** The driver turned the display pipe on only if WindowServer opened the display within a minute.
   When it came later, the pipe stayed off for the whole boot and every WindowServer aborted after 10 seconds ("Failed to create MetalDevice"), which
-  looked like a hang at the Apple logo ([#6](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/6)). It now waits up to 30 minutes. Built, not booted.
+  looked like a hang at the Apple logo ([#6](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/6)). It now waits up to 30 minutes. Booted on the G15, where
+  WindowServer comes in time anyway; not yet run on the laptop with the problem.
 - **GPU hang after switching to the native size ([#6](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/6)).** The driver kept its own memory
   clear of the screen image by the size of the current mode. Started by hand in a smaller size (1920x1200 on a 2560x1600 panel), it reserved 1200
-  lines only; the native size then drew over the memory after them. It now reserves the whole panel. Built, checked against simulated registers, not booted.
+  lines only; the native size then drew over the memory after them. It now reserves the whole panel. Checked against simulated registers
+  and booted on the G15 in its native size; a start in a smaller size is not tested yet.
 - **GarageBand and other apps that may open any file ([#8](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/8)).** The sandbox let GarageBand open
   `/dev/dri/renderD128` and then refused every ioctl on it, so the driver found no Intel GPU: with no other GPU the app closed at launch. libdrm now
-  tests the descriptor and, if it is refused, opens the GPU through IOKit, as it already did for other sandboxed apps. Reproduced and fixed in a test
-  app with GarageBand's file entitlement on macOS 26.7.3; not yet run in GarageBand itself or on macOS 15.
+  tests the descriptor and, if it is refused, opens the GPU through IOKit, as it already did for other sandboxed apps. GarageBand 10.4.15 now opens the
+  Intel GPU on macOS 26.7.3; not yet run on macOS 15 or on a Mac with no second GPU.
 - **Constant tables read as one block (switch 512, on by default for WindowServer).** Metal shaders read their constants through a pointer, a field at a time and
   often in different branches; on this GPU, which has no LSC, each field was a memory access per pixel. A new Mesa step (`intel_nir_merge_constant_tables`)
   joins the reads that share a uniform pointer into block reads of up to 64 bytes. QuartzCore's video colour conversion goes from 41 accesses to 9 per
