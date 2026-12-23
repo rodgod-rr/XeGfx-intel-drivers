@@ -8094,7 +8094,8 @@ static void nvmtl_late_present(void) {
 // them off. A process that may not look at the file (sandbox) gets none: there a 0 in it could not be honoured.
 // 8192 covered layers, 16384 colour compression, 33554432 linear stand-in, 67108864 own target read live,
 // 32768 (never in the default) two copies of a Managed buffer again, as on NVIDIA.
-// 256 (not in the default) one CPU mapping per Mesa slab; needs a restart to change, as 512 does.
+// Every bit of the mask is taken. A second number in the file ("1979736576 1") holds what is read once when WindowServer starts:
+// 1 one CPU mapping per Mesa slab. Without it, 0.
 // 512 constant tables read as one block; read when the process starts, so it needs a restart to change (WindowServer survives a logout).
 // 268435456 half constants read together, 536870912 shared blocks, 1073741824 list of the memory in use.
 #define NVMTL_XE_LIVE_DEFAULT (512u | 8192u | 16384u | 33554432u | 67108864u | 268435456u | 536870912u | 1073741824u)
@@ -8120,6 +8121,11 @@ static unsigned nvmtl_xe_live_mask_r(int raw) {
 }
 static unsigned nvmtl_xe_live_raw(void) { return nvmtl_xe_live_mask_r(1); }
 unsigned nvmtl_xe_live_bits(void) { return nvmtl_xe_live_mask_r(1); }
+unsigned nvmtl_xe_live_second(void) {
+    unsigned a = 0, b = 0; FILE *f = fopen("/Library/GPUBundles/nvmtl-xe/xe-live", "r"); if (!f) return 0;
+    if (fscanf(f, "%u %u", &a, &b) != 2) b = 0;
+    fclose(f); return b;
+}
 // The pre-pass copy of each target that was sampled inside its own pass, made the first time that happens.
 static NVMTLTexture *nvmtl_self_snap(NVMTLTexture *root, BOOL make) {
     static NSMapTable *map; static os_unfair_lock lk = OS_UNFAIR_LOCK_INIT;

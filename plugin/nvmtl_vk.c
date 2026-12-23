@@ -1098,7 +1098,7 @@ static void nvmtl_dlss_device_features(VkPhysicalDeviceVulkan11Features *v11, Vk
 
 static int nvmtl_vk_initialize(void)
 {
-    extern unsigned nvmtl_xe_live_bits(void);   // NVMTLObjects.m
+    extern unsigned nvmtl_xe_live_bits(void), nvmtl_xe_live_second(void);   // NVMTLObjects.m
     extern void nvlog_raw(const char *fmt, ...);   // NVMTLDevice.m
     if (g_state) return g_state == 1 ? 0 : -1;
     g_state = -1;
@@ -1140,10 +1140,10 @@ static int nvmtl_vk_initialize(void)
         const int on = e && *e ? e[0] == '1' : pn && !strcmp(pn, "WindowServer") && (nvmtl_xe_live_bits() & 512u);
         if (on) { setenv("XEGFX_CONST_TABLES", "1", 1); nvlog_raw("vk: constant tables read as blocks"); }
         else unsetenv("XEGFX_CONST_TABLES");
-        // One CPU mapping per Mesa slab instead of one per batch buffer: xe-live bit 256 for WindowServer (off by default, read
-        // once at start), or NVMTL_SLAB_MAP=1.
+        // One CPU mapping per Mesa slab instead of one per batch buffer: bit 1 of the second number in xe-live for
+        // WindowServer (off by default, read once at start), or NVMTL_SLAB_MAP=1.
         const char *sm = getenv("NVMTL_SLAB_MAP");
-        if (sm && *sm ? sm[0] == '1' : pn && !strcmp(pn, "WindowServer") && (nvmtl_xe_live_bits() & 256u)) {
+        if (sm && *sm ? sm[0] == '1' : pn && !strcmp(pn, "WindowServer") && (nvmtl_xe_live_second() & 1u)) {
             setenv("XEGFX_SLAB_MAP", "1", 1); nvlog_raw("vk: one mapping per slab"); }
         else unsetenv("XEGFX_SLAB_MAP");
     }
