@@ -58,7 +58,7 @@ static MALLOC_DEFINE(M_XGVM, "xgvm", "XeGfx VM shim");
 
 struct xg_pgstat xg_pgstat[XG_PG_N];	/* debug.xegfx_pages */
 int xg_vm_chunk;			/* debug.xegfx_vm_chunk: pages per object page chunk, 0 = off */
-int xg_vm_hold_block;		/* debug.xegfx_hold_block: 1 = user pages held in blocks (xg_hold.h) */
+int xg_vm_hold_block = 1;	/* debug.xegfx_hold_block: user pages held in blocks (xg_hold.h); 0 = one by one */
 int xg_vm_guard;			/* debug.xegfx_vm_guard: 1 (set at start) = no contiguous search in the caller, earlier refill */
 
 /* ---- globals FreeBSD and LinuxKPI read directly ---- */
@@ -1144,6 +1144,10 @@ xg_vm_defaults(void)
 {
 	int mb = 64;
 
+	if (xg_vm_x_boot_flag("-xegfxnoholdblock")) {
+		atomic_store_rel_int(&xg_vm_hold_block, 0);
+		printf("xegfx: vm: -xegfxnoholdblock: user pages held one by one\n");
+	}
 	if (xg_vm_x_boot_flag("-xegfxnochunk")) {
 		printf("xegfx: vm: -xegfxnochunk: one IOKit allocation per object page, no pool\n");
 		return;

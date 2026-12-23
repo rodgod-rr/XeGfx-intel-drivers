@@ -62,7 +62,7 @@ extern int xg_vm_chunk;
  * nearly full that search held WindowServer's execbuf for seconds (G15, 16 GB, 15.7 s without a frame).
  */
 extern int xg_vm_guard;
-/* debug.xegfx_hold_block (off by default): user pages held as contiguous runs in batches (xg_hold.h) */
+/* debug.xegfx_hold_block (on by default; -xegfxnoholdblock or 0 = off): user pages held in batches (xg_hold.h) */
 extern int xg_vm_hold_block;
 static inline unsigned long
 xg_vm_pool_low(unsigned long cap, int guard)

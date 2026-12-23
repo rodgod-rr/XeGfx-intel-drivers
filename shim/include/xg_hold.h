@@ -1,5 +1,5 @@
 /*
- * User page holds in blocks (debug.xegfx_hold_block, off by default). vm_fault_quick_hold_pages used to give every page
+ * User page holds in blocks (debug.xegfx_hold_block, on by default). vm_fault_quick_hold_pages used to give every page
  * of a process's buffer its own run: two or three lock round trips, a trie insert and a malloc each, about 0.6 us a
  * page and 300 us of a Mission Control submission. Here a physically contiguous stretch is one run, the runs are cut from
  * slabs of up to 16 KiB, and the table lock is taken once per batch.
