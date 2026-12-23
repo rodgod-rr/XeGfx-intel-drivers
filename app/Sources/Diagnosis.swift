@@ -14,7 +14,7 @@ private let gpuKnown: [String: (Level, String, String)] = [
     "a78b": (.recommended, "testada todos os dias num Dell G15 5530", "in daily use on a Dell G15 5530"),
     "46a8": (.recommended, "confirmada na 0.1.6 num Vivobook 15", "confirmed with 0.1.6 on a Vivobook 15"),
     "9a49": (.reported, "um relato de uso, na 0.1.5", "one working report, with 0.1.5"),
-    "46a6": (.caution, "a partida automática travou o boot num relato (issue 6)", "the automatic start hung the boot in one report (issue 6)")]
+    "46a6": (.reported, "um relato de uso, na 0.2.2-beta.1", "one working report, with 0.2.2-beta.1")]
 private let cpuKnown: [(String, Level, String, String)] = [
     ("i5-13450HX", .recommended, "testado todos os dias", "in daily use"),
     ("i9-13900H", .reported, "há relato de uso", "reported by a user"), ("i7-12700F", .reported, "há relato de uso", "reported by a user"),

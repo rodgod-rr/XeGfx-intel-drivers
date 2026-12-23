@@ -73,7 +73,8 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 - **Native start: no more giving up after 60 seconds.** The driver turned the display pipe on only if WindowServer opened the display within a minute.
   When it came later, the pipe stayed off for the whole boot and every WindowServer aborted after 10 seconds ("Failed to create MetalDevice"), which
   looked like a hang at the Apple logo ([#6](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/6)). It now waits up to 30 minutes. Booted on the G15, where
-  WindowServer comes in time anyway; not yet run on the laptop with the problem.
+  WindowServer comes in time anyway. On the laptop with the problem (`46a6`) the owner reports one clean start of v0.2.2-beta.1, the first one composed
+  by the GPU without starting it by hand, and no abort. Square window shadows and stepped edges on windows being minimized are gone there too.
 - **GPU hang after switching to the native size ([#6](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/6)).** The driver kept its own memory
   clear of the screen image by the size of the current mode. Started by hand in a smaller size (1920x1200 on a 2560x1600 panel), it reserved 1200
   lines only; the native size then drew over the memory after them. It now reserves the whole panel. Checked against simulated registers
