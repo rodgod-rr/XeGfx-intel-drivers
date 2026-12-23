@@ -2,6 +2,14 @@
 
 Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the test laptop (Legion 5 15IAX10, Arrow Lake iGPU `8086:7D67`); "built" means it compiled and has not been run. Prereleases with a binary: v0.0.27, v0.0.35, v0.0.36, v0.0.38, v0.0.45, v0.0.46 and v0.0.47.
 
+## Unreleased
+
+- **Constant tables read as one block (switch 512, off by default).** Metal shaders read their constants through a pointer, a field at a time and
+  often in different branches; on this GPU, which has no LSC, each field was a memory access per pixel. A new Mesa step (`intel_nir_merge_constant_tables`)
+  joins the reads that share a uniform pointer into block reads of up to 64 bytes. QuartzCore's video colour conversion goes from 41 accesses to 9 per
+  pixel and, in a bench, from 3.25 ms to 0.95 ms per pass, with identical pixels in nine colour combinations. Other CoreAnimation shaders change little.
+  Not run in WindowServer yet.
+
 ## rodgod-rr 0.2.1-2, memoji fix (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
 
 - **Memoji thumbnails without a head.** In the Memoji editor of macOS 26, many thumbnails showed only eyes, mouth and hair. The plugin came from

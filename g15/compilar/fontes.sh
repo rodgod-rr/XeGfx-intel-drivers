@@ -38,4 +38,6 @@ git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-av1-reference-scalin
 git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-state-table-sandbox.patch"
 # cada envio lista so a memoria que o plugin diz usar (xegfx_anv_submit_list)
 git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-submit-list.patch"
+# tabelas de constantes lidas em bloco (intel_nir_merge_constant_tables); so com XEGFX_CONST_TABLES=1, que o plugin poe
+git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-constant-tables.patch"
 echo FIM

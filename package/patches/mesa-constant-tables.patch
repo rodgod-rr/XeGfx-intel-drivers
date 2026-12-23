@@ -1,0 +1,252 @@
+diff --git a/src/intel/compiler/brw/brw_compiler.c b/src/intel/compiler/brw/brw_compiler.c
+index ac22e20..60a3669 100644
+--- a/src/intel/compiler/brw/brw_compiler.c
++++ b/src/intel/compiler/brw/brw_compiler.c
+@@ -269,6 +269,8 @@ brw_get_compiler_config_value(const struct brw_compiler *compiler)
+    bits++;
+    insert_u64_bit(&config, compiler->lower_dpas);
+    bits++;
++   insert_u64_bit(&config, compiler->merge_constant_tables);
++   bits++;
+    insert_u64_bit(&config, compiler->optimistic_simd_heuristic);
+    bits++;
+ 
+diff --git a/src/intel/compiler/brw/brw_compiler.h b/src/intel/compiler/brw/brw_compiler.h
+index 3da82d6..a9d4309 100644
+--- a/src/intel/compiler/brw/brw_compiler.h
++++ b/src/intel/compiler/brw/brw_compiler.h
+@@ -83,6 +83,11 @@ struct brw_compiler {
+     */
+    bool limit_trig_input_range;
+ 
++   /**
++    * XeGfx: read a constant table with block reads (intel_nir_merge_constant_tables).
++    */
++   bool merge_constant_tables;
++
+    /**
+     * Should DPAS instructions be lowered?
+     *
+diff --git a/src/intel/compiler/brw/brw_nir.c b/src/intel/compiler/brw/brw_nir.c
+index d18883c..4e111a2 100644
+--- a/src/intel/compiler/brw/brw_nir.c
++++ b/src/intel/compiler/brw/brw_nir.c
+@@ -3390,6 +3390,13 @@ brw_vectorize_lower_mem_access(brw_pass_tracker *pt)
+     *   - fewer send messages
+     *   - reduced register pressure
+     */
++   if (pt->compiler->merge_constant_tables && !devinfo->has_lsc &&
++       OPT(intel_nir_merge_constant_tables)) {
++      OPT(nir_opt_constant_folding);
++      OPT(nir_opt_copy_prop);
++      OPT(nir_opt_dce);
++   }
++
+    if (OPT(intel_nir_blockify_uniform_loads, devinfo)) {
+       OPT(nir_opt_load_store_vectorize, &options);
+ 
+diff --git a/src/intel/compiler/intel_nir.h b/src/intel/compiler/intel_nir.h
+index ab3096d..ee02e8a 100644
+--- a/src/intel/compiler/intel_nir.h
++++ b/src/intel/compiler/intel_nir.h
+@@ -22,6 +22,7 @@ typedef nir_def *(*intel_nir_rt_write_cb)(nir_builder *, signed rt, void *data);
+ 
+ void intel_nir_apply_tcs_quads_workaround(nir_shader *nir);
+ bool intel_nir_rebase_const_offset_ubo_loads(nir_shader *shader);
++bool intel_nir_merge_constant_tables(nir_shader *shader);
+ bool intel_nir_blockify_uniform_loads(nir_shader *shader,
+                                       const struct intel_device_info *devinfo);
+ bool intel_nir_clamp_image_1d_2d_array_sizes(nir_shader *shader);
+diff --git a/src/intel/compiler/intel_nir_blockify_uniform_loads.c b/src/intel/compiler/intel_nir_blockify_uniform_loads.c
+index 1ae11e2..29ec600 100644
+--- a/src/intel/compiler/intel_nir_blockify_uniform_loads.c
++++ b/src/intel/compiler/intel_nir_blockify_uniform_loads.c
+@@ -247,3 +247,172 @@ intel_nir_blockify_uniform_loads(nir_shader *shader,
+                                      nir_metadata_control_flow,
+                                      (void *) devinfo);
+ }
++
++/* XeGfx: one block read for a constant table.
++ *
++ * Metal shaders read their constants through a pointer, a field at a time and often in different branches. The vectorizer
++ * only joins reads inside one basic block, and without the LSC a block read has to have 4 dwords, so each field stayed a
++ * SEND per pixel: QuartzCore's video colour conversion reads one table of about 112 bytes in more than 30 of them.
++ *
++ * Reads with a constant offset from the same uniform pointer are collected over the whole shader, and each window of up to
++ * 64 bytes with at least two of them becomes one block read in a block that dominates them all. A read may move out of a
++ * branch only when the shader also reads through that pointer unconditionally, so the pointer itself is known to be good;
++ * the window never starts before the first byte the shader reads. It may end up to 12 bytes after the last one (or cover
++ * fields of a branch not taken); i915 maps a scratch page behind every hole, so such a read returns rubbish nobody uses.
++ */
++struct table_read {
++   nir_intrinsic_instr *intrin;
++   nir_def *base;
++   uint32_t offset, bytes;
++};
++
++static bool
++table_read_parse(nir_intrinsic_instr *intrin, struct table_read *r)
++{
++   if (intrin->intrinsic != nir_intrinsic_load_global_constant ||
++       !(nir_intrinsic_access(intrin) & ACCESS_CAN_REORDER) ||
++       (nir_intrinsic_access(intrin) & ACCESS_VOLATILE) ||
++       intrin->def.bit_size < 8 || nir_src_is_divergent(&intrin->src[0]))
++      return false;
++
++   nir_scalar s = nir_get_scalar(intrin->src[0].ssa, 0);
++   uint64_t off = 0;
++   while (nir_scalar_is_alu(s) && nir_scalar_alu_op(s) == nir_op_iadd) {
++      nir_scalar a = nir_scalar_chase_alu_src(s, 0);
++      nir_scalar b = nir_scalar_chase_alu_src(s, 1);
++      if (nir_scalar_is_const(b)) {
++         off += nir_scalar_as_uint(b);
++         s = a;
++      } else if (nir_scalar_is_const(a)) {
++         off += nir_scalar_as_uint(a);
++         s = b;
++      } else {
++         break;
++      }
++   }
++   /* Scalars of a wider vector keep the plain path; so does a constant address. */
++   if (s.def->num_components != 1 || nir_scalar_is_const(s) || off > 1u << 20)
++      return false;
++
++   r->intrin = intrin;
++   r->base = s.def;
++   r->offset = off;
++   r->bytes = intrin->def.num_components * intrin->def.bit_size / 8;
++
++   /* The dwords of the block have to line up with the dwords of the read. */
++   return (r->offset & 3) + r->bytes <= 64;
++}
++
++static int
++table_read_cmp(const void *_a, const void *_b)
++{
++   const struct table_read *a = _a, *b = _b;
++   if (a->base != b->base)
++      return a->base->index < b->base->index ? -1 : 1;
++   if (a->offset != b->offset)
++      return a->offset < b->offset ? -1 : 1;
++   return (int)a->intrin->def.index - (int)b->intrin->def.index;
++}
++
++bool
++intel_nir_merge_constant_tables(nir_shader *shader)
++{
++   bool progress = false;
++
++   nir_divergence_analysis(shader);
++
++   nir_foreach_function_impl(impl, shader) {
++      nir_metadata_require(impl, nir_metadata_block_index |
++                                 nir_metadata_dominance);
++      nir_index_ssa_defs(impl);
++
++      struct util_dynarray reads;
++      util_dynarray_init(&reads, NULL);
++
++      nir_foreach_block(block, impl) {
++         nir_foreach_instr(instr, block) {
++            struct table_read r;
++            if (instr->type == nir_instr_type_intrinsic &&
++                table_read_parse(nir_instr_as_intrinsic(instr), &r))
++               util_dynarray_append(&reads, r);
++         }
++      }
++
++      const unsigned n = util_dynarray_num_elements(&reads, struct table_read);
++      struct table_read *r = util_dynarray_begin(&reads);
++      if (n)
++         qsort(r, n, sizeof(*r), table_read_cmp);
++
++      nir_builder b = nir_builder_create(impl);
++      bool impl_progress = false;
++
++      for (unsigned i = 0; i < n;) {
++         unsigned base_end = i;
++         bool always_read = false;
++         while (base_end < n && r[base_end].base == r[i].base) {
++            always_read |= nir_block_dominates(r[base_end].intrin->instr.block,
++                                               nir_impl_last_block(impl));
++            base_end++;
++         }
++
++         while (i < base_end) {
++            const uint32_t start = r[i].offset & ~3u;
++            uint32_t end = start;
++            nir_block *lca = NULL;
++            unsigned j = i;
++            for (; j < base_end && r[j].offset + r[j].bytes <= start + 64; j++) {
++               nir_block *block = r[j].intrin->instr.block;
++               nir_block *next = lca ? nir_dominance_lca(lca, block) : block;
++               if (lca && next != block && next != lca && !always_read)
++                  break;
++               lca = next;
++               end = MAX2(end, r[j].offset + r[j].bytes);
++            }
++
++            if (j - i < 2) {
++               i = MAX2(j, i + 1);
++               continue;
++            }
++
++            const unsigned dwords = DIV_ROUND_UP(end - start, 4);
++            const unsigned comps = dwords > 8 ? 16 : dwords > 4 ? 8 : 4;
++
++            nir_instr *def = nir_def_instr(r[i].base);
++            if (def->block == lca)
++               b.cursor = nir_after_instr_and_phis(def);
++            else
++               b.cursor = nir_after_phis(lca);
++
++            nir_def *table = nir_load_global_constant_uniform_block_intel(
++               &b, comps, 32, nir_iadd_imm(&b, r[i].base, start),
++               .access = ACCESS_NON_WRITEABLE | ACCESS_CAN_REORDER |
++                         ACCESS_CAN_SPECULATE,
++               .align_mul = 4, .align_offset = 0);
++
++            for (unsigned k = i; k < j; k++) {
++               nir_intrinsic_instr *old = r[k].intrin;
++               b.cursor = nir_before_instr(&old->instr);
++               nir_def *v = nir_extract_bits(&b, &table, 1,
++                                             (r[k].offset - start) * 8,
++                                             old->def.num_components,
++                                             old->def.bit_size);
++               /* The value read may itself be the pointer of another table. */
++               for (unsigned m = 0; m < n; m++) {
++                  if (r[m].base == &old->def)
++                     r[m].base = v;
++               }
++               nir_def_replace(&old->def, v);
++            }
++
++            impl_progress = true;
++            i = j;
++         }
++      }
++
++      util_dynarray_fini(&reads);
++      progress |= nir_progress(impl_progress, impl,
++                               nir_metadata_control_flow);
++   }
++
++   return progress;
++}
+diff --git a/src/intel/vulkan/anv_physical_device.c b/src/intel/vulkan/anv_physical_device.c
+index 4b93366..af3e566 100644
+--- a/src/intel/vulkan/anv_physical_device.c
++++ b/src/intel/vulkan/anv_physical_device.c
+@@ -3258,6 +3258,11 @@ anv_physical_device_try_create(struct vk_instance *vk_instance,
+    device->compiler->shader_debug_log = compiler_debug_log;
+    device->compiler->shader_perf_log = compiler_perf_log;
+    device->compiler->spilling_rate = device->drirc.debug.shader_spilling_rate;
++   /* XeGfx: off unless the Metal plugin (or a bench) asks for it before the device is made. */
++   {
++      const char *merge = os_get_option("XEGFX_CONST_TABLES");
++      device->compiler->merge_constant_tables = merge && merge[0] == '1';
++   }
+    device->compiler->limit_trig_input_range =
+       device->drirc.debug.limit_trig_input_range;
+ 
