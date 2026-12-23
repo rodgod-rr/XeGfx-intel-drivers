@@ -28,6 +28,7 @@
 #include "xg_fd.h"
 #include "xg_vmap.h"
 #include "xg_fbreloc.h"
+#include "xg_td.h"
 #include "xg_vm_xnu.h"
 #include "xg_pgstat.h"
 
@@ -1241,20 +1242,16 @@ xegfx_pages_sysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
 }
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_pages, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, xegfx_pages_sysctl,
     "A", "page cost per kind of GEM object: calls, us, pages, calls over 4 ms, longest us");
-extern "C" void xg_td_stats(unsigned int *n, unsigned int *sum, unsigned int *max);
 static int
 xegfx_threads_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
-	char b[96];
-	unsigned int n, sum, max;
+	char b[192];
 
-	xg_td_stats(&n, &sum, &max);
-	snprintf(b, sizeof(b), "threads %u of 4096, slots walked: average %u.%02u, longest %u", n, n ? sum / n : 0,
-	    n ? sum % n * 100 / n : 0, max);
+	xg_td_diag(b, sizeof(b));
 	return SYSCTL_OUT(req, b, strlen(b) + 1);
 }
-SYSCTL_PROC(_debug, OID_AUTO, xegfx_threads, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, xegfx_threads_sysctl,
-    "A", "thread shadows and how far a lookup walks");
+SYSCTL_PROC(_debug, OID_AUTO, xegfx_threads, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0,
+    xegfx_threads_sysctl, "A", "XeGfx thread shadows in use, and calls refused because there were too many");
 static int
 xegfx_vm_chunk_sysctl(struct sysctl_oid *oidp, void *, int, struct sysctl_req *req)
 {
