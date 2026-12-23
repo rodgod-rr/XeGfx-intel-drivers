@@ -1099,6 +1099,7 @@ static void nvmtl_dlss_device_features(VkPhysicalDeviceVulkan11Features *v11, Vk
 static int nvmtl_vk_initialize(void)
 {
     extern unsigned nvmtl_xe_live_bits(void);   // NVMTLObjects.m
+    extern void nvlog_raw(const char *fmt, ...);   // NVMTLDevice.m
     if (g_state) return g_state == 1 ? 0 : -1;
     g_state = -1;
     if (!getenv("NVRM_FLUSH_TIMEOUT_MS")) {
@@ -1137,7 +1138,7 @@ static int nvmtl_vk_initialize(void)
     if (nvmtl_vk_vendor() == 0x8086) {
         const char *e = getenv("NVMTL_CONST_TABLES"), *pn = getprogname();
         const int on = e && *e ? e[0] == '1' : pn && !strcmp(pn, "WindowServer") && (nvmtl_xe_live_bits() & 512u);
-        if (on) { setenv("XEGFX_CONST_TABLES", "1", 1); nvlog("vk: constant tables read as blocks"); }
+        if (on) { setenv("XEGFX_CONST_TABLES", "1", 1); nvlog_raw("vk: constant tables read as blocks"); }
         else unsetenv("XEGFX_CONST_TABLES");
     }
     g_lib = dlopen(NVMTL_ICD_LIB, RTLD_NOW | RTLD_LOCAL);
