@@ -1,0 +1,31 @@
+#!/bin/bash
+# Compara a tela cheia com a tela pintada numa imagem comum (xe-live, segundo numero, bit 4) ligada e desligada, sem reiniciar: o WindowServer
+# rele o xe-live a cada 250 ms.   sudo bash g15/ab-tela-imagem.sh [vazia]    ~2 minutos; nao mexa no Mac. No fim o xe-live volta ao que era.
+set -euo pipefail
+[ "$(id -u)" = 0 ] || { echo "rode com sudo"; exit 1; }
+R=$(cd "$(dirname "$0")/.." && pwd); V=${1:-}; F=/Library/GPUBundles/nvmtl-xe/xe-live; U=${SUDO_USER:?}; T=$(mktemp -d /tmp/ab-tela.XXXXXX)
+grep -aq NVMTL_SCREEN_TILED /Library/GPUBundles/NVMTLDriverXe.bundle/Contents/MacOS/NVMTLDriverXe || { echo "o plugin instalado nao tem a novidade: instale o pacote e reinicie"; exit 1; }
+[ -f "$F" ] || { echo "falta o arquivo $F"; exit 1; }
+ANTES=$(cat "$F"); read -r N1 N2 <<<"$ANTES" || true; N2=${N2:-0}; INI=$(date '+%Y-%m-%d %H:%M:%S')
+poe() { echo "$1" > "$F.novo"; chmod 644 "$F.novo"; mv -f "$F.novo" "$F"; }   # inteiro de uma vez
+fim() { poe "$ANTES"; rm -rf "$T"; }; trap fim EXIT
+swiftc -O "$R/g15/medir/tela-cheia.swift" -o "$T/tela-cheia" 2>/dev/null; chmod -R a+rX "$T"
+for m in "desligado 0" "ligado 4" "ligado 4" "desligado 0" "desligado 0" "ligado 4"; do set -- $m
+  poe "$N1 $(( (N2 & ~4) | $2 ))"; sleep 1.3   # o arquivo tem hora em segundos inteiros
+  launchctl asuser "$(id -u "$U")" sudo -u "$U" "$T/tela-cheia" nativa 3 $V | sed -E "s/ \| (WS|[0-9]+ envios).*//; s/^/$(printf %-10s "$1") /"
+done | tee "$T/tudo"
+echo; python3 -I - "$T/tudo" <<'P' | tee "$R/out/ab-tela-imagem-$(date +%H%M%S).txt"
+import re, sys, collections as C
+D = C.defaultdict(list)
+for l in open(sys.argv[1]):
+    m = re.match(r"(\S+)\s+(entrar|sair)\s*\|\s*(\d+) q/s .*?maior (\d+) ms.*?tela mediana (\d+)", l)
+    if m: D[m[1], m[2]].append((int(m[3]), int(m[4]), int(m[5])))
+med = lambda v: sorted(v)[len(v) // 2]
+print("mediana          | q/s | maior buraco | entrega->tela")
+for f in ("entrar", "sair"):
+    for k in ("desligado", "ligado"):
+        v = D[k, f]
+        if v: print("%-6s %-10s| %3d | %4d ms      | %3d ms   (%d voltas: %s q/s)" % (f, k, *[med(x) for x in zip(*v)], len(v), " ".join(str(x[0]) for x in v)))
+P
+chown "$U" "$R"/out/ab-tela-imagem-*.txt
+echo; echo "o que o WindowServer diz:"; /usr/bin/log show --start "$INI" --info --style compact --predicate 'process == "WindowServer" AND eventMessage CONTAINS "screen: "' 2>/dev/null | grep -oE 'screen: .*' | sort | uniq -c | sort -rn | head -12
