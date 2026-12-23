@@ -4,11 +4,12 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 ## Unreleased
 
-- **Constant tables read as one block (switch 512, off by default).** Metal shaders read their constants through a pointer, a field at a time and
+- **Constant tables read as one block (switch 512, on by default for WindowServer).** Metal shaders read their constants through a pointer, a field at a time and
   often in different branches; on this GPU, which has no LSC, each field was a memory access per pixel. A new Mesa step (`intel_nir_merge_constant_tables`)
   joins the reads that share a uniform pointer into block reads of up to 64 bytes. QuartzCore's video colour conversion goes from 41 accesses to 9 per
   pixel and, in a bench, from 3.25 ms to 0.95 ms per pass, with identical pixels in nine colour combinations. Other CoreAnimation shaders change little.
-  Not run in WindowServer yet.
+  On the G15, with a 1440p YouTube video playing, WindowServer's GPU work fell by about 13 % (342 to 297 million cycles per second); window and
+  fullscreen animations did not change.
 
 ## rodgod-rr 0.2.1-2, memoji fix (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
 

@@ -8090,13 +8090,13 @@ static void nvmtl_late_present(void) {
 // I-119 bisect: WindowServer waits for the command buffers whose encoder kinds match the mask in this file (1 blit,
 // 2 compute, 4 render, 8 every one; 16 applies it to other processes, 32 to them only), re-read while it runs, so a
 // wait can be toggled without restarting WindowServer.
-// <wtl> Without the file the seven switches below are on (0.1.6); with it, its number is the whole mask, so a 0 turns all of
+// <wtl> Without the file the eight switches below are on; with it, its number is the whole mask, so a 0 turns all of
 // them off. A process that may not look at the file (sandbox) gets none: there a 0 in it could not be honoured.
 // 8192 covered layers, 16384 colour compression, 33554432 linear stand-in, 67108864 own target read live,
 // 32768 (never in the default) two copies of a Managed buffer again, as on NVIDIA.
-// 512 (not in the default) constant tables read as one block; read when the process starts, so it needs a restart to change (WindowServer survives a logout).
+// 512 constant tables read as one block; read when the process starts, so it needs a restart to change (WindowServer survives a logout).
 // 268435456 half constants read together, 536870912 shared blocks, 1073741824 list of the memory in use.
-#define NVMTL_XE_LIVE_DEFAULT (8192u | 16384u | 33554432u | 67108864u | 268435456u | 536870912u | 1073741824u)
+#define NVMTL_XE_LIVE_DEFAULT (512u | 8192u | 16384u | 33554432u | 67108864u | 268435456u | 536870912u | 1073741824u)
 // </wtl>
 static unsigned nvmtl_xe_live_mask_r(int raw) {
     static _Atomic unsigned mask; static _Atomic uint64_t checked; static long mt = -1;

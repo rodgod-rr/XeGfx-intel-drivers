@@ -1133,7 +1133,7 @@ static int nvmtl_vk_initialize(void)
        though RADV compiles them. GCN 1/2 have no 16-bit ALU and keep shaderFloat16 off: their half modules stay refused,
        which is what keeps ACO from compiling half arithmetic it cannot lower there. A value the user set wins. */
     if (nvmtl_vk_vendor() == 0x1002) setenv("radv_enable_float16_gfx8", "true", 0);
-    // Constant tables read as one block (Mesa, intel_nir_merge_constant_tables). Off by default: xe-live bit 512 for
+    // Constant tables read as one block (Mesa, intel_nir_merge_constant_tables). xe-live bit 512 (in the default) for
     // WindowServer, read once at start, or NVMTL_CONST_TABLES=1. Mesa keys its shader cache on it. An inherited value is dropped.
     if (nvmtl_vk_vendor() == 0x8086) {
         const char *e = getenv("NVMTL_CONST_TABLES"), *pn = getprogname();
