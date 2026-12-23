@@ -83,7 +83,7 @@ func readAnchor(_ home: String = keyHome) -> Anchor? {
     return id.count == 20 && (64...1024).contains(k.count) ? Anchor(spki: k, skid: id) : nil }
 /// The same codeless kext AMFIAnchor's tools/make_injector.py writes. The short version names the key, so an EFI with another key gets this one.
 func writeAnchorKext(_ a: Anchor, in dir: URL) throws -> URL {
-    let u = dir.appendingPathComponent(anchorKext), f = FileManager.default; if f.fileExists(atPath: u.path) { try f.removeItem(at: u) }
+    let u = dir.appendingPathComponent(anchorKext, isDirectory: true), f = FileManager.default; if f.fileExists(atPath: u.path) { try f.removeItem(at: u) }
     let p: [String: Any] = ["CFBundleIdentifier": engineID, "IOClass": "AMFIAnchorProvider", "IOProviderClass": "IOResources", "IOResourceMatch": "IOKit", "IOMatchCategory": anchorID,
         "AMFIAnchorProviderID": anchorID, "AMFIAnchorConfig": ["SchemaVersion": 1, "Anchors": ["xegfx-setup": ["Enabled": true, "SPKI": a.spki, "SKID": a.skid] as [String: Any]]] as [String: Any]]
     let i: [String: Any] = ["CFBundleIdentifier": anchorID, "CFBundleName": "XeGfxSetupAnchor", "CFBundleVersion": "1.0.0", "CFBundleShortVersionString": "1.0.0-" + a.skid.prefix(4).map { String(format: "%02x", $0) }.joined(), "CFBundlePackageType": "KEXT",
