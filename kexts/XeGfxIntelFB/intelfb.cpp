@@ -153,6 +153,8 @@ static bool xifbReadEdid(uint8_t *edid, int *len)
 }
 #include "xifb_vbt.h"
 #include "xifb_wm.h"
+#include "xifb_mux.h"
+#include "xifb_mux_acpi.h"
 #include "dmc/xifb_dmc_adls.h"   // adls_dmc_ver2_01.bin, which i915 uses for Alder and Raptor Lake-S
 
 // DMC firmware per GPU, as i915 picks it (intel_dmc_init). Display 12 only so far: event handlers 8, main DMC only.
@@ -704,7 +706,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         if ((v & XIFB_PW_PANEL) && !(fPower & XIFB_PW_PANEL) && !panelCapable()) return kIOReturnUnsupported;
         if ((v & XIFB_PW_REFCLK) && !(v & XIFB_PW_PANEL)) return kIOReturnBadArgument;
         if ((v & XIFB_PW_DC9) && (!(v & XIFB_PW_REFCLK) || !(isDisplay12() || isDisplay13()) || isMtl())) return kIOReturnBadArgument;
-        if (fPanelOff) return kIOReturnNotReady;                     // nothing changes while the panel is down
+        if (fPanelOff || fMux.away()) return kIOReturnNotReady;      // nothing changes while the panel is down or not ours
         // the DMC enters DC5/DC6 only with the other pipes' wells off and the eDP pipe idle in self refresh (i915:
         // assert_can_enable_dc5/dc6); without its firmware nothing restores the display on the way out
         if ((v & XIFB_PW_DC) && (!(v & XIFB_PW_PSR) || !(v & XIFB_PW_DMC) || !(v & XIFB_PW_WELLS))) return kIOReturnBadArgument;
@@ -813,7 +815,10 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         0x70084, 0x70088,                                                             // cursor base, position
     };
     uint32_t fPnlRegv[sizeof(kPnlRegs) / sizeof(kPnlRegs[0])] = {}; uint32_t fPanelRegFix = 0;
-    bool fPanelOff = false; int fPanelErr = -1; uint64_t fPanelOffAt = 0; uint32_t fPanelAuxMs = 0, fPanelDownMs = 0, fPanelUpMs = 0, fPanelCr = 0, fPanelEq = 0, fPanelCount = 0;
+    bool fPanelOff = false, fPanelSink = false; int fPanelErr = -1; uint64_t fPanelOffAt = 0; uint32_t fPanelAuxMs = 0, fPanelDownMs = 0, fPanelUpMs = 0, fPanelCr = 0, fPanelEq = 0, fPanelCount = 0;
+    // --- panel on a display mux (xifb_mux.h) ---
+    XifbMux fMux; XifbMuxSink fMuxSink = {}; bool fMuxOn = false; unsigned fMuxFixed = 0;
+    struct MuxAux { bool get(uint32_t a, uint8_t *v) { return xifbDpcd(a, v, false); } void put(uint32_t a, uint8_t v) { xifbDpcd(a, &v, true); } };
     uint8_t fPanelSt[3] = {}, fPanelAdj[2] = {}, fPnlRev = 0; thread_call_t fPanelCall = nullptr; uint32_t fPanelTestS = 0;
     static uint32_t msSince(uint64_t t0) { uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns); return (uint32_t)(ns / 1000000); }
     bool waitReg(uint32_t off, uint32_t mask, uint32_t want, uint32_t ms) {
@@ -828,6 +833,13 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     static uint32_t pllEn(unsigned i) { return 0x46010 + 4 * i; }
     static uint32_t pllCfg0(unsigned i) { return i ? 0x16428c : 0x164284; }
     static uint32_t pllCfg1(unsigned i) { return i ? 0x164290 : 0x164288; }
+    // the link as the firmware set it up in the panel; only while no other GPU can have changed it
+    void panelRead() {
+        static const uint16_t dp[11] = { 0x100, 0x101, 0x107, 0x108, 0x115, 0x103, 0x104, 0x105, 0x106, 0x002, 0x00e };
+        for (unsigned i = 0; i < 11; i++) { fPnlDpcd[i] = 0; xifbDpcd(dp[i], &fPnlDpcd[i], false); }
+        fPnlRev = 0; xifbDpcd(0x000, &fPnlRev, false);
+        if (fMuxOn) { MuxAux a; xifbMuxSinkRead(a, fMuxSink); }
+    }
     // with fPowerLock held
     bool panelDown() {
         if (fPanelOff) return true;
@@ -835,9 +847,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         const uint64_t t0 = mach_absolute_time();
         if (fPower & XIFB_PW_DC) dcSet(0);
         if (fPower & XIFB_PW_PSR) psrDisable();
-        static const uint16_t dp[11] = { 0x100, 0x101, 0x107, 0x108, 0x115, 0x103, 0x104, 0x105, 0x106, 0x002, 0x00e };
-        for (unsigned i = 0; i < 11; i++) { fPnlDpcd[i] = 0; xifbDpcd(dp[i], &fPnlDpcd[i], false); }
-        fPnlRev = 0; xifbDpcd(0x000, &fPnlRev, false);
+        if (!fMux.foreign) panelRead();
         XifbPanel &s = fPnl;
         s.dpclka = rd(0x164280); s.dpll = s.dpclka & 3;
         for (unsigned i = 0; i < sizeof(kPnlRegs) / sizeof(kPnlRegs[0]); i++) fPnlRegv[i] = rd(kPnlRegs[i]);
@@ -850,7 +860,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         wr(XIFB_P1_CTL, s.p1 & ~(1u << 31)); wr(XIFB_P1_SURF, rd(XIFB_P1_SURF));
         wr(XIFB_TRANSCONF, s.conf & ~(1u << 31));
         if (!waitReg(XIFB_TRANSCONF, 1u << 30, 0, 100)) XIFBLOG("panel: transcoder did not stop (%08x)", rd(XIFB_TRANSCONF));
-        uint8_t d3 = 2; xifbDpcd(0x600, &d3, true);                 // sink to D3 (intel_dp_set_power)
+        if (fMux.reach()) { uint8_t d3 = 2; xifbDpcd(0x600, &d3, true); }   // sink to D3 (intel_dp_set_power)
         // transcoder function: enable off, then the port select (intel_ddi_disable_transcoder_func, display 12+)
         wr(0x60400, s.func & ~(1u << 31)); wr(0x60400, s.func & ~((1u << 31) | (0xfu << 27)));
         // port buffer and training pattern off, wait for the buffer to go idle (intel_disable_ddi_buf)
@@ -936,7 +946,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         // firmware and can be near zero (PP_ON_DELAYS 00010001 on the G15), so wait here, then until the sink answers
         IOSleep(200);
         uint8_t rev = 0; uint32_t auxWait = 0;
-        while (!xifbDpcd(0x000, &rev, false) && auxWait < 300) { IOSleep(10); auxWait += 10; }
+        while (!(fPanelSink = xifbDpcd(0x000, &rev, false)) && auxWait < 300) { IOSleep(10); auxWait += 10; }
         fPanelAuxMs = 200 + auxWait;
         // timings, M/N, pipe and plane registers back (count the ones DC5/DC6 lost)
         fPanelRegFix = 0;
@@ -952,6 +962,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         wr(0x164280, rd(0x164280) & ~(1u << 10)); wr(0x46140, s.clk); wr(0x60400, s.func & ~(1u << 31));
         // sink: D0, then the link settings the firmware chose
         uint8_t b = 1; xifbDpcd(0x600, &b, true); IOSleep(1);
+        if (fMux.foreign && fPanelSink) { MuxAux a; fMuxFixed = xifbMuxSinkWrite(a, fMuxSink); }
         b = fPnlDpcd[3]; xifbDpcd(0x108, &b, true);
         b = fPnlDpcd[2]; xifbDpcd(0x107, &b, true);
         if (fPnlDpcd[4] || !fPnlDpcd[0]) { b = fPnlDpcd[4]; xifbDpcd(0x115, &b, true); } else { b = fPnlDpcd[0]; xifbDpcd(0x100, &b, true); }
@@ -1068,8 +1079,128 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         if (down) panelDown(); else panelUp();
         IOLockUnlock(fPowerLock);
     }
+    // What xifb_mux.h asks for. One thread call does everything, so two requests never overlap; fMuxLock keeps display sleep
+    // and wake out of the parts that touch the panel.
+    IOLock *fMuxLock = nullptr; thread_call_t fMuxCall = nullptr, fMuxBackCall = nullptr;
+    volatile uint8_t fMuxWant = 0; bool fMuxTimed = false;            // the mode asked for, 0 for "here"; comes back by itself
+    struct { IOFBInterruptProc proc; OSObject *target; void *ref; } fConn = {};
+    volatile uint32_t fMuxAsked = 0; uint64_t fFlipAsk = 0; uint32_t fMuxTold = 0;
+    struct MuxIo {
+        XeGfxIntelFramebuffer *f;
+        void lock() { IOLockLock(f->fMuxLock); }
+        void unlock() { IOLockUnlock(f->fMuxLock); }
+        bool powered() { return f->fPwrState == 2; }
+        bool ready() { return powered() && !f->fWsAsleep && f->fConn.proc && !f->fPanelOff && !f->fBlank && f->panelCapable(); }
+        bool panelOff() { return f->fPanelOff; }
+        bool sink() { return f->fPanelSink; }
+        uint32_t pw = 0;
+        bool down(bool again) {
+            IOLockLock(f->fPowerLock);
+            if (again) f->fPower = pw;                               // panelUp() gives self refresh up when the panel does not answer
+            const bool r = f->panelDown();
+            IOLockUnlock(f->fPowerLock); return r;
+        }
+        bool up() {
+            IOLockLock(f->fPowerLock); pw = f->fPower; const bool r = f->panelUp(); IOLockUnlock(f->fPowerLock);
+            f->scalerFixWake();
+            return r;
+        }
+        bool quiet() {
+            IOLockLock(f->fPowerLock);
+            if (f->fPower & XIFB_PW_DC) f->dcSet(0);
+            if (f->fPower & XIFB_PW_PSR) f->psrDisable();
+            f->panelRead();
+            IOLockUnlock(f->fPowerLock);
+            return true;
+        }
+        void hold(bool on) { f->scanoutHold(on, "the other GPU's turn"); }
+        void tell() { f->fMuxAsked = 0; f->fMuxTold++; if (f->fConn.proc) f->fConn.proc(f->fConn.target, f->fConn.ref); }
+        // IOGraphics has asked about the connection again and no frame came for 100 ms; at least 300 ms, at most 2 s
+        uint32_t letGo() {
+            const uint64_t t0 = mach_absolute_time(); uint32_t ms;
+            while ((ms = msSince(t0)) < 2000 && (ms < 300 || !f->fMuxAsked || msSince(f->fFlipAsk) < 100)) IOSleep(10);
+            return ms;
+        }
+        int side() { return f->fMuxAcpi.side(); }
+        int mode() { return f->fMuxAcpi.mode(); }
+        bool turn(int to) { return f->fMuxAcpi.turn(to); }
+        void wait(uint32_t ms) { IOSleep(ms); }
+        // a NullMoth with this sysctl treats the built-in panel as unplugged (1) or lights it again (0); others are not told
+        bool other(bool takes) { int v = takes ? 0 : 1; return !sysctlbyname("debug.nvrmfb_mux", nullptr, nullptr, &v, sizeof v); }
+    };
+    XifbMuxAcpi fMuxAcpi; bool fMuxLooked = false; uint32_t fMuxRetry = 0;
+    void muxLook() {   // read only
+        OSString *ours = getProvider() ? OSDynamicCast(OSString, getProvider()->getProperty("acpi-path")) : nullptr;
+        if (fMuxAcpi.find(ours ? ours->getCStringNoCopy() : nullptr)) { const int sd = fMuxAcpi.side(), md = fMuxAcpi.mode(); muxSwitchNote(sd, md); }
+        else note("XeFBMuxSwitch", "%s", fMuxAcpi.why);
+        fMuxLooked = true;
+    }
+    void muxSwitchNote(int sd, int md) {
+        static const char *const s_[] = { "unknown", "integrated GPU", "discrete GPU" }, *const m_[] = { "unknown", "integrated only", "discrete only", "hybrid", "dynamic" };
+        note("XeFBMuxSwitch", "points to: %s, firmware mode: %s, %s", s_[sd], m_[md], fMuxAcpi.path);
+    }
+    void muxNote() {
+        static const char *const st[] = { "here", "leaving", "away", "coming back" };
+        note("XeFBMux", "%s, error %d (mode %u, waited %u ms, tries %u, settings put back %u)", st[fMux.state & 3], fMux.err, fMux.mode,
+             fMux.letGoMs, fMux.tries, fMuxFixed);
+    }
+    void muxTimer(int sec) {
+        if (sec <= 0) return;
+        uint64_t dl; clock_interval_to_deadline((uint32_t)sec, kSecondScale, &dl); thread_call_enter_delayed(fMuxBackCall, dl);
+    }
+    // Comes back by itself: asked for by hand, or the mux moved. Nothing here can tell whether the other GPU lit the panel, so
+    // whoever sees the picture confirms it by asking for the same again
+    bool muxComesBack() const { return fMuxTimed || fMux.moved; }
+    static void muxRun(thread_call_param_t me_, thread_call_param_t) {
+        XeGfxIntelFramebuffer *me = (XeGfxIntelFramebuffer *)me_; XifbMux &m = me->fMux;
+        MuxIo io = { me }; const uint8_t want = me->fMuxWant;
+        if (!me->fMuxLooked || (want > XIFB_MUX_LINK && !me->fMuxAcpi.dev)) me->muxLook();
+        if (want && m.state == XIFB_MUX_HERE) {
+            if (want > XIFB_MUX_LINK ? xifbMuxGo(io, m, want - XIFB_MUX_LINK) : xifbMuxLeave(io, m, want)) { if (me->fMuxWant == want) me->fMuxWant = 0; }
+            else if (me->muxComesBack()) me->muxTimer(gMuxBackS);
+        } else if (want && m.state == XIFB_MUX_AWAY && m.moved && io.side() == XIFB_MUX_IGPU) {
+            XIFBLOG("mux: the firmware moved it back");              // looked at after each wake
+            me->fMuxWant = 0;
+        } else if (!want && m.state == XIFB_MUX_AWAY) {
+            thread_call_cancel(me->fMuxBackCall);
+            const bool ours = m.moves; const int e = xifbMuxReturn(io, m);
+            // Still away. With the mux back here and no answer nobody else shows a picture, so it is tried again for a minute;
+            // where somebody else moves the mux, only a change with a time limit is. Asleep: powerBody() asks at the wake
+            if ((e == XIFB_MUX_ENOPANEL || e == XIFB_MUX_EMOVE) && !me->fMuxWant) {
+                me->fMuxWant = m.mode;
+                if (ours && e == XIFB_MUX_ENOPANEL) { if (me->fMuxRetry++ < 12) me->muxTimer(5); }
+                else if (me->muxComesBack()) me->muxTimer(gMuxBackS);
+            }
+        } else return;
+        me->muxNote();
+        if (m.moves || want > XIFB_MUX_LINK) me->muxSwitchNote(me->fMuxAcpi.lastSide, me->fMuxAcpi.lastMode);
+        if (!me->fMuxWant != (m.state == XIFB_MUX_HERE) && m.err != XIFB_MUX_EASLEEP) thread_call_enter(me->fMuxCall);
+    }
+    static void muxTimeUp(thread_call_param_t me_, thread_call_param_t) { ((XeGfxIntelFramebuffer *)me_)->muxAsk(0, true); }
+    IOReturn muxAsk(uint32_t mode, bool timed) {
+        if (!fMuxOn) return kIOReturnUnsupported;
+        if (mode > 2 * XIFB_MUX_LINK) return kIOReturnBadArgument;
+        // whoever moves the mux decides when it comes back; asked for again once there: the picture was seen, it stays
+        if (!timed || (mode > XIFB_MUX_LINK && fMux.away() && fMux.moved)) thread_call_cancel(fMuxBackCall);
+        if (mode) fMuxRetry = 0;
+        fMuxTimed = timed; fMuxWant = (uint8_t)mode;
+        thread_call_enter(fMuxCall);
+        return kIOReturnSuccess;
+    }
+    int muxInfo(char *b, size_t n) {
+        static const char *const st[] = { "here", "leaving", "away", "coming back" };
+        int o = snprintf(b, n, "panel %s, asked for %s, error %d | mode %u, let go %u back %u, waited %u ms, tries %u | told %u, asked %u, online %d, "
+                         "handler %d | switch %s, points to %d, firmware mode %d, moved %d, other driver told %d | panel power %s, link error %d, off %u ms on %u ms, answers %d | settings %02x put back %u:",
+                         st[fMux.state & 3], fMuxWant ? "the other GPU" : "here", fMux.err, fMux.mode, fMux.leaves, fMux.backs, fMux.letGoMs,
+                         fMux.tries, fMuxTold, fMuxAsked, !fMux.offline, fConn.proc != nullptr, fMuxAcpi.dev ? fMuxAcpi.path : fMuxAcpi.why, fMuxAcpi.lastSide,
+                         fMuxAcpi.lastMode, fMux.moved, fMux.told, fPanelOff ? "off" : "on", fPanelErr, fPanelDownMs,
+                         fPanelUpMs, fPanelSink, fMuxSink.valid, fMuxFixed);
+        for (unsigned i = 0; i < XIFB_MUX_DPCDS; i++) o += snprintf(b + o, n - o, " %03x=%02x", kXifbMuxDpcd[i], fMuxSink.v[i]);
+        return o;
+    }
     static void panelTest(thread_call_param_t me_, thread_call_param_t) {
         XeGfxIntelFramebuffer *me = (XeGfxIntelFramebuffer *)me_;
+        if (me->fMux.state != XIFB_MUX_HERE) return;
         me->panelSet(true);
         IOSleep(me->fPanelTestS * 1000);
         me->panelSet(false);
@@ -1245,6 +1376,10 @@ public:
     static int powerInfoCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req);
     static int regCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req);
     static int panelTestCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req);
+    static int gMuxBackS;
+    static int muxCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req);
+    static int muxInfoCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req);
+    static int muxBackCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req);
 private:
     void powerStart();
     // what this driver decided about the panel, readable with ioreg (the kernel log wraps within minutes)
@@ -1373,7 +1508,7 @@ public:
     }
     IOReturn setPowerState(unsigned long ord, IOService *dev) override {
         if (ord < 2) XIFBLOG("power: setPowerState %lu, %u ms after will-change", ord, sinceDownMs());
-        if (ord < 2 && fPwrState == 2 && fDownCall && gDownWaitMs > 0 && !fWsAsleep) {
+        if (ord < 2 && fPwrState == 2 && fDownCall && gDownWaitMs > 0 && !fWsAsleep && !fMux.offline) {   // offline: WindowServer has nothing to blank
             fDownOrd = ord; fDownDev = dev;
             thread_call_enter(fDownCall);
             return (IOReturn)((gDownWaitMs + 10000) * 1000);           // microseconds
@@ -1381,22 +1516,36 @@ public:
         if (ord < 2 && fPwrState == 2) fDownNow++;
         return powerBody(ord, dev);
     }
+    // the next start is the firmware's: it draws on the integrated GPU
+    void systemWillShutdown(IOOptionBits spec) override {
+        if (fMux.moved) { XIFBLOG("mux: back to the integrated GPU before the shutdown"); fMuxAcpi.order(XIFB_MUX_IGPU); }
+        IONDRVFramebuffer::systemWillShutdown(spec);
+    }
     IOReturn powerBody(unsigned long ord, IOService *dev) {
-        const bool down = ord < 2 && fPwrState == 2, up = ord == 2 && fPwrState < 2;
+        if (fMuxLock) IOLockLock(fMuxLock);
+        const bool down = ord < 2 && fPwrState == 2, up = ord == 2 && fPwrState < 2, away = fMux.away();
         if (down) scanoutHold(true, "display sleep");
         if (fSleepOn && fR) {
             if (down) sleepDown(ord);
         }
         // the panel goes down after IOGraphics has stopped with it and comes back before IOGraphics resumes
         if (ord > 0 && fPwrState == 0 && fR && fRefclkSet) refclkSet(false);
-        if (up && fR && fPanelOff) panelSet(false);
+        if (up && fR && fPanelOff && !away) panelSet(false);          // the other GPU's panel stays dark on this side
         if (fSleepOn && fR && up) sleepUp(fPwrState);
-        if (up && fR) scalerFixWake();
+        if (up && fR && !away) scalerFixWake();
         fPwrState = ord;
-        if (up) scanoutHold(false, "");
+        if (up && !away) scanoutHold(false, "");
+        // not across this call: it may wait for IOGraphics' own lock, which setDisplayMode()'s caller holds
+        if (fMuxLock) IOLockUnlock(fMuxLock);
         const IOReturn r = IONDRVFramebuffer::setPowerState(ord, dev);
+        if (fMuxLock) IOLockLock(fMuxLock);
         if (down && fR && (fPower & XIFB_PW_PANEL)) panelSet(true);
         if (ord == 0 && fR && fPanelOff && (fPower & XIFB_PW_REFCLK)) refclkSet(true);
+        if (up && away && fPanelOff && (fPower & XIFB_PW_DC) && fPowerLock) {   // panelUp() would have allowed them again
+            IOLockLock(fPowerLock); dcSet(fPower & XIFB_PW_DC6 ? 2 : 1); IOLockUnlock(fPowerLock);
+        }
+        if (fMuxLock) IOLockUnlock(fMuxLock);
+        if (up && away) thread_call_enter(fMuxCall);                   // asked back while asleep, or the firmware moved the mux
         return r;
     }
 private:
@@ -1860,7 +2009,12 @@ public:
     IOReturn setDisplayMode(IODisplayModeID id, IOIndex depth) override {
         uint32_t m;
         if (!modesOn()) return IONDRVFramebuffer::setDisplayMode(id, depth);
-        return modeOf(id, &m) ? modeSet(m) : kIOReturnUnsupportedMode;
+        if (!modeOf(id, &m)) return kIOReturnUnsupportedMode;
+        if (!fMuxLock) return modeSet(m);
+        IOLockLock(fMuxLock);                                          // offline: asked again when the panel is back
+        const IOReturn r = fMux.away() ? kIOReturnNotReady : modeSet(m);
+        IOLockUnlock(fMuxLock);
+        return r;
     }
     IOReturn setStartupDisplayMode(IODisplayModeID id, IOIndex depth) override {
         return (uint32_t)id > XIFB_MODE_ID && modesOn() ? kIOReturnSuccess : IONDRVFramebuffer::setStartupDisplayMode(id, depth);
@@ -1899,6 +2053,16 @@ public:
         if (fn && fn->isEqualTo("xgScanoutFlip")) return scanoutFlip((uint64_t)(uintptr_t)a, (uint32_t)(uintptr_t)b, c == nullptr);
         // "xgPipeColour" (const xefb_colour *): linearization, matrix and gamma of pipe A, all three replaced
         if (fn && a && fn->isEqualTo("xgPipeColour")) return colourSet((const xefb_colour *)a);
+        // For whatever moves the display mux (xegfxmux=1). "xgMuxSet" (1: let the panel go, off; 2: let it go, link left on; 3, 4:
+        // the same, and move the mux through ACPI; 0: take it back): asks and returns. "xgMuxState" (uint32_t *state, int32_t *error):
+        // 0 here, 1 leaving, 2 away, 3 coming back. With 1 and 2 the mux may move to the other GPU once the state is 2, and must
+        // point here again before 0. With 3 and 4 it comes back after debug.xefb_mux_back seconds, unless asked again once away.
+        if (fn && fn->isEqualTo("xgMuxSet")) return muxAsk((uint32_t)(uintptr_t)a, false);
+        if (fn && a && fn->isEqualTo("xgMuxState")) {
+            if (!fMuxOn) return kIOReturnUnsupported;
+            *(uint32_t *)a = fMux.state; if (b) *(int32_t *)b = fMux.err;
+            return kIOReturnSuccess;
+        }
         if (fn && a && fn->isEqualTo("xgScanoutLive")) { *(uint32_t *)a = fR ? scanoutLive() : 1; return kIOReturnSuccess; }
         return IONDRVFramebuffer::callPlatformFunction(fn, wait, a, b, c, d);
     }
@@ -1992,6 +2156,7 @@ public:
     }
     IOReturn scanoutFlip(uint64_t off, uint32_t pitch, bool wait, bool x = false) {
         if (!fR) return kIOReturnNotReady;
+        if (pitch) fFlipAsk = mach_absolute_time();
         if (fBig && (!fBigUp || fBigOwn) && !bigShow()) return kIOReturnNotReady;
         IOLock *l = flipLock();
         if (!l) return kIOReturnNoMemory;
@@ -2192,14 +2357,20 @@ public:
         if (!fVblLock) fVblLock = IOLockAlloc();
         return IONDRVFramebuffer::start(provider);
     }
-    bool hasDDCConnect(IOIndex ci) override { return fEdidLen ? true : IONDRVFramebuffer::hasDDCConnect(ci); }
+    bool hasDDCConnect(IOIndex ci) override { return fMux.offline ? false : fEdidLen ? true : IONDRVFramebuffer::hasDDCConnect(ci); }
     IOReturn getDDCBlock(IOIndex ci, UInt32 block, IOSelect type, IOOptionBits opt, UInt8 *data, IOByteCount *len) override {
+        if (fMux.offline) return kIOReturnUnsupported;
         if (!fEdidLen) return IONDRVFramebuffer::getDDCBlock(ci, block, type, opt, data, len);
         if (!data || !len || block < 1 || (int)(block * 128) > fEdidLen) return kIOReturnUnsupported;
         IOByteCount n = *len < 128 ? *len : 128; bcopy(fEdid + (block - 1) * 128, data, n); *len = n;
         return kIOReturnSuccess;
     }
     IOReturn getAttributeForConnection(IOIndex ci, IOSelect attr, uintptr_t *value) override {
+        if (attr == kConnectionCheckEnable || attr == kConnectionEnable) {
+            fMuxAsked = fMuxAsked + 1;
+            if (fMux.offline) { if (value) *value = 0; return kIOReturnSuccess; }   // success with 0: the display is not here
+        }
+        if (fMux.offline && attr == kConnectionSupportsHLDDCSense) return kIOReturnUnsupported;
         if (fEdidLen && attr == kConnectionSupportsHLDDCSense) return kIOReturnSuccess;
         // AppleBacklight passes a zeroed 128 byte block: lowest level at offset 8, highest at offset 16
         if (fBlPeriod && attr == XIFB_ATTR_BKLT && value) { blProfile(); value[1] = 0; value[2] = XIFB_BL_MAX; return kIOReturnSuccess; }
@@ -2236,6 +2407,12 @@ public:
             XIFBLOG("vblank interrupt registration: 0x%x", r);
             return r;
         }
+        // asked for in IOFramebuffer::open(); a panel that never leaves has no use for it, so only with xegfxmux=1
+        if (type == kIOFBConnectInterruptType && fMuxOn && iref) {
+            fConn.target = target; fConn.ref = ref; __atomic_store_n(&fConn.proc, proc, __ATOMIC_RELEASE); *iref = &fConn;
+            XIFBLOG("mux: connection handler registered");
+            return kIOReturnSuccess;
+        }
         return IONDRVFramebuffer::registerForInterruptType(type, proc, target, ref, iref);
     }
     IOReturn unregisterInterrupt(void *iref) override {
@@ -2243,6 +2420,7 @@ public:
             IOLockLock(fVblLock); v->on = false; v->proc = nullptr; vblUpdate(); IOLockUnlock(fVblLock);
             return kIOReturnSuccess;
         }
+        if (iref == &fConn) { __atomic_store_n(&fConn.proc, (IOFBInterruptProc)nullptr, __ATOMIC_RELEASE); return kIOReturnSuccess; }
         return IONDRVFramebuffer::unregisterInterrupt(iref);
     }
     IOReturn setInterruptState(void *iref, UInt32 state) override {
@@ -2250,6 +2428,7 @@ public:
             IOLockLock(fVblLock); v->on = state == kEnabledInterruptState; vblUpdate(); IOLockUnlock(fVblLock);
             return kIOReturnSuccess;
         }
+        if (iref == &fConn) return kIOReturnSuccess;
         return IONDRVFramebuffer::setInterruptState(iref, state);
     }
     // IOGraphics computes the exact frame period from this; the boot NDRV has no timing to give
@@ -2277,7 +2456,8 @@ public:
     }
     IOReturn setAttributeForConnection(IOIndex ci, IOSelect attr, uintptr_t value) override {
         if (fBlPeriod && attr == XIFB_ATTR_BKLT) {
-            wr(fBlCtl + 8, blDuty(value));
+            if (fMux.away() && fPanelOff) fPnl.blduty = blDuty(value);  // for when the panel is back
+            else wr(fBlCtl + 8, blDuty(value));
             return kIOReturnSuccess;
         }
         return IONDRVFramebuffer::setAttributeForConnection(ci, attr, value);
@@ -2330,13 +2510,44 @@ int XeGfxIntelFramebuffer::panelTestCtl(struct sysctl_oid *oidp, void *arg1, int
     if (e || !req->newptr) return e;
     if (!gFb || !gFb->fPanelCall) return ENXIO;
     if (v < 1 || v > 30) return EINVAL;
-    if (gFb->fPanelOff || !gFb->panelCapable()) return ENOTSUP;
+    if (gFb->fPanelOff || gFb->fMux.state != XIFB_MUX_HERE || !gFb->panelCapable()) return ENOTSUP;
     gFb->fPanelTestS = (uint32_t)v;
     thread_call_enter(gFb->fPanelCall);
     return 0;
 }
 SYSCTL_PROC(_debug, OID_AUTO, xefb_panel_test, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, XeGfxIntelFramebuffer::panelTestCtl, "I",
             "test while awake: eDP panel, port, transcoder and PLL off for <s> seconds (1-30), then on with a new link training");
+int XeGfxIntelFramebuffer::muxCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
+{
+    int v = gFb && gFb->fMux.state != XIFB_MUX_HERE ? gFb->fMux.mode + (gFb->fMux.moves ? XIFB_MUX_LINK : 0) : 0, e = sysctl_handle_int(oidp, &v, 0, req);
+    if (e || !req->newptr) return e;
+    if (!gFb) return ENXIO;
+    if (v < 0 || v > 2 * XIFB_MUX_LINK) return EINVAL;
+    return gFb->muxAsk((uint32_t)v, true) == kIOReturnSuccess ? 0 : ENOTSUP;
+}
+SYSCTL_PROC(_debug, OID_AUTO, xefb_mux, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, XeGfxIntelFramebuffer::muxCtl, "I",
+            "xegfxmux=1, built-in panel: 0 on this GPU, 1 let go with its power and link off, 2 let go with the link left on, 3 and 4 the same and the mux moved to the other GPU (written again there: it stays)");
+int XeGfxIntelFramebuffer::gMuxBackS = 20;
+int XeGfxIntelFramebuffer::muxBackCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
+{
+    int v = gMuxBackS, e = sysctl_handle_int(oidp, &v, 0, req);
+    if (e || !req->newptr) return e;
+    if (v < 0 || v > 3600) return EINVAL;
+    gMuxBackS = v;
+    // not while it is being tried again with the mux back here
+    if (gFb && gFb->fMux.away() && gFb->muxComesBack() && (gFb->fMux.moved || !gFb->fMux.moves)) { thread_call_cancel(gFb->fMuxBackCall); gFb->muxTimer(v); }   // counted from now; 0 keeps it there
+    return 0;
+}
+SYSCTL_PROC(_debug, OID_AUTO, xefb_mux_back, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, XeGfxIntelFramebuffer::muxBackCtl, "I",
+            "seconds after which a panel let go through debug.xefb_mux is taken back; 0 keeps it on the other GPU");
+int XeGfxIntelFramebuffer::muxInfoCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
+{
+    const size_t n = 1024; char *b = (char *)IOMalloc(n); if (!b) return ENOMEM;
+    b[0] = 0; if (gFb) gFb->muxInfo(b, n);
+    const int e = SYSCTL_OUT(req, b, strlen(b) + 1); IOFree(b, n); return e;
+}
+SYSCTL_PROC(_debug, OID_AUTO, xefb_mux_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, nullptr, 0,
+            XeGfxIntelFramebuffer::muxInfoCtl, "A", "where the built-in panel is and how the last change went");
 int XeGfxIntelFramebuffer::powerInfoCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
 {
     const size_t n = 2048; char *b = (char *)IOMalloc(n); if (!b) return ENOMEM;
@@ -2386,4 +2597,16 @@ void XeGfxIntelFramebuffer::powerStart()
     sysctl_register_oid(&sysctl__debug_xefb_colour_sets); sysctl_register_oid(&sysctl__debug_xefb_colour_flags); sysctl_register_oid(&sysctl__debug_xefb_colour_us);
     uint32_t v = 0;
     if (PE_parse_boot_argn("xeintelfbpower", &v, sizeof v) && v) { const IOReturn e = powerSet(v); XIFBLOG("power: xeintelfbpower=%x gives 0x%x", v, e); }
+    // after xeintelfbpower, before IOFramebuffer::open() asks for the connection interrupt
+    uint32_t mux = 0;
+    if (PE_parse_boot_argn("xegfxmux", &mux, sizeof mux) && mux == 1) {
+        if (!panelCapable()) { note("XeFBMux", "off: display not supported"); return; }
+        fMuxLock = IOLockAlloc();
+        fMuxCall = thread_call_allocate(&XeGfxIntelFramebuffer::muxRun, this);
+        fMuxBackCall = thread_call_allocate(&XeGfxIntelFramebuffer::muxTimeUp, this);
+        if (!fMuxLock || !fMuxCall || !fMuxBackCall) { XIFBLOG("mux: off, no memory"); return; }
+        sysctl_register_oid(&sysctl__debug_xefb_mux); sysctl_register_oid(&sysctl__debug_xefb_mux_back); sysctl_register_oid(&sysctl__debug_xefb_mux_info);
+        fMuxOn = true; note("XeFBMux", "here");
+        uint64_t dl; clock_interval_to_deadline(20, kSecondScale, &dl); thread_call_enter_delayed(fMuxCall, dl);   // only looks for the mux
+    }
 }
