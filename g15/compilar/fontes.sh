@@ -42,4 +42,6 @@ git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-submit-list.patch"
 git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-constant-tables.patch"
 # um mapeamento de CPU por bloco de memoria, em vez de um por lista de comandos; so com XEGFX_SLAB_MAP=1, que o plugin poe
 git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-slab-map.patch"
+# a espera por um envio usa o que o kernel responde (sem erro) em vez de perguntar pelo reset, e zera varias travas numa chamada
+git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-wait-report.patch"
 echo FIM

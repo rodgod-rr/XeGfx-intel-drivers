@@ -1,0 +1,163 @@
+diff --git a/src/util/u_sync_provider.c b/src/util/u_sync_provider.c
+index f211faf..6f2ff0d 100644
+--- a/src/util/u_sync_provider.c
++++ b/src/util/u_sync_provider.c
+@@ -3,10 +3,15 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include <errno.h>
++#include <stdint.h>
++
+ #include "util/u_memory.h"
+ #include "util/u_sync_provider.h"
+ #include <xf86drm.h>
+ 
++__thread struct util_sync_wait_report util_sync_wait_report;
++
+ struct util_sync_provider_drm {
+    struct util_sync_provider base;
+    int drm_fd;
+@@ -59,7 +64,23 @@ static int
+ drm_syncobj_wait(struct util_sync_provider *p, uint32_t *handles, unsigned num_handles,
+                  int64_t timeout_nsec, unsigned flags, uint32_t *first_signaled)
+ {
+-   return drmSyncobjWait(drm_fd(p), handles, num_handles, timeout_nsec, flags, first_signaled);
++   /* drmSyncobjWait() with the pad word kept */
++   struct drm_syncobj_wait args = {
++      .handles = (uintptr_t)handles,
++      .timeout_nsec = timeout_nsec,
++      .count_handles = num_handles,
++      .flags = flags,
++   };
++   int ret = drmIoctl(drm_fd(p), DRM_IOCTL_SYNCOBJ_WAIT, &args);
++   if (ret == 0 && args.pad == 1)
++      util_sync_wait_report.clean++;
++   else
++      util_sync_wait_report.unknown++;
++   if (ret < 0)
++      return -errno;
++   if (first_signaled)
++      *first_signaled = args.first_signaled;
++   return ret;
+ }
+ 
+ static int
+@@ -86,6 +107,7 @@ drm_syncobj_timeline_wait(struct util_sync_provider *p, uint32_t *handles, uint6
+                           unsigned num_handles, int64_t timeout_nsec, unsigned flags,
+                           uint32_t *first_signaled)
+ {
++   util_sync_wait_report.unknown++;
+    return drmSyncobjTimelineWait(drm_fd(p), handles, points, num_handles, timeout_nsec, flags, first_signaled);
+ }
+ 
+diff --git a/src/util/u_sync_provider.h b/src/util/u_sync_provider.h
+index 1b556be..7cc6bd9 100644
+--- a/src/util/u_sync_provider.h
++++ b/src/util/u_sync_provider.h
+@@ -12,6 +12,15 @@
+ extern "C" {
+ #endif
+ 
++/* XeGfx: what the last waits of this thread said about their fences. The kernel driver answers a binary wait with 1 in the
++ * word Linux leaves unused when every fence signalled without an error, so the caller need not ask for the reset
++ * statistics of its contexts. Zero both before a wait; the wait was clean when `clean` is not 0 and `unknown` is.
++ */
++struct util_sync_wait_report {
++   unsigned clean, unknown;
++};
++extern __thread struct util_sync_wait_report util_sync_wait_report;
++
+ struct util_sync_provider {
+    int (*create)(struct util_sync_provider *p, uint32_t flags, uint32_t *handle);
+    int (*destroy)(struct util_sync_provider *p, uint32_t handle);
+diff --git a/src/vulkan/runtime/vk_fence.c b/src/vulkan/runtime/vk_fence.c
+index 8e43ea0..a1bed7b 100644
+--- a/src/vulkan/runtime/vk_fence.c
++++ b/src/vulkan/runtime/vk_fence.c
+@@ -23,7 +23,10 @@
+ 
+ #include "vk_fence.h"
+ 
++#include "util/os_misc.h"
+ #include "util/os_time.h"
++#include "util/u_atomic.h"
++#include "util/u_sync_provider.h"
+ #include "util/perf/cpu_trace.h"
+ 
+ #ifndef _WIN32
+@@ -206,6 +209,9 @@ vk_common_ResetFences(VkDevice _device,
+ {
+    VK_FROM_HANDLE(vk_device, device, _device);
+ 
++   /* XeGfx: the permanent payloads go in one call into the kernel */
++   STACK_ARRAY(struct vk_sync *, syncs, fenceCount);
++
+    for (uint32_t i = 0; i < fenceCount; i++) {
+       VK_FROM_HANDLE(vk_fence, fence, pFences[i]);
+ 
+@@ -218,12 +224,13 @@ vk_common_ResetFences(VkDevice _device,
+        */
+       vk_fence_reset_temporary(device, fence);
+ 
+-      VkResult result = vk_sync_reset(device, &fence->permanent);
+-      if (result != VK_SUCCESS)
+-         return result;
++      syncs[i] = &fence->permanent;
+    }
+ 
+-   return VK_SUCCESS;
++   VkResult result = vk_sync_reset_many(device, fenceCount, syncs);
++   STACK_ARRAY_FINISH(syncs);
++
++   return result;
+ }
+ 
+ VKAPI_ATTR VkResult VKAPI_CALL
+@@ -246,6 +253,30 @@ vk_common_GetFenceStatus(VkDevice _device,
+       return result;
+ }
+ 
++/* XeGfx: true when the kernel said, with the wait itself, that no fence of it carries an error. Asking for the reset
++ * statistics as well is one more call into the kernel per frame; it is still made once a second, for a context nobody
++ * waits on. XEGFX_WAIT_REPORT=0 asks every time.
++ */
++static bool
++vk_fence_wait_was_clean(void)
++{
++   static int enabled = -1;
++   static int64_t asked;
++
++   if (enabled < 0) {
++      const char *e = os_get_option("XEGFX_WAIT_REPORT");
++      enabled = !(e && e[0] == '0');
++   }
++   if (!enabled || util_sync_wait_report.unknown || !util_sync_wait_report.clean)
++      return false;
++
++   const int64_t now = os_time_get_nano();
++   if (now - p_atomic_read(&asked) < 1000000000ll)
++      return true;
++   p_atomic_set(&asked, now);
++   return false;
++}
++
+ VKAPI_ATTR VkResult VKAPI_CALL
+ vk_common_WaitForFences(VkDevice _device,
+                         uint32_t fenceCount,
+@@ -279,11 +310,15 @@ vk_common_WaitForFences(VkDevice _device,
+    if (!waitAll)
+       wait_flags |= VK_SYNC_WAIT_ANY;
+ 
++   util_sync_wait_report = (struct util_sync_wait_report) {0};
+    VkResult result = vk_sync_wait_many(device, fenceCount, waits,
+                                        wait_flags, abs_timeout_ns);
+ 
+    STACK_ARRAY_FINISH(waits);
+ 
++   if (result == VK_SUCCESS && vk_fence_wait_was_clean())
++      return VK_SUCCESS;
++
+    VkResult device_status = vk_device_check_status(device);
+    if (device_status != VK_SUCCESS)
+       return device_status;
