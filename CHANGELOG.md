@@ -4,6 +4,15 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 ## Unreleased
 
+- **GPU submissions no longer leave kernel memory behind** (from [WTLIntelGfx #59](https://github.com/watchthelight-labs/WTLIntelGfx/pull/59)).
+  Every request made an XNU thread call for its watchdog timer and nothing freed it: 8,000 submissions left 8,300 to 9,900 blocks of 128 bytes on the
+  test laptop (`g15/medir/vazamento.sh`). All timers now share one sorted queue and one thread call. Built, host tests pass, not booted yet.
+- **The thread table empties itself** (from [WTLIntelGfx #60](https://github.com/watchthelight-labs/WTLIntelGfx/pull/60)). It had 4,096 entries that were
+  never given back, and a full table was a panic. A thread now has an entry only while it is inside the driver; this fork's own ways in (sandboxed apps,
+  the zero-copy screen, clock and usage) do the same. `debug.xegfx_threads` shows how many are in use. Built, host tests pass, not booted yet.
+- **Smaller fixes from the same pull requests and #55**: destroying a GPU sync object twice no longer panics, a spinlock is free before its owner can be
+  switched out, a wakeup sent while another waiter times out is not lost, a wait that signals may interrupt uses XNU's value for it, and an ioctl
+  by number checks its owner under the lock that takes the file.
 - **The display can scan out X-tiled frames** (off by default). The GPU writes a composited pixel into
   X tiles in 0.20 to 0.37 ns, against 0.79 into the linear surface used today (bench, i5-13450HX). XeGfxIntelFB now switches plane 1 between the two
   layouts frame by frame, XeGfxAccel keeps which panel surfaces are tiled and turns such a frame back into rows when it has to copy it.

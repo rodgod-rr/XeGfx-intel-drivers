@@ -6,7 +6,8 @@
  */
 // extract: shim/src/xnu/xg_fd.cpp xg_fd_minor xg_fd_makedev xg_fd_inst_of xg_fd_d_open xg_fd_d_close xg_fd_d_rw
 // extract: shim/src/xnu/xg_fd.cpp xg_fd_d_read xg_fd_d_write xg_fd_d_ioctl xg_fd_remote_ioctl xg_fd_d_select xg_fd_clone
-// extract: shim/src/xnu/xg_kext.cpp xegfx_stage_sysctl
+// extract: shim/src/xnu/xg_fd.cpp xg_fd_remote_open xg_fd_remote_close
+// extract: shim/src/xnu/xg_kext.cpp xg_run_to xegfx_stage_sysctl
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -50,8 +51,10 @@ xg_fd_dev_rw(int, int, unsigned long long, unsigned long, long long *, int, unsi
 }
 int xg_fd_dev_ioctl(int, int, unsigned long, void *, int) { return driver(0); }
 int xg_fd_dev_poll(int, int) { return driver(0); }
-int xg_fd_inst_alloc(int) { return driver(5); }
+static int quiet;
+int xg_fd_inst_alloc(int) { return quiet ? 5 : driver(5); }
 void xg_fd_inst_free(int) { driver(0); }
+int xg_fd_slot_by_name(const char *) { CHECK(inside == 1); return 3; }
 static int owner = 77;
 int xg_fd_inst_owner(int) { CHECK(inside == 1); return owner; }
 }
@@ -95,6 +98,10 @@ static void xg_fd_restore_wait(const xg_fd_wait_save *) {}
 static int xg_fd_ioctl_note(int, unsigned long, int error) { return error; }
 static int xg_fd_ioctl_errno(int error) { return error; }
 static int xg_fd_errno(int error) { return error; }
+#define FREAD 1
+#define FWRITE 2
+static int kauth_cred_get(void) { return 0; }
+static bool kauth_cred_issuser(int) { return false; }
 struct sysctl_oid;
 struct sysctl_req { int newptr, value; };
 static int sysctl_handle_int(void *, int *v, int, struct sysctl_req *r) { *v = r->value; return 0; }
@@ -149,6 +156,13 @@ main()
 		went("select", xg_fd_d_select(open_dev(), 1, nullptr, nullptr), 0, 1, false);
 		went("close", xg_fd_d_close(open_dev(), 0, 0, nullptr), 0, 0, true);
 		went("unclone", xg_fd_clone(open_dev(), DEVFS_CLONE_FREE), 0, 0, true);
+		/* the sandbox's open and close, through XeGfxAccel's user client */
+		int minor = -1;
+		quiet = 1;
+		went("remote open", xg_fd_remote_open("/dev/dri/renderD128", &minor), 0, no, false);
+		quiet = 0;
+		CHECK(minor == (no ? -1 : XG_FD_INST_MINOR(5, 3)));
+		went("remote close", xg_fd_remote_close(XG_FD_INST_MINOR(5, NODE)), 0, 0, true);
 		gStage = 0;
 		went("stage", xegfx_stage_sysctl(nullptr, nullptr, 0, &req), 0, 0, true);
 		CHECK(gStage == 1 && sel_lock.held == 0 && stage_lock.held == 0);
