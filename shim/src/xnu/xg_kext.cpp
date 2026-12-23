@@ -645,6 +645,7 @@ xg_run_stage(int s)
 static int
 xg_run_to(int v)
 {
+	xg_td_in in(XG_TD_MUST);
 	IOLockLock(gStageLock);
 	while (gStage < v) {
 		int s = gStage + 1, rc = xg_run_stage(s);
