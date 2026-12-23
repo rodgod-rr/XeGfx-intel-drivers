@@ -6,7 +6,7 @@ import DiskArbitration
 /// that was not listed first, and the original config.plist stays beside the new one for undo.
 /// What is changed for XeGfx follows docs/INSTALL.md of the XeGfx repository.
 
-struct EFIOptions { var video = false, cores = false, nvidiaOff = false, nvidiaPath: String?, args: [String] = [], remove: Set<String> = [], kexts: [Dropped] = [], rescue = false }
+struct EFIOptions { var video = false, cores = false, nvidiaOff = false, nvidiaPath: String?, args: [String] = [], remove: Set<String> = [], kexts: [Dropped] = [], rescue = false, anchor = false, amfi = AMFIStep.notYet }
 struct EFIError: Error { let text: Loc; init(_ p: String, _ e: String) { text = Loc(p, e) } }
 struct EFIPlan { var config: Data, changes: [Loc], copyCores: Bool, args: [String], kexts: [Dropped] = [], copyRescue = false }   // kexts: the folders to copy
 
@@ -200,7 +200,15 @@ struct EFIFolder {
     var bootArgs: [String] {
         let r = (try? PropertyListSerialization.propertyList(from: Data(contentsOf: config), format: nil)) as? NSDictionary
         return ((r?.value(forKeyPath: "NVRAM.Add") as? NSDictionary)?[appleGUID] as? NSDictionary)?["boot-args"].flatMap { $0 as? String }?.split(separator: " ").map(String.init) ?? [] }
-    func plan(_ o: EFIOptions) throws -> EFIPlan { try planEFI(try Data(contentsOf: config), o, coresPresent: FileManager.default.fileExists(atPath: cores.path), present: present(), rescuePresent: FileManager.default.fileExists(atPath: rescue.path)) }
+    func plan(_ chosen: EFIOptions) throws -> EFIPlan {
+        var o = chosen; let here = present()
+        if o.anchor {
+            if o.amfi == .ready { o.remove.formUnion(bootArgs.filter { amfiIsOff([$0]) }); o.args.removeAll { amfiIsOff([$0]) } }   // without this the signature would protect nothing
+            else if amfiIsOff(Array(o.remove)) {
+                throw EFIError("Ainda não tire o amfi_get_out_of_my_way: o AMFI recusaria um driver, e a tela poderia ficar preta.",
+                               "Do not take amfi_get_out_of_my_way out yet: AMFI would refuse a driver, and the screen could stay black.") }
+            o.kexts = try anchorKexts(present: here) + o.kexts.filter { ![engineKext, anchorKext].contains($0.name) } }
+        return try planEFI(try Data(contentsOf: config), o, coresPresent: FileManager.default.fileExists(atPath: cores.path), present: here, rescuePresent: FileManager.default.fileExists(atPath: rescue.path)) }
 
     /// `expected`: the plan the person saw. If the file changed in between, nothing is written.
     func apply(_ o: EFIOptions, expected: EFIPlan) throws {
@@ -281,7 +289,8 @@ func nvidiaPath() -> String? {
 /// --efi plan|apply|undo <folder> [--rescue] [--video] [--cores] [--nvidia-off] [--arg a]... [--remove a]... [--kexts folder]
 func efiCommand(_ a: [String]) -> Int32 {
     guard a.count >= 2 else { print("--efi plan|apply|undo <folder> [--video] [--cores] [--nvidia-off] [--arg a]"); return 2 }
-    var o = EFIOptions(video: a.contains("--video"), cores: a.contains("--cores"), nvidiaOff: a.contains("--nvidia-off"), nvidiaPath: nvidiaPath(), rescue: a.contains("--rescue"))
+    var o = EFIOptions(video: a.contains("--video"), cores: a.contains("--cores"), nvidiaOff: a.contains("--nvidia-off"), nvidiaPath: nvidiaPath(), rescue: a.contains("--rescue"), anchor: a.contains("--anchor"))
+    if o.anchor { o.amfi = readAMFIStep() }
     for (i, x) in a.enumerated() where i + 1 < a.count { if x == "--arg" { o.args.append(a[i + 1]) } else if x == "--remove" { o.remove.insert(a[i + 1]) } else if x == "--kexts" { o.kexts = readKextFolder(URL(fileURLWithPath: a[i + 1])).good } }
     do {
         let f = try EFIFolder(URL(fileURLWithPath: a[1]))

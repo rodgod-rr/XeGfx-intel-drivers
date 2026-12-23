@@ -20,6 +20,9 @@ administrator password.
   dependency is refused, a kext already there is replaced by the other version, and undo puts it back.
 - Driver: finds the newest XeGfx release on GitHub, checks its SHA-256, and installs or removes it with the release's own script, after a
   rehearsal. It refuses when AMFI would not accept the driver; a Mac with its own certificate needs its signing script. GitHub is asked only when you click.
+- Signature with AMFI on (`Sources/Signer.swift`): makes an RSA chain on the Mac with the system's openssl, writes the codeless anchor kext, puts it in the test EFI with
+  AMFIAnchor 0.1.2 (BSD-3-Clause, by b00t0x), and signs the driver with rcodesign 0.29.0 (MPL-2.0). `amfi_get_out_of_my_way` goes only when AMFIAnchor reports the key as
+  accepted, the installed driver carries it, and every other driver has a certificate. `--key` shows where it stands.
 - Monitor: CPU per core (P and E with IntelHybridCores), temperature, each GPU (Intel and NVIDIA side by side), RAM and swap. It reads only while the
   window is visible. Intel GPU usage needs XeGfx 0.2.0 or later.
 - Menu bar: choose what is shown, all together in two rows or each item on its own. Each name can have its own colour. Click for the monitor, right click for the menu. It can open at login.
@@ -28,6 +31,6 @@ administrator password.
 - The app uploads nothing. "Send report" shows the whole text, copies it and opens the GitHub form; you paste, read and publish it.
 - Serial numbers, UUIDs, addresses, user and computer names are taken out.
 
-Build with the Command Line Tools: `bash build.sh`. Without the window: `XeGfxSetup --report` or `--json`.
+Build with the Command Line Tools: `RCODESIGN=<rcodesign from the apple-codesign 0.29.0 release, macos-universal> bash build.sh`. Licences: `vendor/Licenses`. Without the window: `XeGfxSetup --report` or `--json`.
 
 "Recommended" means someone ran it on that model (`Sources/Diagnosis.swift`). The GPU list comes from the Linux i915 driver (MIT, Intel Corporation).

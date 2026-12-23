@@ -65,16 +65,20 @@ func download(_ r: Release) async throws -> URL {
 // MARK: signing
 
 /// How this Mac accepts the driver. A wrong answer here can end in a black screen, so without a clear yes the install is refused.
-enum Signing: Equatable { case adHoc, own(String), refused }
-func signing(authority: String?, amfiOff: Bool, helpers: [String]) -> Signing {
+enum Signing: Equatable { case adHoc, own(String), appKey, refused }
+func signing(authority: String?, amfiOff: Bool, helpers: [String], key: KeyState = .none) -> Signing {
+    let ours = authority?.hasPrefix("XeGfx Setup ") == true
+    if key == .accepted && (authority == nil || ours) { return .appKey }
+    if ours { return amfiOff ? key == .none ? .adHoc : .appKey : .refused }   // signed by this app, but the key is not accepted on this boot
     if let a = authority { return .own(a) }                   // what works here today was signed with a certificate
     if helpers.contains("AMFIAnchor") && !amfiOff { return .own("AMFIAnchor") }
     return amfiOff || helpers.contains("AMFIPass") ? .adHoc : .refused }
-func readSigning() -> Signing {
+func driverAuthority() -> String? {
     let c = run("/bin/sh", ["-c", "/usr/bin/codesign -dv --verbose=2 /Library/GPUBundles/NVMTLDriverXe.bundle 2>&1"]).out
-    let a = c.split(separator: "\n").first { $0.hasPrefix("Authority=") }.map { String($0.dropFirst(10)) }
+    return c.split(separator: "\n").first { $0.hasPrefix("Authority=") }.map { String($0.dropFirst(10)) } }
+func readSigning() -> Signing {
     let k = run("/usr/bin/kmutil", ["showloaded", "--list-only"]).out
-    return signing(authority: a, amfiOff: amfiIsOff(currentArgs()), helpers: ["AMFIAnchor", "AMFIPass"].filter { k.contains($0) })
+    return signing(authority: driverAuthority(), amfiOff: amfiIsOff(currentArgs()), helpers: ["AMFIAnchor", "AMFIPass"].filter { k.contains($0) }, key: readKey())
 }
 
 // MARK: root

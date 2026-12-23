@@ -7,7 +7,7 @@ a test EFI, makes a rescue USB stick, and shows CPU, GPU and memory usage. It ne
 
 - [Open it for the first time](#open-it-for-the-first-time)
 - [This Mac](#this-mac): model, diagnosis, report
-- [Install](#install): driver, rescue stick, test EFI, other kexts, boot arguments
+- [Install](#install): driver, signature with AMFI on, rescue stick, test EFI, other kexts, boot arguments
 - [Monitor](#monitor) and [Menu bar](#menu-bar)
 - [If the Mac does not start](#if-the-mac-does-not-start)
 - [What the app changes, and what it never does](#what-the-app-changes-and-what-it-never-does)
@@ -49,10 +49,28 @@ numbers, UUIDs, addresses, and user and computer names are taken out. **Show fil
 The app compares the download with the checksum on GitHub and rehearses the installation before the real one. The first start after an update is slower, because the shaders are compiled again.
 
 - **The driver works only with an EFI prepared for it.** On a first installation, prepare a [test EFI](#test-efi) too. The [README](../README.md#install) has the whole order.
-- **AMFI:** the driver has no Apple signature. If this Mac would refuse it, the app does not install it. AMFIPass, or AMFI turned off, is needed.
+- **AMFI:** the driver has no Apple signature. If this Mac would refuse it, the app does not install it. It needs [this Mac's own key](#run-the-driver-with-amfi-on), AMFIPass, or AMFI turned off.
 - **Your own certificate:** if the Mac accepts only your own signature, the app asks for your signing script. The script gets the files as arguments and
   runs as administrator. The app tries it on a throwaway file first and stops if the file is not signed.
 - **Remove…** takes the driver out with the driver's own script. An EFI prepared for XeGfx then starts without acceleration on the Intel GPU.
+
+### Run the driver with AMFI on
+
+AMFI is the macOS protection that checks signatures. Many hackintoshes turn it off with `amfi_get_out_of_my_way=1`. The app can sign the driver with a key made on
+this Mac instead, and [AMFIAnchor](https://github.com/b00t0x/AMFIAnchor), by b00t0x, makes AMFI accept that key. This is optional. The EFI needs Lilu 1.7.2 or newer.
+
+**Not confirmed on a real Mac yet: use a USB stick and keep your working EFI as it is.** The box **Driver signature, with AMFI on** marks each step only after it checked it on this Mac:
+
+1. **Make the key…** and type your password. The key stays in `/Library/Application Support/XeGfx Setup Signing`. Only the administrator can read it, and it never leaves the Mac.
+2. In the [test EFI](#test-efi), turn on **Signature with AMFI on**, prepare the stick, and start from it. AMFI is still off at this point.
+3. Install the driver again. The app now signs it with the key.
+4. Click **Undo everything** on the stick's EFI and prepare it again. **The app now takes `amfi_get_out_of_my_way` out by itself.** Start from the stick.
+
+- The app keeps the argument while AMFI would refuse something, and names it. Another GPU's driver without a certificate is one example.
+- If the screen stays black, start without the stick: the internal disk's EFI still has AMFI off.
+- After a good test, copy the EFI to the internal disk yourself. The app never does it.
+- AMFIAnchor's own documentation says that a restart sometimes froze in its tests, with the cause unknown.
+- A Mac that already has its own certificate does not need this. To remove the key, first put `amfi_get_out_of_my_way=1` back and restart, then delete that folder and install the driver again.
 
 ### Rescue USB stick
 
@@ -120,11 +138,12 @@ If the message says **FAILED**, the computer did not accept the change. Nothing 
 | Install, update or remove the driver | The driver's files in `/Library`, through the driver's script |
 | Test EFI, rescue stick | Only the USB stick or the folder you chose |
 | Turn on again, rescue entries | Two XeGfx values in NVRAM |
+| Make the key | A folder only the administrator can write, `/Library/Application Support/XeGfx Setup Signing` |
 
-It never writes to the internal disk's EFI, never turns off SIP or AMFI, and never uploads anything.
+It never writes to the internal disk's EFI, never turns off SIP or AMFI, and never uploads anything. The **Credits** tab names the projects inside the app and shows their licences.
 
 **Tested so far, on one Mac (Dell G15 5530):** the diagnosis, the monitor, the menu bar, the preparation and undo of an EFI folder, both rescue entries in the OpenCore
 menu, installing and updating the driver (0.2.0, 0.2.1 and 0.2.1-2), and making a rescue stick, whose files were checked. **Not confirmed yet:** starting a Mac from a
-rescue stick made entirely by the app, and a first installation on a Mac that never had XeGfx.
+rescue stick made entirely by the app, the driver signature with AMFI on, and a first installation on a Mac that never had XeGfx.
 
 Problems: [open an issue](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues) and paste the text of **Send report…**.

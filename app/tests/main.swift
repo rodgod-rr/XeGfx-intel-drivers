@@ -57,6 +57,49 @@ t("script: own signer, path with a quote", { let g = signer("[ \"$SUDO_USER\" = 
 for (n, b) in [("fails", "exit 2"), ("does nothing", ":"), ("signs ad hoc", "codesign -f -s - \"$1\"")] { t("script: a signer that \(n) stops it before anything", { let x = sh(fake, signer(b)); return x.code != 0 && !x.out.contains("ensaio") && !x.out.contains("instalar") }()) }
 t("script: a failed rehearsal stops it", { let x = sh(fake, nil, "export FAIL=ensaio; "); return x.code != 0 && !x.out.contains("instalar") }())
 t("script: another sum stops it", { let x = sh(Release(version: "9.9.9", url: fake.url, size: 1, sha: String(repeating: "0", count: 64)), nil); return x.code != 0 && x.out.contains("package changed") }())
+// this Mac's own key, made in a throwaway folder as this user
+let kh = tmp + "/key's home", tool = CommandLine.arguments[1]
+func mk(_ tool: String) -> (code: Int32, out: String) { run("/bin/sh", ["-c", makeKeyScript(tool: tool, home: kh, tag: "test")]) }
+t("key: another signing tool is refused, nothing left", mk("/usr/bin/true").code != 0 && !(try! fm.contentsOfDirectory(atPath: tmp)).contains { $0.hasPrefix("key's") })
+t("key: made", { let x = mk(tool); if x.code != 0 { print(x.out) }; return x.code == 0 }())
+let mode = { (p: String) in ((try? fm.attributesOfItem(atPath: kh + p))?[.posixPermissions] as? NSNumber)?.intValue }
+t("key: only its owner reads it", mode("/private") == 0o700 && ["root", "intermediate", "leaf"].allSatisfy { mode("/private/\($0).key") == 0o600 } && Set((try? fm.contentsOfDirectory(atPath: kh + "/private")) ?? []) == ["root.key", "intermediate.key", "leaf.key"])
+let before = try! Data(contentsOf: URL(fileURLWithPath: kh + "/root.pem"))
+t("key: never replaced", mk(tool).code != 0 && (try! Data(contentsOf: URL(fileURLWithPath: kh + "/root.pem"))) == before)
+t("key: signs a whole install", { let x = sh(fake, kh + "/sign.sh"); if x.code != 0 { print(x.out) }; return x.code == 0 && x.out.contains("instalar ADHOC= ASSINA=\(kh)/sign.sh") }())
+t("key: a file that cannot be signed fails", run("/bin/bash", [kh + "/sign.sh", tmp + "/none"]).code != 0)
+let an = readAnchor(kh)!, ku = try! writeAnchorKext(an, in: URL(fileURLWithPath: tmp)), kd = readKext(ku)!
+t("anchor kext needs AMFIAnchor", kd.bundles[0].id == anchorID && kd.bundles[0].needs == [engineID] && kd.bundles[0].executable == "")
+try! fm.copyItem(atPath: kh + "/root.pem", toPath: tmp + "/root-public.pem")
+t("anchor kext: same key as AMFIAnchor's own tool", { let g = tmp + "/Ref.kext", x = run("/usr/bin/python3", ["-I", CommandLine.arguments[2], "--certificate", tmp + "/root-public.pem", "--bundle", g, "--bundle-id", "org.x.Ref", "--anchor-id", "ref"])
+    func a(_ u: String) -> NSDictionary? { let p = NSDictionary(contentsOfFile: u + "/Contents/Info.plist"); return (((p?["IOKitPersonalities"] as? NSDictionary)?.allValues.first as? NSDictionary)?["AMFIAnchorConfig"] as? NSDictionary) }
+    let r = (a(g)?["Anchors"] as? NSDictionary)?.allValues.first as? NSDictionary, m = (a(ku.path)?["Anchors"] as? NSDictionary)?.allValues.first as? NSDictionary
+    return x.code == 0 && r != nil && r == m && a(g)?["SchemaVersion"] as? Int == a(ku.path)?["SchemaVersion"] as? Int }())
+let eng: [[String: Any]] = [["InstallStatus": 1, "AnchorReady": 1]]
+func prov(_ s: Data, _ st: Int = 1, _ rej: Int = 0) -> [[String: Any]] { [["AMFIAnchorProviderID": anchorID, "AnchorRegistrationStatus": st, "RejectedAnchorCount": rej, "AMFIAnchorConfig": ["Anchors": ["x": ["SPKI": s, "SKID": an.skid]]]]] }
+t("key accepted only with a running engine and this very key", anchorAccepted(an, engine: eng, providers: prov(an.spki)) && !anchorAccepted(an, engine: [], providers: prov(an.spki)) && !anchorAccepted(an, engine: [["InstallStatus": 0, "AnchorReady": 1]], providers: prov(an.spki))
+  && !anchorAccepted(an, engine: eng, providers: prov(Data([1]))) && !anchorAccepted(an, engine: eng, providers: prov(an.spki, 0)) && !anchorAccepted(an, engine: eng, providers: prov(an.spki, 1, 1)))
+let mine = "XeGfx Setup test Software"
+t("AMFI argument goes only at the end", amfiStep(.made, authority: mine, unsigned: []) == .notYet && amfiStep(.accepted, authority: nil, unsigned: []) == .notYet && amfiStep(.accepted, authority: "Other", unsigned: []) == .notYet
+  && amfiStep(.accepted, authority: mine, unsigned: ["NVMTLDriver.bundle"]) == .blocked(["NVMTLDriver.bundle"]) && amfiStep(.accepted, authority: mine, unsigned: []) == .ready)
+t("signing with the app's key", signing(authority: nil, amfiOff: true, helpers: ["AMFIAnchor"], key: .accepted) == .appKey && signing(authority: nil, amfiOff: true, helpers: [], key: .made) == .adHoc && signing(authority: mine, amfiOff: false, helpers: ["AMFIAnchor"], key: .made) == .refused
+  && signing(authority: mine, amfiOff: true, helpers: [], key: .made) == .appKey && signing(authority: "G15", amfiOff: false, helpers: ["AMFIAnchor"], key: .none) == .own("G15") && signing(authority: "G15", amfiOff: false, helpers: ["AMFIAnchor"], key: .accepted) == .own("G15"))
+// a plain EFI: Lilu only and AMFI off. AMFIAnchor.kext is beside this test; run with -keyHome <a test key>
+let oc = tmp + "/usb/EFI/OC"; try! fm.createDirectory(atPath: oc + "/Kexts/Lilu.kext/Contents/MacOS", withIntermediateDirectories: true)
+func lilu(_ v: String) { try! (["CFBundleIdentifier": "as.vit9696.Lilu", "CFBundleExecutable": "Lilu", "CFBundleShortVersionString": v] as NSDictionary).write(to: URL(fileURLWithPath: oc + "/Kexts/Lilu.kext/Contents/Info.plist")) }
+lilu("1.7.2"); fm.createFile(atPath: oc + "/Kexts/Lilu.kext/Contents/MacOS/Lilu", contents: Data()); fm.createFile(atPath: oc + "/OpenCore.efi", contents: Data())
+try! efi(["Lilu.kext", "VirtualSMC.kext"], args: "amfi_get_out_of_my_way=1 keepsyms=1").write(to: URL(fileURLWithPath: oc + "/config.plist"))
+let usb = try! EFIFolder(URL(fileURLWithPath: tmp + "/usb")), a1 = try! usb.plan(EFIOptions(anchor: true))
+t("EFI: AMFIAnchor and the key go right after Lilu's users, AMFI stays off", list(a1.config).filter { !$0.hasPrefix("Virtual") } == ["Lilu.kext", engineKext, anchorKext] && a1.args.contains("amfi_get_out_of_my_way=1"))
+t("EFI: taking the AMFI argument out too early is refused", (try? usb.plan(EFIOptions(remove: ["amfi_get_out_of_my_way=1"], anchor: true))) == nil && (try? usb.plan(EFIOptions(remove: ["amfi_get_out_of_my_way=1"], anchor: true, amfi: .blocked(["x"])))) == nil)
+let last = EFIOptions(args: ["amfi_get_out_of_my_way=1"], anchor: true, amfi: .ready), a2 = try! usb.plan(last)
+t("EFI: at the end the app takes the AMFI argument out by itself", a2.args == ["keepsyms=1"])
+try! usb.apply(last, expected: a2)
+t("EFI: written", usb.bootArgs == ["keepsyms=1"] && fm.fileExists(atPath: oc + "/Kexts/\(engineKext)/Contents/MacOS/AMFIAnchor") && readKextFolder(URL(fileURLWithPath: oc + "/Kexts")).good.count == 3)
+try! usb.undo(); t("EFI: undone", usb.bootArgs.count == 2 && (try! fm.contentsOfDirectory(atPath: oc + "/Kexts")) == ["Lilu.kext"])
+lilu("1.6.8"); t("EFI: an old Lilu is refused", (try? usb.plan(EFIOptions(anchor: true))) == nil)
+try! fm.createDirectory(atPath: tmp + "/gpu/a.bundle", withIntermediateDirectories: true); try! fm.copyItem(atPath: CommandLine.arguments[0], toPath: tmp + "/gpu/a.bundle/x"); try! fm.copyItem(atPath: tool, toPath: tmp + "/gpu/signed"); try! "x".write(toFile: tmp + "/gpu/text", atomically: true, encoding: .utf8)
+t("a driver without a certificate is named", unsignedDrivers([tmp + "/gpu"]) == ["a.bundle"])
 t("script: leaves nothing behind", (try! fm.contentsOfDirectory(atPath: tmp + "/root")).isEmpty); try? fm.removeItem(atPath: tmp)
 t("installed binary has an identity", installedDriver() == .none || machOUUID(fm.contents(atPath: "/Library/Extensions/XeGfx.kext/Contents/MacOS/XeGfx")!) != nil)
 func kx(_ n: String, _ id: String, needs: [String] = [], v: String = "1", plugins: [Bundle1] = []) -> Dropped { Dropped(url: URL(fileURLWithPath: "/x/" + n), bundles: [Bundle1(path: n, id: id, version: v, executable: "Contents/MacOS/x", needs: needs)] + plugins) }

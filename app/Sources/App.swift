@@ -7,6 +7,7 @@ import SwiftUI
         if a.contains("--json") { print(String(decoding: machineJSON(diagnose()), as: UTF8.self)); return }
         if a.contains("--report") { print(reportText(diagnose()), terminator: ""); return }
         if let i = a.firstIndex(of: "--monitor") { monitorText(i + 1 < a.count ? Int(a[i + 1]) ?? 3 : 3); return }
+        if a.contains("--key") { exit(keyCommand(make: a.contains("--make"))) }
         if a.contains("--update") { exit(updateCommand()) }
         if let i = a.firstIndex(of: "--stick") { exit(stickCommand(Array(a[(i + 1)...]))) }
         if let i = a.firstIndex(of: "--efi") { exit(efiCommand(Array(a[(i + 1)...]))) }
@@ -77,12 +78,12 @@ struct MainView: View {
     var body: some View {
         VStack(spacing: 0) {
             if let d {
-                Picker("", selection: $nav.tab) { Text(L("Este Mac", "This Mac")).tag(0); Text(L("Instalar", "Install")).tag(3); Text("Monitor").tag(1); Text(L("Barra de menus", "Menu bar")).tag(2) }.pickerStyle(.segmented).labelsHidden().frame(width: 400).padding(10)
+                Picker("", selection: $nav.tab) { Text(L("Este Mac", "This Mac")).tag(0); Text(L("Instalar", "Install")).tag(3); Text("Monitor").tag(1); Text(L("Barra de menus", "Menu bar")).tag(2); Text(L("Créditos", "Credits")).tag(4) }.pickerStyle(.segmented).labelsHidden().frame(width: 400).padding(10)
                     .frame(maxWidth: .infinity).overlay(alignment: .trailing) {
                         Picker("", selection: $prefs.language) { Text("English").tag("en"); Text("Português").tag("pt") }
                             .labelsHidden().frame(width: 115).padding(.trailing, 12).accessibilityLabel("Language")
                     }
-                switch nav.tab { case 1: MonitorView().id(prefs.language); case 2: BarSettings(); case 3: InstallView(d: d); default: ScrollView { content(d).padding(20) } }
+                switch nav.tab { case 1: MonitorView().id(prefs.language); case 2: BarSettings(); case 3: InstallView(d: d); case 4: CreditsView().id(prefs.language); default: ScrollView { content(d).padding(20) } }
             } else {
                 VStack(spacing: 12) { ProgressView(); Text(L("Conferindo este Mac…", "Checking this Mac…")).foregroundStyle(.secondary) }.frame(maxWidth: .infinity, maxHeight: .infinity) }
             Divider()

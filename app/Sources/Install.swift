@@ -12,6 +12,7 @@ struct InstallView: View {
     @State private var inEFI: [String] = []
     @State private var dropped: [Dropped] = []
     @State private var unread: [String] = []
+    @State private var key = KeyState.none
     private let inUse = currentArgs()
 
     private var video: Module { d.modules[0] }
@@ -22,6 +23,7 @@ struct InstallView: View {
         ScrollViewReader { page in ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 DriverBox(level: video.level) { withAnimation { page.scrollTo("stick", anchor: .top) } }
+                SignBox(key: $key, step: $o.amfi)
                 StickBox().id("stick")
                 Text(L("EFI de teste", "Test EFI")).font(.title3.bold())
                 Text(L("Prepara uma EFI de teste num pendrive. A EFI do disco interno nunca é alterada.", "Prepares a test EFI on a USB stick. The internal disk's EFI is never changed.")).foregroundStyle(.secondary)
@@ -58,6 +60,9 @@ struct InstallView: View {
                 Toggle(isOn: bind($o.rescue)) { VStack(alignment: .leading, spacing: 1) {
                     Text(L("Socorro no menu do OpenCore", "Rescue in the OpenCore menu")).bold()
                     Text(L("Duas entradas: desligar o driver XeGfx se o Mac não subir, e ligá-lo de novo.", "Two entries: turn the XeGfx driver off if the Mac does not start, and turn it on again.")).font(.callout).foregroundStyle(.secondary) } }
+                VStack(alignment: .leading, spacing: 1) {
+                    Toggle(isOn: bind($o.anchor)) { Text(L("Assinatura com o AMFI ligado: AMFIAnchor, do b00t0x", "Signature with AMFI on: AMFIAnchor, by b00t0x")).bold() }.disabled(key == .none)
+                    Text(key == .none ? L("Crie antes a chave deste Mac, acima.", "Make this Mac's key first, above.") : amfiText).font(.callout).foregroundStyle(.secondary).padding(.leading, 20) }
                 Divider()
                 HStack {
                     Text(L("Outras kexts", "Other kexts")).bold(); Spacer()
@@ -78,7 +83,7 @@ struct InstallView: View {
                 ForEach(rows, id: \.self) { a in
                     Toggle(isOn: bind(Binding(get: { planned.contains(a) }, set: { set(a, $0) }))) {
                         Text(a).font(.system(.callout, design: .monospaced)) + Text("  " + (argText(a)?.shown ?? "") + (missing.contains(a) ? L(" · em uso neste Mac", " · in use on this Mac") : "")).foregroundColor(.secondary)
-                    }.disabled(o.video && ["-xegfxteste", "xegfxboot=1"].contains(a))
+                    }.disabled(o.video && ["-xegfxteste", "xegfxboot=1"].contains(a) || o.anchor && amfiIsOff([a]))
                 }
                 HStack {
                     TextField(L("Outro boot-arg", "Another boot argument"), text: $extra).onSubmit(addExtra).frame(width: 260).disableAutocorrection(true)
@@ -87,6 +92,10 @@ struct InstallView: View {
             }.padding(6).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
+    private var amfiText: String { switch o.amfi {
+        case .notYet: L("O amfi_get_out_of_my_way fica por enquanto. O app o tira depois do passo 3.", "amfi_get_out_of_my_way stays for now. The app takes it out after step 3.")
+        case .blocked(let l): L("O amfi_get_out_of_my_way fica: com o AMFI ligado, estes seriam recusados: ", "amfi_get_out_of_my_way stays: with AMFI on, these would be refused: ") + l.joined(separator: ", ")
+        case .ready: L("Tudo confirmado neste Mac: o app tira o amfi_get_out_of_my_way desta EFI.", "All confirmed on this Mac: the app takes amfi_get_out_of_my_way out of this EFI.") } }
     // boot arguments: what the EFI has, what this Mac uses now, and what the two projects offer
     private var planned: [String] { plan?.args ?? [] }
     private var missing: [String] { inUse.filter { a in !planned.contains(a) && !o.remove.contains(a) && !(o.video && forOtherGPUDriver(a)) && !(o.video && o.nvidiaOff && ["nvfb=", "nvaccel="].contains { a.hasPrefix($0) }) } }
@@ -183,7 +192,7 @@ struct DriverBox: View {
     @State private var askRemove = false
     @AppStorage("signer") private var signer = ""
 
-    private var ready: Bool { switch how { case .adHoc: true; case .own: !signer.isEmpty && FileManager.default.isReadableFile(atPath: signer); case .refused: false } }
+    private var ready: Bool { switch how { case .adHoc: true; case .appKey: true; case .own: !signer.isEmpty && FileManager.default.isReadableFile(atPath: signer); case .refused: false } }
     private var verb: String { switch installed {
         case .none: L("Instalar a \(latest!.version)…", "Install \(latest!.version)…")
         case .release(let v): v == latest!.version ? L("Instalar de novo…", "Install again…") : isNewer(latest!.version, than: v) ? L("Atualizar para a \(latest!.version)…", "Update to \(latest!.version)…") : L("Voltar para a \(latest!.version)…", "Go back to \(latest!.version)…")
@@ -207,6 +216,7 @@ struct DriverBox: View {
                     if case .build = installed { warn(L("Este driver foi compilado aqui e pode ser mais novo que o publicado.", "This driver was built here and may be newer than the published one.")) }
                     switch how {
                     case .adHoc: EmptyView()
+                    case .appKey: Text(L("Será assinado com a chave deste Mac.", "It will be signed with this Mac's key.")).font(.callout).foregroundStyle(.secondary)
                     case .refused: warn(L("O AMFI deste Mac recusaria o driver, e a tela poderia ficar preta. É preciso o AMFIPass, ou o AMFI desligado.", "This Mac's AMFI would refuse the driver, and the screen could stay black. AMFIPass, or AMFI turned off, is needed."))
                     case .own(let n):
                         HStack {
@@ -241,7 +251,7 @@ struct DriverBox: View {
         how = await Task.detached { readSigning() }.value; let r = try await latestRelease(); latest = r
         if case .release(r.version) = installed { return Loc("Você já tem a última versão.", "You have the latest version.") }; return Loc("") } }
     private func install() { guard let r = latest else { return }
-        let s: String? = how == .adHoc ? nil : signer, prompt = L("O XeGfx Setup vai instalar o driver \(r.version).", "XeGfx Setup will install driver \(r.version).")
+        let s: String? = how == .adHoc ? nil : how == .appKey ? keyHome + "/sign.sh" : signer, prompt = L("O XeGfx Setup vai instalar o driver \(r.version).", "XeGfx Setup will install driver \(r.version).")
         work(Loc("Baixando…", "Downloading…")) {
             let z = try await download(r); busy = Loc("Instalando, leva uns minutos…", "Installing, this takes a few minutes…")
             _ = try await Task.detached { try asRoot(installScript(zip: z.path, release: r, signer: s), prompt: prompt) }.value
