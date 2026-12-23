@@ -40,4 +40,6 @@ git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-state-table-sandbox.
 git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-submit-list.patch"
 # tabelas de constantes lidas em bloco (intel_nir_merge_constant_tables); so com XEGFX_CONST_TABLES=1, que o plugin poe
 git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-constant-tables.patch"
+# um mapeamento de CPU por bloco de memoria, em vez de um por lista de comandos; so com XEGFX_SLAB_MAP=1, que o plugin poe
+git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-slab-map.patch"
 echo FIM

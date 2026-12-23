@@ -1140,6 +1140,12 @@ static int nvmtl_vk_initialize(void)
         const int on = e && *e ? e[0] == '1' : pn && !strcmp(pn, "WindowServer") && (nvmtl_xe_live_bits() & 512u);
         if (on) { setenv("XEGFX_CONST_TABLES", "1", 1); nvlog_raw("vk: constant tables read as blocks"); }
         else unsetenv("XEGFX_CONST_TABLES");
+        // One CPU mapping per Mesa slab instead of one per batch buffer: xe-live bit 256 for WindowServer (off by default, read
+        // once at start), or NVMTL_SLAB_MAP=1.
+        const char *sm = getenv("NVMTL_SLAB_MAP");
+        if (sm && *sm ? sm[0] == '1' : pn && !strcmp(pn, "WindowServer") && (nvmtl_xe_live_bits() & 256u)) {
+            setenv("XEGFX_SLAB_MAP", "1", 1); nvlog_raw("vk: one mapping per slab"); }
+        else unsetenv("XEGFX_SLAB_MAP");
     }
     g_lib = dlopen(NVMTL_ICD_LIB, RTLD_NOW | RTLD_LOCAL);
     if (g_lib) {

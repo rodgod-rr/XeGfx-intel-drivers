@@ -1,0 +1,85 @@
+diff --git a/src/intel/vulkan/anv_slab_bo.c b/src/intel/vulkan/anv_slab_bo.c
+index 0a543b8..9fbb5eb 100644
+--- a/src/intel/vulkan/anv_slab_bo.c
++++ b/src/intel/vulkan/anv_slab_bo.c
+@@ -3,6 +3,8 @@
+  */
+ 
+ #include "anv_slab_bo.h"
++#include "util/os_misc.h"
++#include "util/u_atomic.h"
+ 
+ enum anv_bo_slab_heap {
+    ANV_BO_SLAB_HEAP_CACHED_COHERENT_CAPTURE, /* main usage is batch buffers but other buffers also matches */
+@@ -111,6 +113,51 @@ anv_slab_bo_is_disabled(struct anv_device *device)
+    return device->bo_slabs[0].num_heaps == 0;
+ }
+ 
++/* XeGfx: one CPU mapping for a whole slab.
++ *
++ * Every child used to be mapped when it was handed out and unmapped when it came back. That is cheap on Linux; on macOS
++ * each one is two calls into the kernel, new page table entries and a TLB shootdown, for every batch buffer of every
++ * frame. With XEGFX_SLAB_MAP=1 the parent is mapped the first time a mapped child is taken and stays so until the slab
++ * goes (anv_device_release_bo unmaps it); children point into it. Returns NULL when the child has to be mapped alone.
++ */
++static void *
++anv_slab_parent_map(struct anv_device *device, struct anv_bo *bo)
++{
++   static int enabled = -1;
++   if (enabled < 0) {
++      const char *e = os_get_option("XEGFX_SLAB_MAP");
++      enabled = e && e[0] == '1';
++   }
++   if (!enabled)
++      return NULL;
++
++   struct anv_bo *parent = bo->slab_parent;
++
++   /* The parent's mapping has the parent's caching; use it only for a child that asks for the same. */
++   if ((bo->alloc_flags ^ parent->alloc_flags) & ANV_BO_ALLOC_HOST_CACHED_COHERENT)
++      return NULL;
++
++   void *map = p_atomic_read(&parent->map);
++   if (!map) {
++      if (anv_device_map_bo(device, parent, 0, parent->actual_size, NULL, &map) != VK_SUCCESS)
++         return NULL;
++      void *other = p_atomic_cmpxchg_ptr(&parent->map, NULL, map);
++      if (other) {
++         anv_device_unmap_bo(device, parent, map, parent->actual_size, false);
++         map = other;
++      }
++   }
++
++   return (char *)map + (bo->offset - parent->offset);
++}
++
++static bool
++anv_slab_bo_map_is_shared(const struct anv_bo *bo)
++{
++   const char *map = p_atomic_read(&bo->slab_parent->map);
++   return map && bo->map == map + (bo->offset - bo->slab_parent->offset);
++}
++
+ struct anv_bo *
+ anv_slab_bo_alloc(struct anv_device *device, const char *name, uint64_t requested_size,
+                   uint32_t alignment, enum anv_bo_alloc_flags alloc_flags)
+@@ -165,7 +212,8 @@ anv_slab_bo_alloc(struct anv_device *device, const char *name, uint64_t requeste
+    assert(bo->flags == bo->slab_parent->flags);
+    assert((intel_48b_address(bo->offset) & (alignment - 1)) == 0);
+ 
+-   if (alloc_flags & ANV_BO_ALLOC_MAPPED) {
++   if ((alloc_flags & ANV_BO_ALLOC_MAPPED) &&
++       !(bo->map = anv_slab_parent_map(device, bo))) {
+       if (anv_device_map_bo(device, bo, 0, bo->size, NULL, &bo->map) != VK_SUCCESS) {
+          anv_slab_bo_free(device, bo);
+          return NULL;
+@@ -181,7 +229,8 @@ anv_slab_bo_free(struct anv_device *device, struct anv_bo *bo)
+    assert(bo->slab_parent);
+ 
+    if (bo->map) {
+-      anv_device_unmap_bo(device, bo, bo->map, bo->size, false /* replace */);
++      if (!anv_slab_bo_map_is_shared(bo))
++         anv_device_unmap_bo(device, bo, bo->map, bo->size, false /* replace */);
+       bo->map = NULL;
+    }
+ 
