@@ -45,6 +45,11 @@ counts from, and it slews with the calendar. Both ioctl paths rebase the deadlin
 every call, then put the caller's values back, because libdrm retries an interrupted wait with the same struct.
 0 (poll) and `INT64_MAX` (forever) pass through unchanged.
 
+`xg_fd_remote_ioctl()` is the second way in: XeGfxAccel's user client passes it the minor of an open instance and an
+ioctl, for WindowServer, whose sandbox does not let it `ioctl(2)` a device node. Only the process that opened the
+instance may do that. The check is made under the lock that takes the file reference (`xg_fd_inst_fget()` with a pid),
+after the `copyin`, because the `copyin` can sleep while the instance is closed and handed to another process.
+
 A cdevsw without `d_fdopen` gets `xg_fd_devfileops`, which forwards read, write, ioctl, poll and close to the
 driver like `devfs_ops_f`.
 

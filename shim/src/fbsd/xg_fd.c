@@ -1128,15 +1128,17 @@ xg_fd_dev_close(int inst)
 	return (error);
 }
 
+/* the owner is checked under the lock that takes the reference: between two calls the instance can change hands */
 int
-xg_fd_inst_fget(int inst, struct file **fpp)
+xg_fd_inst_fget(int inst, int pid, struct file **fpp)
 {
 	struct file *fp = NULL;
 
 	if (inst < 0 || inst >= XG_FD_NINST)
 		return (EBADF);
 	xg_fd_lock();
-	if (xg_fd_insts[inst].xi_state == XI_OPEN && fhold(xg_fd_insts[inst].xi_fp))
+	if (xg_fd_insts[inst].xi_state == XI_OPEN && (pid == XG_FD_ANYPID || xg_fd_insts[inst].xi_pid == pid) &&
+	    fhold(xg_fd_insts[inst].xi_fp))
 		fp = xg_fd_insts[inst].xi_fp;
 	xg_fd_unlock();
 	if (fp == NULL)
@@ -1196,14 +1198,14 @@ int (*xg_fd_map_ioctl)(void *lfile, void *key, unsigned long cmd, void *data);
 void (*xg_fd_map_close)(void *key);
 
 int
-xg_fd_dev_ioctl(int inst, unsigned long cmd, void *data, int fflags)
+xg_fd_dev_ioctl(int inst, int pid, unsigned long cmd, void *data, int fflags)
 {
 	struct thread *td = curthread;
 	struct file *fp;
 	int error;
 
-	if (xg_fd_inst_fget(inst, &fp) != 0)
-		return (ENXIO);
+	if (xg_fd_inst_fget(inst, pid, &fp) != 0)
+		return (pid == XG_FD_ANYPID ? ENXIO : EBADF);
 	/* group 'N', plus DRM_IOCTL_GET_PCIINFO ('d' 0x15), which drm-kmod declares but does not implement */
 	if ((IOCGROUP(cmd) == 'N' || (IOCGROUP(cmd) == 'd' && (cmd & 0xff) == 0x15)) && xg_fd_map_ioctl != NULL &&
 	    fp->f_ops == &linuxfileops) {
@@ -1233,7 +1235,7 @@ xg_fd_dev_rw(int inst, int write, unsigned long long uaddr, unsigned long len, l
 	int error;
 
 	*done = 0;
-	if (xg_fd_inst_fget(inst, &fp) != 0)
+	if (xg_fd_inst_fget(inst, XG_FD_ANYPID, &fp) != 0)
 		return (ENXIO);
 	xg_fd_sync_nonblock(fp, nonblock);
 	/* the user address goes through as is: LinuxKPI's read hands iov_base to copy_to_user */
@@ -1263,7 +1265,7 @@ xg_fd_dev_poll(int inst, int which)
 	struct file *fp;
 	int events, revents;
 
-	if (xg_fd_inst_fget(inst, &fp) != 0)
+	if (xg_fd_inst_fget(inst, XG_FD_ANYPID, &fp) != 0)
 		return (1);	/* gone: let select return and the read fail */
 	if (which == FREAD)
 		events = POLLIN | POLLRDNORM;
