@@ -5540,6 +5540,33 @@ static int nvmtl_spirv_ssbo_table(const void *spv, size_t n)
     return 0;
 }
 static _Atomic unsigned long long g_g1_refused;
+// <wtl> The disk copy of a lowered module, in the folder and format of the translated ones (checked whole when read, trimmed with them). The
+// name carries the translator build; this plugin's build and its modes are in the hash, because the passes after the translator are here.
+// Contents: the 4 info words, then the module. Refusals are not stored. NVMTL_LOWERCACHE_OFF=1 turns it off.
+static NSString *nvmtl_lowered_path(NSData *key) {
+    static int on = -1; static char build[NVMTL_SPVCACHE_TAG_MAX]; static dispatch_once_t once;
+    dispatch_once(&once, ^{ on = !getenv("NVMTL_LOWERCACHE_OFF") && !getenv("NVMTL_SPVCACHE_OFF")
+        && !getenv("NVMTL_NO_TG_LINEARIZE") && !getenv("NVMTL_NO_AIR_ALIGN") && !getenv("NVMTL_NO_WIDE_WORD_LOAD")   // the translator's own switches for this step
+        && nvmtl_translator_uuid_tag((const void *)nvmtl_lowered_path, build, sizeof build); });
+    if (!on || !nvmtl_xlate_ready()) return nil;
+    const uint8_t mode[2] = { (uint8_t)nvmtl_table_ubo(), (uint8_t)nvmtl_align_guard_on() };
+    CC_SHA256_CTX c; unsigned char h[CC_SHA256_DIGEST_LENGTH]; CC_SHA256_Init(&c);
+    CC_SHA256_Update(&c, build, sizeof build); CC_SHA256_Update(&c, mode, sizeof mode); CC_SHA256_Update(&c, key.bytes, (CC_LONG)key.length);
+    CC_SHA256_Final(h, &c);
+    return nvmtl_spvcache_path_digest(h, @"low1");
+}
+static NSData *nvmtl_lowered_read(NSString *file, uint32_t info[4]) {
+    NSData *e = file ? nvmtl_cache_read(file) : nil;
+    if (e.length < 36 || e.length % 4 || ((const uint32_t *)e.bytes)[4] != 0x07230203u) return nil;
+    memcpy(info, e.bytes, 16); nvmtl_cache_touch(file);
+    return [e subdataWithRange:NSMakeRange(16, e.length - 16)];
+}
+static void nvmtl_lowered_store(NSString *file, NSData *d, const uint32_t info[4]) {
+    if (!file || d.length < 20) return;
+    NSMutableData *e = [NSMutableData dataWithBytes:info length:16]; [e appendData:d];
+    nvmtl_cache_io(^{ (void)nvmtl_cache_write(file, e); });
+}
+// </wtl>
 static NSData *nvmtl_address_shader_g0(const void *data, size_t len, uint32_t flags, uint32_t *info);
 static NSData *nvmtl_address_shader_g_uncached(const void *data, size_t len, uint32_t flags, uint32_t *info);
 static NSData *nvmtl_address_shader_g(const void *data, size_t len, uint32_t flags, uint32_t *info) {
@@ -5554,7 +5581,10 @@ static NSData *nvmtl_address_shader_g(const void *data, size_t len, uint32_t fla
         return hit[0] == (id)[NSNull null] ? nil : hit[0];
     }
     uint32_t got[4] = {0};
-    NSData *d = nvmtl_address_shader_g_uncached(data, len, flags, got);
+    // <wtl> The lowered module is kept on disk as well (nvmtl_lowered_path): this step was most of what a pipeline with cached code still cost.
+    NSString *file = nvmtl_lowered_path(key); NSData *d = nvmtl_lowered_read(file, got);
+    if (!d) { d = nvmtl_address_shader_g_uncached(data, len, flags, got); nvmtl_lowered_store(file, d, got); }
+    // </wtl>
     if (info) memcpy(info, got, sizeof got);
     pthread_mutex_lock(&lk);
     if (!cache || cache.count >= 4096) cache = [NSMutableDictionary new];

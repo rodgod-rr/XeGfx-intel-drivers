@@ -8123,7 +8123,7 @@ static void nvmtl_late_present(void) {
 // 8192 covered layers, 16384 colour compression, 33554432 linear stand-in, 67108864 own target read live,
 // 32768 (never in the default) two copies of a Managed buffer again, as on NVIDIA.
 // Every bit of the mask is taken. A second number in the file ("1979736576 1") holds what is read once when WindowServer starts:
-// 1 one CPU mapping per Mesa slab. A file without it means 0; no file means 1.
+// 1 one CPU mapping per Mesa slab, 2 no generic CoreAnimation shaders (off by default). A file without it means 0; no file means 1.
 // 512 constant tables read as one block; read when the process starts, so it needs a restart to change (WindowServer survives a logout).
 // 2097152 surface textures kept 1.5 s for the next wrap (NVMTLDevice.m), 268435456 half constants read together, 536870912 shared blocks, 1073741824 list of the memory in use.
 #define NVMTL_XE_LIVE_DEFAULT (512u | 8192u | 16384u | 2097152u | 33554432u | 67108864u | 268435456u | 536870912u | 1073741824u)

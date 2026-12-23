@@ -1020,6 +1020,33 @@ static void nvmtl_ws_keep_video_in_metal(void)
     });
 }
 
+// <wtl> The first frames of an effect CoreAnimation has not shown yet are drawn with its generic shader (37,752 instructions, about 33 ns per
+// pixel on this GPU) while the specialised one is made on a queue: 138 ms and 84 ms for two passes of the first full-screen exit after a
+// boot, against 1.7 ms once specialised. Its option CA_DISABLE_GENERIC_SHADERS makes the specialised one at once instead. Found by name.
+// Off by default: bit 2 of the second number in xe-live ("1981833728 3"), read once when WindowServer starts.
+static void nvmtl_ws_no_generic_shaders(void)
+{
+    extern unsigned nvmtl_xe_live_second(void);   // NVMTLObjects.m
+    extern void nvlog_raw(const char *fmt, ...);
+    const char *me = getprogname();
+    if (!me || strcmp(me, "WindowServer") || nvmtl_vk_vendor() != 0x8086) return;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        if (!(nvmtl_xe_live_second() & 2u)) return;
+        const char *(*name)(unsigned) = (const char *(*)(unsigned))dlsym(RTLD_DEFAULT, "CAGetDebugOptionEnvVariableName");
+        void (*set)(unsigned, bool) = (void (*)(unsigned, bool))dlsym(RTLD_DEFAULT, "CASetDebugOption");
+        for (unsigned i = 0; name && set && i < 256; i++) {
+            const char *n = name(i);
+            if (!n || strcmp(n, "CA_DISABLE_GENERIC_SHADERS")) continue;
+            set(i, true);
+            nvlog_raw("WindowServer: generic CoreAnimation shaders off (QuartzCore option %u)", i);
+            return;
+        }
+        nvlog_raw("WindowServer: QuartzCore has no CA_DISABLE_GENERIC_SHADERS; nothing changed");
+    });
+}
+// </wtl>
+
 #include "nvmtl_dlss.h"
 static BOOL nvmtl_m4_enabled(void);   // NVMTLMetal4.m, later in this translation unit
 static id<MTLCommandBuffer> nvmtl_m4_underlying(id cb);
@@ -1269,6 +1296,7 @@ static id nvmtl_refuse_before_init(id obj)
     nvlog("MTLIOAccelDevice's initWithAcceleratorPort: -> %p", (__bridge void *)self);
     gNVMTLMainDevice = self;
     nvmtl_ws_keep_video_in_metal();
+    nvmtl_ws_no_generic_shaders();   // <wtl/>
     nvmtl_install_hw_resource_pools(self);
     [self nvmtlProbeGPUPass];
     if (nvmtl_vk_init()) {
@@ -2617,11 +2645,16 @@ static void nvmtl_pipeline_key_log(id f, const char *stage, const void *pipe)
     NVMTLFunction *fn = f; static char kKey;
     if (objc_getAssociatedObject(fn, &kKey)) return;
     objc_setAssociatedObject(fn, &kKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    // <wtl> Two hashes over the whole module, only for this line: not while the pipeline is waited for.
+    NSString *stg = @(stage);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
     const uint32_t x = nvmtl_function_spv_fnv(fn);
     char air[17] = "-";
     if (fn->_air.length) snprintf(air, sizeof air, "%016llx", (unsigned long long)nvmtl_function_air_key(fn));
-    nvlog_every("pipeline key: %s %s spv-fnv %08x air %s%s%s pipe %p", stage, fn->_fname.UTF8String ?: "-", x, air,
+    nvlog_every("pipeline key: %s %s spv-fnv %08x air %s%s%s pipe %p", stg.UTF8String, fn->_fname.UTF8String ?: "-", x, air,
           fn->_specName.length ? " fc " : "", fn->_specName.length ? fn->_specName.UTF8String : "", pipe);
+    });
+    // </wtl>
 }
 - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d error:(NSError **)err {
     if (err) *err = nil;
