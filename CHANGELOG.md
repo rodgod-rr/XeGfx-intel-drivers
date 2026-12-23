@@ -2,7 +2,7 @@
 
 Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the test laptop (Legion 5 15IAX10, Arrow Lake iGPU `8086:7D67`); "built" means it compiled and has not been run. Prereleases with a binary: v0.0.27, v0.0.35, v0.0.36, v0.0.38, v0.0.45, v0.0.46 and v0.0.47.
 
-## Unreleased
+## Unreleased (test version: v0.2.2-beta.1)
 
 - **XeGfx Setup can sign the driver with a key made on the Mac, for running with AMFI on** ([#10](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/10)).
   It uses AMFIAnchor by b00t0x and rcodesign, both inside the app, and works only on a test EFI. `amfi_get_out_of_my_way` is taken out by the app, once
