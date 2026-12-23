@@ -4,6 +4,10 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 ## Unreleased
 
+- **App memory held in blocks (switch `debug.xegfx_hold_block`, off by default, not run yet).** Memory an app shares with the GPU was registered page
+  by page: on the G15, opening Mission Control, about 520 pages and 300 us of every GPU submission. With the switch at 1, contiguous pages are one
+  entry, and the rest is done in batches with one lock and no allocation per page. Tested outside the kernel with threads holding and releasing
+  overlapping ranges in both modes (address, undefined-behaviour and thread sanitizers). `debug.xegfx_pages` also counts the contiguous stretches (`hold_segs`).
 - **Native start: no more giving up after 60 seconds.** The driver turned the display pipe on only if WindowServer opened the display within a minute.
   When it came later, the pipe stayed off for the whole boot and every WindowServer aborted after 10 seconds ("Failed to create MetalDevice"), which
   looked like a hang at the Apple logo ([#6](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/6)). It now waits up to 30 minutes. Booted on the G15, where

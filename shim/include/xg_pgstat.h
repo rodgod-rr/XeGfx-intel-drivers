@@ -25,6 +25,8 @@ enum {
 	XG_PG_POOL_NEW,		/* pool thread: a new chunk allocated and zeroed */
 	XG_PG_CHUNK_DIRECT,	/* pool empty: contiguous chunk searched by the caller, inside its execbuf (tries, NULL too) */
 	XG_PG_PAGE_SINGLE,	/* one page for an object, no chunk (also counts its fallback use) */
+	XG_PG_HOLD_SEGS,	/* user holds: "pages" is the number of physically contiguous stretches */
+	XG_PG_HOLD_BLOCK,	/* user holds made in blocks (xg_hold.h): "pages" is the number of runs */
 	XG_PG_N
 };
 
@@ -60,6 +62,8 @@ extern int xg_vm_chunk;
  * nearly full that search held WindowServer's execbuf for seconds (G15, 16 GB, 15.7 s without a frame).
  */
 extern int xg_vm_guard;
+/* debug.xegfx_hold_block (off by default): user pages held as contiguous runs in batches (xg_hold.h) */
+extern int xg_vm_hold_block;
 static inline unsigned long
 xg_vm_pool_low(unsigned long cap, int guard)
 {

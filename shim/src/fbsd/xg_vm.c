@@ -58,6 +58,7 @@ static MALLOC_DEFINE(M_XGVM, "xgvm", "XeGfx VM shim");
 
 struct xg_pgstat xg_pgstat[XG_PG_N];	/* debug.xegfx_pages */
 int xg_vm_chunk;			/* debug.xegfx_vm_chunk: pages per object page chunk, 0 = off */
+int xg_vm_hold_block;		/* debug.xegfx_hold_block: 1 = user pages held in blocks (xg_hold.h) */
 int xg_vm_guard;			/* debug.xegfx_vm_guard: 1 (set at start) = no contiguous search in the caller, earlier refill */
 
 /* ---- globals FreeBSD and LinuxKPI read directly ---- */
@@ -88,7 +89,7 @@ struct vt_device *main_vd = &xg_vm_vd;
 #define	XG_RUN_PAGES	1	/* vm_page_alloc*: CPU access through the DMAP */
 #define	XG_RUN_KMEM	2	/* kmem_alloc_contig: also has a kernel mapping */
 #define	XG_RUN_FICT	3	/* vm_phys_fictitious_reg_range: device memory, no backing */
-#define	XG_RUN_USER	4	/* one wired page of a process (vm_fault_quick_hold_pages, X5) */
+#define	XG_RUN_USER	4	/* wired pages of a process (vm_fault_quick_hold_pages, X5): one, or a block (xg_hold.h) */
 
 /* one IOKit wiring of a user range; every page run made from it holds a reference, the last one unwires the range */
 struct xg_vm_hold {
@@ -103,7 +104,8 @@ struct xg_vm_run {
 	int		kind;
 	xg_vm_xmem_t	xm;
 	char		*kva;		/* the IOKit allocation's kernel mapping */
-	struct xg_vm_hold *hold;	/* USER */
+	struct xg_vm_hold *hold;	/* USER, one page */
+	struct xg_vm_slab *slab;	/* USER, block: the memory this run is cut from */
 	struct xg_vm_run *pnext;	/* zeroed chunk pool list */
 	struct vm_page	pages[];
 };
@@ -459,40 +461,6 @@ xg_vm_run_find(vm_paddr_t pa)
 	return (r);
 }
 
-/*
- * The user page run at pa with a new wiring, NULL when there is none. A run whose last wiring is gone is being freed
- * (vm_page_unwire drops the count before vm_page_free removes the run), so it must not be wired again: *dying says to
- * wait for it to leave the table.
- */
-static struct xg_vm_run *
-xg_vm_run_wire_user(vm_paddr_t pa, bool *dying, int *other)
-{
-	struct xg_vm_run *r;
-	u_int x;
-
-	*dying = false;
-	*other = 0;
-	mtx_lock(&xg_vm_mtx);
-	r = XG_VM_RUN_PCTRIE_LOOKUP_LE(&xg_vm_runs, pa);
-	if (r != NULL && pa >= r->pa + ptoa(r->npages))
-		r = NULL;
-	if (r != NULL && r->kind != XG_RUN_USER) {
-		*other = r->kind;	/* not user memory: the caller refuses it */
-		r = NULL;
-	} else if (r != NULL) {
-		x = atomic_load_int(&r->pages[0].ref_count);
-		do {
-			if (VPRC_WIRE_COUNT(x) == 0) {
-				*dying = true;
-				r = NULL;
-				break;
-			}
-		} while (!atomic_fcmpset_int(&r->pages[0].ref_count, &x, x + 1));
-	}
-	mtx_unlock(&xg_vm_mtx);
-	return (r);
-}
-
 static void
 xg_vm_hold_put(struct xg_vm_hold *h)
 {
@@ -500,6 +468,38 @@ xg_vm_hold_put(struct xg_vm_hold *h)
 		xg_vm_x_release(h->xm);
 		free(h, M_XGVM);
 	}
+}
+
+#include "xg_hold.h"
+
+/*
+ * The user page at pa with a new wiring, NULL when there is none. A one-page run whose last wiring is gone is being
+ * freed (vm_page_unwire drops the count before vm_page_free removes the run), so it must not be wired again: *dying
+ * says to wait for it to leave the table.
+ */
+static vm_page_t
+xg_vm_run_wire_user(vm_paddr_t pa, bool *dying, int *other)
+{
+	struct xg_vm_run *r;
+	vm_page_t m = NULL;
+
+	*dying = false;
+	*other = 0;
+	mtx_lock(&xg_vm_mtx);
+	r = XG_VM_RUN_PCTRIE_LOOKUP_LE(&xg_vm_runs, pa);
+	if (r != NULL && pa < r->pa + ptoa(r->npages)) {
+		if (r->kind != XG_RUN_USER)
+			*other = r->kind;	/* not user memory: the caller refuses it */
+		else {
+			m = &r->pages[atop(pa - r->pa)];
+			if (!xg_vm_user_rewire(r, m)) {
+				*dying = true;
+				m = NULL;
+			}
+		}
+	}
+	mtx_unlock(&xg_vm_mtx);
+	return (m);
 }
 
 static bool xg_vm_pool_put(struct xg_vm_run *r);
@@ -946,7 +946,13 @@ vm_page_free(vm_page_t m)
 bool
 vm_page_unwire_noq(vm_page_t m)
 {
-	u_int old = vm_page_drop(m, 1);
+	u_int old;
+
+	if (xg_vm_page_is_userblk(m)) {
+		xg_vm_user_unwire(m);	/* frees what has to go; the caller must not */
+		return (false);
+	}
+	old = vm_page_drop(m, 1);
 
 	if (VPRC_WIRE_COUNT(old) == 0)
 		panic("xegfx: vm: unwire of unwired page %p", m);
@@ -957,7 +963,13 @@ vm_page_unwire_noq(vm_page_t m)
 void
 vm_page_unwire(vm_page_t m, uint8_t queue)
 {
-	u_int old = vm_page_drop(m, 1);
+	u_int old;
+
+	if (xg_vm_page_is_userblk(m)) {
+		xg_vm_user_unwire(m);
+		return;
+	}
+	old = vm_page_drop(m, 1);
 
 	if (VPRC_WIRE_COUNT(old) == 0)
 		panic("xegfx: vm: unwire of unwired page %p", m);
@@ -2089,15 +2101,31 @@ vm_fault_quick_hold_pages(vm_map_t map, vm_offset_t addr, vm_size_t len, vm_prot
 		return (-1);
 	}
 	xg_pgstat_add(XG_PG_HOLD_IOKIT, xt, n);
+	unsigned long segs = 1, runs = 0;
+	for (i = 1; i < n; i++)
+		segs += pa[i] != pa[i - 1] + PAGE_SIZE;
 	xt = xg_pgstat_now();
-	for (i = 0; i < n; i++) {
+	xg_pgstat_add(XG_PG_HOLD_SEGS, xt, segs);	/* pages = physically contiguous stretches */
+	if (atomic_load_int(&xg_vm_hold_block) != 0) {
+		int other;
+
+		i = xg_vm_hold_blocks(h, pa, n, ma, &other, &runs);
+		if (i < n) {
+			static volatile u_int logs;
+			if (atomic_fetchadd_int(&logs, 1) < 8)
+				printf("xegfx: userptr hold: page %d of 0x%lx (+%d) failed (run kind %d)\n", i,
+				    (unsigned long)start, n, other);
+			goto fail;
+		}
+		xg_pgstat_add(XG_PG_HOLD_BLOCK, xt, runs);
+	} else for (i = 0; i < n; i++) {
 		struct xg_vm_run *r;
 
 		for (;;) {
 			bool dying;
 			int other;
 
-			if ((r = xg_vm_run_wire_user(pa[i], &dying, &other)) != NULL)
+			if ((ma[i] = xg_vm_run_wire_user(pa[i], &dying, &other)) != NULL)
 				break;
 			if (dying) {
 				pause("xgvmusr", 1);
@@ -2118,12 +2146,13 @@ vm_fault_quick_hold_pages(vm_map_t map, vm_offset_t addr, vm_size_t len, vm_prot
 			xg_vm_page_init(&r->pages[0], pa[i], VM_MEMATTR_DEFAULT);
 			r->pages[0].ref_count = 1;
 			atomic_add_int(&h->refs, 1);
-			if (xg_vm_run_insert(r) == 0)
+			if (xg_vm_run_insert(r) == 0) {
+				ma[i] = &r->pages[0];
 				break;
+			}
 			atomic_subtract_int(&h->refs, 1);	/* another hold inserted this page first: wire that one */
 			free(r, M_XGVM);
 		}
-		ma[i] = &r->pages[0];
 	}
 	xg_pgstat_add(XG_PG_HOLD_RUNS, xt, n);
 	free(pa, M_XGVM);
