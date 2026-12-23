@@ -10,9 +10,10 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   pixel and, in a bench, from 3.25 ms to 0.95 ms per pass, with identical pixels in nine colour combinations. Other CoreAnimation shaders change little.
   On the G15, with a 1440p YouTube video playing, WindowServer's GPU work fell by about 13 % (342 to 297 million cycles per second); window and
   fullscreen animations did not change.
-- **One CPU mapping per memory slab (second number in `xe-live`, bit 1, off by default).** Mesa mapped and unmapped the memory of every batch buffer, in every frame. On
+- **One CPU mapping per memory slab (second number in `xe-live`, bit 1, on by default for WindowServer).** Mesa mapped and unmapped the memory of every batch buffer, in every frame. On
   macOS each of those is a call into the kernel. The slab is now mapped once and its pieces point into it. In a CoreAnimation bench the CPU time per
-  frame fell from about 4.0 to 3.7 ms, with identical pixels. Not run in WindowServer yet.
+  frame fell from about 4.0 to 3.7 ms, with identical pixels. On the G15 with a video playing, WindowServer uses
+  about 5 % less CPU per composition (few samples).
 
 ## rodgod-rr 0.2.1-2, memoji fix (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
 
