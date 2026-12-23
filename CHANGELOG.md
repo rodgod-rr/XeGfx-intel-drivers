@@ -49,7 +49,8 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 - **`xegfxboost=1` keeps the GPU clock up during window animations; off by default** (after v0.2.2-beta.1). The GuC leaves the clock near 700 MHz for work that
   comes in short bursts. The floor that `debug.xeaccel_boost` already had can now be turned on at boot, and can stop for a load that stays late, such as a
   video. On the G15 (AC power, a text window changing size) the app made 68 to 70 steps a second instead of 50 to 51, the same as with the clock fixed at 1450 MHz,
-  and the display got 77 to 80 frames a second instead of 59. The cost with video and on battery is not measured yet.
+  and the display got 77 to 80 frames a second instead of 59. With a 30 fps video the
+  clock goes up two times a second for single late frames; the GPU itself used 0.4 to 0.5 W with it and 0.4 W without (AC power). The cost on battery is not measured yet.
 - **Two kernel calls less for every submission** (after v0.2.2-beta.1). The kernel now says with the wait itself that the work ended without an error, so Mesa
   asks for the reset statistics only when it did not (and once a second), and the fences of finished submissions are used again, 16 reset at a time. A small
   submission costs 12 % less CPU (90.9 -> 79.8 us); a simulated GPU failure is still reported by the wait that meets it. The second number of `xe-live`
