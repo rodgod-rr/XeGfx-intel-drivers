@@ -35,8 +35,12 @@ Please do not run stage 4 on a machine you depend on yet. It starts i915 on your
 
 ## Where to send changes
 
-The shim, harness and checks are developed here and pulled into NvGfx's `xe` branch. Changes to the Metal plugin, the accelerator or the overlay go to [WTLNvidiaGfx](https://github.com/watchthelight-labs/WTLNvidiaGfx) on the `xe` branch. Open an issue first for anything larger than a fix, so we do not duplicate work.
+Send everything here, as pull requests against `main`: the core kext and shim, the display, accelerator and AGDC kexts, the Metal plugin, the shader translator, the installer and the documents.
+
+Open an issue first for anything larger than a fix, so we do not duplicate work. Split large work into small pull requests, one topic each. Say what you tested, on which GPU ID and macOS build, and what you did not test. A new feature that touches the display or the kernel starts behind a boot argument that is off by default.
+
+Each folder keeps its own licence, listed in [NOTICE](NOTICE). Your change comes in under the licence of the folder it touches.
 
 ## Questions
 
-Open an issue, or ping `watchthelight` on Discord.
+Open an issue.
