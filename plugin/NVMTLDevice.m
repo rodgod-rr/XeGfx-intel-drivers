@@ -364,6 +364,7 @@ void nvmtl_vendor_compile_airs(NSDictionary<NSString *, NSString *> *airs,
                                NSDictionary<NSString *, NSString *> *stages);
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/mount.h>   // <wtl/> statfs
 NSDictionary<NSString *, NSData *> *nvmtl_translate_metallib_k(NSData *lib, NSData *knownKey, NSDictionary **stages, NSDictionary **airs);
 NSData *nvmtl_lib_sha256(NSData *lib);
 NSData *nvmtl_libkey_for_file(NSString *path, NSData *lib, const struct stat *before);
@@ -2507,10 +2508,18 @@ static void nvmtl_stitch_dump(const char *what, NSString *dag, NSArray *fns, id 
     if (!u) return nvmtl_fail(err, [NSString stringWithFormat:@"newDefaultLibraryWithBundle: %@ has no default.metallib", b.bundlePath]);
     return [self newLibraryWithURL:u error:err];
 }
+// <wtl> A library file on a read-only volume (the sealed system volume) cannot change under a mapping, so it is mapped: the pages are the
+// file cache's, shared by every process, and only the ones read are ever brought in. nil = read it as before. </wtl>
+static NSData *nvmtl_map_library(NSString *path) {
+    extern int nvmtl_small_start(void);   // nvmtl_vk.c
+    struct statfs fs;
+    if (!path.length || !nvmtl_small_start() || statfs(path.fileSystemRepresentation, &fs) != 0 || !(fs.f_flags & MNT_RDONLY) || !(fs.f_flags & MNT_LOCAL)) return nil;
+    return [NSData dataWithContentsOfFile:path options:NSDataReadingMappedAlways error:NULL];
+}
 - (id<MTLLibrary>)newLibraryWithURL:(NSURL *)url error:(NSError **)err {
     if (err) *err = nil;
     NSString *fp = url.isFileURL ? url.absoluteURL.path : nil; struct stat s0; int st0 = fp ? stat(fp.fileSystemRepresentation, &s0) : -1;
-    NSData *d = [NSData dataWithContentsOfURL:url];
+    NSData *d = nvmtl_map_library(fp) ?: [NSData dataWithContentsOfURL:url];
     if (!d && url.path.length) {
         fp = url.path; st0 = stat(fp.fileSystemRepresentation, &s0);
         d = [NSData dataWithContentsOfFile:url.path];

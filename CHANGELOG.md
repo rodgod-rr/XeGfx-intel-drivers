@@ -24,7 +24,7 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   Before, asking for a GPU either failed or was ignored. On the G15 a decode session asked for by ID opened on the Intel GPU.
 - **Command-line tools no longer get two different HEVC encoders.** A tool that does not use Metal got Apple's encoder in its first session and the Intel GPU's
   from the second on (seen on the G15); ffmpeg takes the headers from one session and the pictures from another, so its file could be unreadable. Such a
-  tool now keeps Apple's encoders. Apps are not affected. Tested with a stand-in caller only; not installed yet.
+  tool now keeps Apple's encoders. Apps are not affected. On the G15 three sessions in a row all got Apple's encoder.
 - **XeGfx Setup can sign the driver with a key made on the Mac, for running with AMFI on** ([#10](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/10)).
   It uses AMFIAnchor by b00t0x and rcodesign, both inside the app, and works only on a test EFI. `amfi_get_out_of_my_way` is taken out by the app, once
   AMFIAnchor accepts the key and every installed driver has a certificate. On the G15, started from a USB stick with AMFI on, macOS trusted a program signed with the key. **Installing the driver signed with it, and taking the
@@ -41,6 +41,11 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   likely, so **v0.2.2-beta.1 has this fault**; `xe-live` without bit 2097152 avoids most of it there. Found by reading the code; `g15/medir/guardar.m` shows it (10 of 14 cases before, none now).
 - **Apps spend less CPU on every frame** (after v0.2.2-beta.1). The memory of the command lists is mapped once and kept, as WindowServer already did, instead of being mapped and
   unmapped for each list: 15 kernel calls less per frame and 13 % less CPU in the CoreAnimation test (4.3 -> 3.7 ms per frame), same images.
+- **An app's first use of the GPU costs less than half as much; off by default** (after v0.2.2-beta.1; add 128 to the second number of `xe-live`).
+  Every app that drew with the Intel GPU made its tables at full size and wrote all of them, and read QuartzCore's whole 160 MB shader library into its own memory.
+  Now the tables start small and grow, and a library on the read-only system volume is mapped. On the G15 a small Metal program starts in 107-119 ms instead of
+  211-250 and holds 54 MB instead of 192. A CoreAnimation window holds 117 MB instead of 408, and its first zoom, which stopped for 0.82-0.85 s, now runs in 0.33-0.35 s.
+  Same images in the test programs; not used on the desktop yet. Searching a shader's text for function tables is also faster, always.
 - **Two kernel calls less for every submission** (after v0.2.2-beta.1). The kernel now says with the wait itself that the work ended without an error, so Mesa
   asks for the reset statistics only when it did not (and once a second), and the fences of finished submissions are used again, 16 reset at a time. A small
   submission costs 12 % less CPU (90.9 -> 79.8 us); a simulated GPU failure is still reported by the wait that meets it. The second number of `xe-live`

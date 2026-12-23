@@ -1737,6 +1737,28 @@ static int memtype(uint32_t bits, VkMemoryPropertyFlags want)
 }
 
 #define NVMTL_POOL_BLOCK (32u << 20)
+// <wtl> A process's tables at the size a small app needs, growing on demand: descriptor pools of 256 sets that double (4096 from
+// the start cost every app 102 MB, all of it written), a first buffer block of 2 MB, then 8 (not 32), and no diagnostic
+// record of the heap slots nothing used. Bit 128 of the second number in xe-live (off by default, not in WindowServer), read once at
+// start; NVMTL_SMALL_START=0 or 1 with NVMTL_PROCESS_ENV=1. The same switch maps a Metal library that lies on a read-only volume
+// instead of copying it (NVMTLDevice.m): QuartzCore's is 160 MB, and every app kept its own copy.
+int nvmtl_small_start(void)
+{
+    extern unsigned nvmtl_xe_live_second(void);   // NVMTLObjects.m
+    static _Atomic int on = -1; int v = on;
+    if (v < 0) {
+        const char *e = getenv("NVMTL_SMALL_START"), *pn = getprogname();
+        on = v = e && *e ? e[0] == '1' : nvmtl_vk_vendor() == 0x8086 && !(pn && !strcmp(pn, "WindowServer")) && (nvmtl_xe_live_second() & 128u) != 0;
+    }
+    return v;
+}
+// </wtl>
+#define g_small_start nvmtl_small_start()
+static size_t nvmtl_pool_block_size(unsigned long long blocks, size_t len)
+{
+    const size_t z = !g_small_start ? NVMTL_POOL_BLOCK : blocks == 0 ? 2u << 20 : blocks == 1 ? 8u << 20 : NVMTL_POOL_BLOCK;
+    return len > z ? NVMTL_POOL_BLOCK : z;
+}
 #define NVMTL_POOL_MAX   (4u << 20)
 #define NVMTL_POOL_KEEP  2
 static size_t g_bar1_bytes; static int g_bar1_off;
@@ -3409,7 +3431,7 @@ static int nvmtl_desc_cache_on(void)
 
 static VkDescriptorSetLayout g_setLayout;
 static VkDescriptorSetLayout g_glUniformLayout;
-#define NVMTL_MAX_POOLS 64
+#define NVMTL_MAX_POOLS 68   /* <wtl/> 64 full ones, and the four smaller ones a process may start with */
 static VkDescriptorPool      g_descPools[NVMTL_MAX_POOLS];
 static unsigned              g_ndescPools;
 static pthread_mutex_t       g_desc_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -3675,14 +3697,15 @@ static int nvmtl_desc_pool_open(void)
         nvlog("vk: descriptor pool CEILING: %u pools x %d sets all live in one frame — draws are being skipped", g_ndescPools, NVMTL_MAX_SETS);
         return -1;
     }
+    static uint32_t total; const uint32_t nsets = g_small_start && g_ndescPools < 4 ? 256u << g_ndescPools : NVMTL_MAX_SETS;   // <wtl/>
     VkDescriptorPoolSize sizes[5] = {
-        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, (g_glUniformLayout ? 2u : 1u) * NVMTL_MAX_SETS },
-        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, (NVMTL_NBUF + 1) * NVMTL_MAX_SETS },
-        { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  NVMTL_NTEX  * NVMTL_MAX_SETS },
-        { VK_DESCRIPTOR_TYPE_SAMPLER,        NVMTL_NSAMP * NVMTL_MAX_SETS },
-        { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  NVMTL_NSTEX * NVMTL_MAX_SETS } };
+        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, (g_glUniformLayout ? 2u : 1u) * nsets },
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, (NVMTL_NBUF + 1) * nsets },
+        { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  NVMTL_NTEX  * nsets },
+        { VK_DESCRIPTOR_TYPE_SAMPLER,        NVMTL_NSAMP * nsets },
+        { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  NVMTL_NSTEX * nsets } };
     VkDescriptorPoolCreateInfo pci = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL,
-        VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT, NVMTL_MAX_SETS, 5, sizes };
+        VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT, nsets, 5, sizes };
     static const VkDescriptorType mut4[4] = { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,
                                               VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER };
     VkMutableDescriptorTypeListEXT plists[5] = { { 0, NULL }, { 0, NULL }, { 4, mut4 }, { 0, NULL }, { 4, mut4 } };
@@ -3692,7 +3715,8 @@ static int nvmtl_desc_pool_open(void)
     g_ndescPools++;
     if (g_ndescPools > 1)
         nvlog("vk: descriptor pool %u opened — one frame needed more than %u sets (%u draws)",
-              g_ndescPools, (g_ndescPools - 1) * NVMTL_MAX_SETS, (g_ndescPools - 1) * NVMTL_MAX_SETS / 2);
+              g_ndescPools, total, total / 2);
+    total += nsets;
     return 0;
 }
 
@@ -3821,7 +3845,7 @@ static int ensure_descriptors_locked(void)
                                         VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, fill, NULL, NULL };
             pvkUpdateDescriptorSets(g_dev, 1, &hw, 0, NULL);
             pthread_mutex_lock(&g_sl_lock);
-            if (!nvmtl_sl_init(&g_sl, NVMTL_BINDLESS_SLOTS)) for (uint32_t k = 0; k < NVMTL_BINDLESS_SLOTS; k++) nvmtl_sl_write(&g_sl, k, 0, g_dummyImg.view, 0);
+            if (!nvmtl_sl_init(&g_sl, NVMTL_BINDLESS_SLOTS) && !g_small_start) for (uint32_t k = 0; k < NVMTL_BINDLESS_SLOTS; k++) nvmtl_sl_write(&g_sl, k, 0, g_dummyImg.view, 0);
             pthread_mutex_unlock(&g_sl_lock);
             static VkDescriptorImageInfo sfill[NVMTL_BINDLESS_SAMPLER_SLOTS];
             for (uint32_t k = 0; k < NVMTL_BINDLESS_SAMPLER_SLOTS; k++)
@@ -3851,7 +3875,7 @@ static int ensure_descriptors_locked(void)
                           sd->img, sd->view, sd->w, sd->h, sd->layers ? sd->layers : 1, sd->layers == 1 ? "" : "s", sd->fmt, sd->mtl_type,
                           sd == &g_dummyStexArray ? "a 2D array: the type the game's handle writes declare" : "2D only: the array dummy was not created"); }
                   pthread_mutex_lock(&g_sl_lock);
-                  if (!nvmtl_sl_init(&g_sl, NVMTL_BINDLESS_SLOTS))
+                  if (!nvmtl_sl_init(&g_sl, NVMTL_BINDLESS_SLOTS) && !g_small_start)
                       for (uint32_t k = 0; k < NVMTL_BINDLESS_SLOTS; k++) { nvmtl_sl_write(&g_sl, k, 2, nvmtl_heap_storage_dummy(), 0); if (tf) { nvmtl_sl_write(&g_sl, k, 3, g_dummyTexView, 0); nvmtl_sl_write(&g_sl, k, 4, g_dummyTexView, 0); } }
                   pthread_mutex_unlock(&g_sl_lock);
               } else if (hnb == 5) nvlog("vk: BINDLESS heap bindings 2-4 left unwritten for unfilled slots (%s)", prefill ? "no storage dummy" : "NVMTL_HEAP_PREFILL=0"); }
@@ -12452,7 +12476,7 @@ static int pool_buffer_create_in(int vram, size_t size, nvk_buffer *out)
     for (; blk; blk = blk->next) if (pool_block_take(blk, len, &off)) { got = 1; break; }
     if (!got) {
         pool_block *nb = calloc(1, sizeof *nb);
-        if (!nb || (vram ? vpool_heap_create(NVMTL_VPOOL_BLOCK, &nb->heap) : nvmtl_vk_heap_create(NVMTL_POOL_BLOCK, 1, &nb->heap))) { free(nb); pthread_mutex_unlock(&g_pool_lock); return -1; }
+        if (!nb || (vram ? vpool_heap_create(NVMTL_VPOOL_BLOCK, &nb->heap) : nvmtl_vk_heap_create(nvmtl_pool_block_size(g_pool_blocks - g_vpool_blocks, len), 1, &nb->heap))) { free(nb); pthread_mutex_unlock(&g_pool_lock); return -1; }
         nb->vram = vram; nb->next = *head; *head = nb; g_pool_blocks++; if (vram) g_vpool_blocks++;
         nvmtl_vk_heap_zero(&nb->heap, vram ? "buffer pool (VRAM through BAR1)" : "buffer pool");   // mapped: a host memset, no submit under the pool lock
         nvlog("buffer pool: block #%llu mapped (%zu MiB, %s; %llu VRAM blocks, memory type %u); %llu pooled buffers live in %llu bytes of ranges",

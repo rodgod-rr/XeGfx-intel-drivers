@@ -614,14 +614,22 @@ static NSString *nvmtl_air_text_made(NSString *s) {
 // newFunctionWithName scanned the whole module twice on every call for these two markers (megabytes of text, each
 // time a VideoToolbox transfer made its function). The answer is kept on the text once.
 static const void *NVMTL_AIRFLAGS_KEY = &NVMTL_AIRFLAGS_KEY;
+// <wtl> 1 = the text holds these ASCII bytes, 0 = it does not, -1 = no plain bytes to search (ask NSString, which is ten times slower on
+// a module of megabytes). </wtl>
+static int nvmtl_air_has(NSString *ll, const char *what) {
+    const char *u = ll.UTF8String; if (!u) return -1;
+    const size_t n = [ll lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    return n ? memmem(u, n, what, strlen(what)) != NULL : -1;
+}
 uint32_t nvmtl_air_text_flags(NSString *ll) {
     if (!ll) return 0;
     const BOOL keep = ll.length >= 4096 && objc_getAssociatedObject(ll, NVMTL_AIRTEXT_KEY) != nil;
     NSNumber *have = keep ? objc_getAssociatedObject(ll, NVMTL_AIRFLAGS_KEY) : nil;
     if (have) return have.unsignedIntValue;
     uint32_t f = NVMTL_AIRF_KNOWN;
-    if ([ll rangeOfString:@"@air.dyld_lib_table"].location != NSNotFound) f |= NVMTL_AIRF_DYLD_TABLE;
-    if ([ll rangeOfString:@"!\"air.intersection_function_table\""].location != NSNotFound) f |= NVMTL_AIRF_ISECT_TABLE;
+    const int dyld = nvmtl_air_has(ll, "@air.dyld_lib_table"), isect = nvmtl_air_has(ll, "!\"air.intersection_function_table\"");   // <wtl/>
+    if (dyld < 0 ? [ll rangeOfString:@"@air.dyld_lib_table"].location != NSNotFound : dyld) f |= NVMTL_AIRF_DYLD_TABLE;
+    if (isect < 0 ? [ll rangeOfString:@"!\"air.intersection_function_table\""].location != NSNotFound : isect) f |= NVMTL_AIRF_ISECT_TABLE;
     if (keep) objc_setAssociatedObject(ll, NVMTL_AIRFLAGS_KEY, @(f), OBJC_ASSOCIATION_RETAIN);
     return f;
 }
@@ -3068,6 +3076,7 @@ BOOL nvmtl_air_reads_function_table(NSString *air)
                   @"!\"air.visible_function_table\"",
                   @"!\"air.intersection_function_table\""];
     });
+    if (!nvmtl_air_has(air, "_function_table")) return NO;   // <wtl/> every form below holds it
     for (NSString *f in forms)
         if ([air rangeOfString:f].location != NSNotFound) return YES;
     return NO;
