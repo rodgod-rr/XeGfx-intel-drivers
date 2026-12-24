@@ -7,6 +7,7 @@
 #   sudo bash g15/mux-teste.sh 3|4 mover [segundos]  o mesmo que 1|2 e MOVE o mux para a RTX (padrao 20 s, ate 300); so depois de 1 e 2 certos
 #   sudo bash g15/mux-teste.sh 3 mover 90 tela|repouso   com o painel na RTX, a tela (ou o Mac) dorme aos 15 s
 # Nao escreva em debug.xefb_mux com a tela apagada: pedir 3 ou 4 de novo cancela a volta automatica.
+{   # lido inteiro antes de comecar: o arquivo pode ser editado com o teste rodando
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C
 R=$(cd "$(dirname "$0")/.." && pwd); M=${1:-}; T=${2:-20}; D=${3:-}
 s() { sysctl -n "$1" 2>/dev/null; }
@@ -44,3 +45,5 @@ sleep 5; estado; [ -n "$D" ] && { g "repouso: $(s debug.xefb_sleep_info | head -
 log show --start "$INI" --style compact --predicate 'sender BEGINSWITH "XeGfx"' 2>/dev/null | cut -c12-260 | grep -E 'XeGfxIntelFB|lost|fail' | grep -vE 'hw cursor|sleep (down|up) \(state' | tail -60 >&3
 exec 3>&-; chown -R "${SUDO_USER:-root}" "$R/out/mux"
 echo "acabou em $((SECONDS-t0)) s: $(s debug.xefb_mux_info | cut -d'|' -f1)"; echo "gravado em $O"
+exit 0
+}
