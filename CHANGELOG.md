@@ -49,7 +49,8 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   to display 12; display 13 now has its own sequence, in i915's order: four DBUF slices, the CDCLK PLL, then the wells of pipes D to A, 2 and 1, and
   back. It needs `debug.xefb_power` 229376 (panel off, reference clock, DC9). It does nothing in a sleep where another pipe runs. **It works on a Latitude 7430**
   (`46a8`, on battery): in two sleeps of 10 minutes the package was in PC10 for 98 and 99 % of the time, the chipset reached SLP_S0 for almost all of it, and the picture came back both times. Not tried there: a whole night, AC power,
-  external screens. On `46a6` (issue 6) it has not run yet. Display 12 is unchanged.
+  external screens. It also runs on an ASUS ROG with `46a6` ([#6](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/6), on AC): in two sleeps of 6 minutes the display wells were off and the picture came back, but something else keeps that
+  laptop's package at PC2. Display 12 is unchanged.
 - **A kernel's writes to a shared surface no longer get lost.** When an app read a surface first and a compute kernel wrote it through a new texture within
   1.5 s (or at once, when the first texture was still alive), the write went nowhere. The texture kept for the next frame, new since v0.2.1-2, made it
   likely, so **v0.2.2-beta.1 has this fault**; `xe-live` without bit 2097152 avoids most of it there. Found by reading the code; `g15/medir/guardar.m` shows it (10 of 14 cases before, none now).
