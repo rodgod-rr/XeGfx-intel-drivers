@@ -29,6 +29,7 @@ struct XifbMux {
     bool moves = false, moved = false, told = false;                // away by moving the mux; it points there now; the other driver knows
     bool answers = false;                                           // and it says whether the panel is lit, or let go, when it returns
     int err = 0; uint32_t leaves = 0, backs = 0, letGoMs = 0, tries = 0;
+    uint32_t dark = 0, rescued = 0;                                 // times in a row nobody showed a picture; times taken back for it
     uint32_t stuck = 0;                                             // times the panel was found stuck in self refresh
     bool away() const { return state == XIFB_MUX_AWAY || state == XIFB_MUX_BACK; }
     bool reach() const { return state != XIFB_MUX_AWAY; }           // the panel's AUX channel is ours to use
@@ -103,7 +104,7 @@ template <class H> int xifbMuxGo(H &h, XifbMux &m, uint8_t mode)
     if (!ready) return m.err = XIFB_MUX_ENOW;                       // before the other GPU is woken for nothing
     m.answers = h.prepare();
     if (xifbMuxLeave(h, m, mode)) { const int e = m.err; if (m.answers) h.other(false); return m.err = e; }
-    m.moves = m.moved = true; m.told = false;                       // before it moves: a shutdown in between puts it back
+    m.moves = m.moved = true; m.told = false; m.dark = 0;                       // before it moves: a shutdown in between puts it back
     int e = XIFB_MUX_OK;
     if (!h.turn(XIFB_MUX_DGPU)) e = XIFB_MUX_EMOVE;
     else if (!(m.told = h.other(true)) && m.answers) e = XIFB_MUX_EOTHER;
@@ -129,6 +130,19 @@ template <class H> int xifbMuxReturn(H &h, XifbMux &m)
     return xifbMuxBack(h, m);
 }
 
+// While the panel is on the other GPU: looked at every WATCH_MS. Its driver may not light it again after a sleep, or lose it, and then
+// nobody shows anything: true, take it back, once it was dark WATCH_DARK times in a row. A sleep of the display alone never reaches this
+// framebuffer, so it cannot wait for a wake. H also has: shows(), what that driver says: 1 lit, 0 dark although macOS has the display
+// on, 2 it does not have the panel, 3 dark because macOS turned the display off, below 0 it cannot tell; asked(): wanted over there.
+static constexpr uint32_t XIFB_MUX_WATCH_MS = 5000, XIFB_MUX_WATCH_DARK = 4;
+template <class H> bool xifbMuxWatch(H &h, XifbMux &m)
+{
+    const int s = m.state == XIFB_MUX_AWAY && m.moved && m.told && h.powered() && h.asked() ? h.shows() : 1;
+    m.dark = s == 0 || s == 2 ? m.dark + 1 : 0;
+    if (m.dark < XIFB_MUX_WATCH_DARK) return false;
+    m.dark = 0; m.rescued++;
+    return true;
+}
 // Self refresh after the way back. The panel then shows a frame it keeps itself, so it must not be allowed one before macOS has
 // drawn: up() leaves it off (late()), and it is turned on here, after the first frames. For the next seconds the panel is
 // asked whether it is stuck on its own frame while ours go by; once: off and on again, twice: it stays off, a picture that

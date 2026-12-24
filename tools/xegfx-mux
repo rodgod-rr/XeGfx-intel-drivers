@@ -1,0 +1,91 @@
+#!/bin/bash
+# xegfx-mux: the built-in panel of a laptop with a display mux, moved to the NVIDIA GPU and back while macOS runs.
+#   sudo xegfx-mux nvidia     moves it there and asks for a number shown on the screen: without it the panel comes back by itself
+#   sudo xegfx-mux intel      brings it back
+#   xegfx-mux status          where it is
+# Needs the boot-arg xegfxmux=1 and a NullMoth that has debug.nvrmfb_panel_lit. A restart always begins on the Intel GPU.
+{   # read whole before it starts, so that it can be replaced while it waits
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C
+SYSCTL=${XEGFX_MUX_SYSCTL:-/usr/sbin/sysctl}          # the test has its own
+SEE=${XEGFX_MUX_SEE:-30}; BACK=$((SEE + 25))          # seconds to answer; the driver's own limit comes after that and the wait for the picture
+case "$(defaults read "/Users/${SUDO_USER:-$USER}/Library/Preferences/.GlobalPreferences" AppleLocale 2>/dev/null)" in pt*) PT=1;; *) PT=;; esac
+say() { if [ -n "$PT" ]; then echo "$2"; else echo "$1"; fi; }
+s() { "$SYSCTL" -n "$1" 2>/dev/null; }
+put() { "$SYSCTL" "$1=$2" >/dev/null 2>&1; }
+info() { s debug.xefb_mux_info; }
+die() { say "$1" "$2" >&2; exit 1; }
+why() { # the driver's error number, in words
+  case "$(info | sed -n 's/^[^|]*error \([0-9]*\).*/\1/p')" in
+    1) say "not possible right now (display asleep, or another change going on)" "agora não dá (tela dormindo ou outra troca em andamento)";;
+    2) say "the panel did not go off" "o painel não desligou";;
+    3) say "the panel did not answer" "o painel não respondeu";;
+    4) say "the panel is lit, but its link did not train well" "o painel acendeu, mas a ligação dele ficou ruim";;
+    6) say "no mux that can be moved, or the firmware is not in hybrid mode" "não há mux que se possa mover, ou a BIOS não está no modo híbrido";;
+    7) say "the mux did not move" "o mux não se moveu";;
+    8) say "the NVIDIA driver could not light the panel" "o driver da NVIDIA não acendeu o painel";;
+    *) say "no reason given: $(info | cut -d'|' -f1)" "sem motivo informado: $(info | cut -d'|' -f1)";;
+  esac; }
+root() { [ "$(id -u)" = 0 ] || [ -n "${XEGFX_MUX_SYSCTL:-}" ] || die "run it with sudo" "rode com sudo"; }
+here() { case "$(info)" in "panel here, asked for here"*) return 0;; esac; return 1; }
+stays() { case "$(info)" in "panel away, asked for the other GPU to stay"*) return 0;; esac; return 1; }
+waits() { local n=$1; shift; while ! "$@"; do [ "$n" -gt 0 ] || return 1; n=$((n - 1)); sleep 1; done; }
+lit() { case "$(info)" in "panel away"*) [ "$(s debug.nvrmfb_panel_lit)" = 1 ] && return 0;; esac; return 1; }
+settled() { lit || here; }
+
+intel() {
+  here && { say "the panel is on the Intel GPU already" "a tela já está na Intel"; return 0; }
+  put debug.xefb_mux 0 || die "the driver refused" "o driver recusou"
+  waits 25 here || die "it has not come back yet: $(why). The driver keeps trying." "ainda não voltou: $(why). O driver continua tentando."
+  say "the panel is on the Intel GPU" "a tela está na Intel"
+}
+
+nvidia() {
+  local i n a t0
+  i=$(info); case "$i" in
+    "panel here, asked for here"*) ;;
+    "panel away, asked for the other GPU to stay"*) say "the panel is on the NVIDIA GPU already" "a tela já está na NVIDIA"; return 0;;
+    *) die "a change is going on: ${i%% |*}" "há uma troca em andamento: ${i%% |*}";;
+  esac
+  case "$i" in *"handler 1"*) ;; *) die "macOS has not asked for the display yet: try again in a moment" "o macOS ainda não assumiu a tela: tente daqui a pouco";; esac
+  case "$i" in *"points to 1, firmware mode 3,"*|*"points to 1, firmware mode 4,"*) ;; *) die "no mux that can be moved, or the firmware is not in hybrid mode" "não há mux que se possa mover, ou a BIOS não está no modo híbrido";; esac
+  [ "$(s debug.nvrmfb_panel_lit)" = 2 ] || die "the NVIDIA driver does not wait for the panel (boot-arg nvfbmuxpanel, and a NullMoth that has debug.nvrmfb_panel_lit)" \
+    "o driver da NVIDIA não está à espera da tela (boot-arg nvfbmuxpanel, e um NullMoth que tenha debug.nvrmfb_panel_lit)"
+  n=$((RANDOM % 90 + 10)); trap 'put debug.xefb_mux 0; exit 1' INT TERM HUP
+  put debug.xefb_mux_back "$BACK" && put debug.xefb_mux 3 || die "the driver refused" "o driver recusou"
+  sleep 1; waits 20 settled || { put debug.xefb_mux 0; die "nothing lit the panel: brought back" "nada acendeu a tela: trazida de volta"; }
+  here && die "it came back: $(why)" "voltou: $(why)"
+  t0=$SECONDS; echo
+  say "The panel is on the NVIDIA GPU. To stay there, type $n and press Return (within $SEE s; otherwise it goes back by itself)." \
+      "A tela está na NVIDIA. Para ficar nela, digite $n e aperte Enter (em até $SEE s; sem isso ela volta sozinha)."
+  while [ $((SEE - SECONDS + t0)) -gt 0 ] && read -r -t $((SEE - SECONDS + t0)) a; do
+    [ "$a" = "$n" ] || { say "not that one: $n" "não é esse: $n"; continue; }
+    waits 3 lit && put debug.xefb_mux 3; trap - INT TERM HUP; sleep 1
+    stays || die "it did not stay: $(info | cut -d'|' -f1)" "não ficou: $(info | cut -d'|' -f1)"
+    say "It stays on the NVIDIA GPU until \"sudo $0 intel\" or a restart." "Fica na NVIDIA até \"sudo $0 intel\" ou até reiniciar."
+    return 0
+  done
+  trap - INT TERM HUP
+  say "No answer: back to the Intel GPU." "Sem resposta: voltando para a Intel."
+  intel >/dev/null || exit 1
+  exit 2
+}
+
+status() {
+  local l; case "$(info)" in "panel here"*) say "panel: on the Intel GPU" "tela: na Intel";;
+    "panel away, asked for the other GPU to stay"*) say "panel: on the NVIDIA GPU, stays there" "tela: na NVIDIA, e fica lá";;
+    "panel away"*) say "panel: on the other GPU, not confirmed: it comes back by itself" "tela: na outra GPU, sem confirmação: volta sozinha";;
+    *) say "panel: changing" "tela: trocando";; esac
+  l=$(s debug.nvrmfb_panel_lit); case "$l" in 0) say "NVIDIA: does not show a picture" "NVIDIA: sem imagem";; 1) say "NVIDIA: shows the picture" "NVIDIA: mostrando a imagem";;
+    2) say "NVIDIA: waits for the panel" "NVIDIA: à espera da tela";; 3) say "NVIDIA: the display is asleep" "NVIDIA: tela dormindo";; *) say "NVIDIA: cannot tell" "NVIDIA: não sabe dizer";; esac
+  info | tr '|' '\n' | sed 's/^ */  /'
+}
+
+[ -n "$(info)" ] || die "XeGfx has no mux support here (boot-arg xegfxmux=1)" "o XeGfx não está com o mux ligado (boot-arg xegfxmux=1)"
+case "${1:-}" in
+  nvidia) root; nvidia;;
+  intel) root; intel;;
+  status) status;;
+  *) say "usage: sudo $0 nvidia | sudo $0 intel | $0 status" "uso: sudo $0 nvidia | sudo $0 intel | $0 status"; exit 64;;
+esac
+exit
+}

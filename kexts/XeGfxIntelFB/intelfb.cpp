@@ -1108,8 +1108,8 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     }
     // What xifb_mux.h asks for. One thread call does everything, so two requests never overlap; fMuxLock keeps display sleep
     // and wake out of the parts that touch the panel.
-    IOLock *fMuxLock = nullptr; thread_call_t fMuxCall = nullptr, fMuxBackCall = nullptr;
-    volatile uint8_t fMuxWant = 0; bool fMuxTimed = false;            // the mode asked for, 0 for "here"; comes back by itself
+    IOLock *fMuxLock = nullptr; thread_call_t fMuxCall = nullptr, fMuxBackCall = nullptr, fMuxWatchCall = nullptr;
+    volatile uint8_t fMuxWant = 0; bool fMuxTimed = false, fMuxStays = false;   // the mode asked for, 0 for "here"; comes back by itself; confirmed over there
     struct { IOFBInterruptProc proc; OSObject *target; void *ref; } fConn = {};
     volatile uint32_t fMuxAsked = 0; uint64_t fFlipAsk = 0, fMuxHereAt = 0; uint32_t fMuxTold = 0;
     struct MuxIo {
@@ -1178,6 +1178,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         // a NullMoth with this sysctl lights the built-in panel (0) or lets it go (1), and one that also knows 2 (get ready)
         // returns only when that is done, or could not be; others are not told
         bool tellNv(int v) { return !sysctlbyname("debug.nvrmfb_mux", nullptr, nullptr, &v, sizeof v); }
+        int shows() { int v = -1; size_t n = sizeof v; return sysctlbyname("debug.nvrmfb_panel_lit", &v, &n, nullptr, 0) ? -1 : v; }
         bool prepare() { return tellNv(2); }
         bool other(bool takes) { return tellNv(takes ? 0 : 1); }
     };
@@ -1200,6 +1201,16 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     void muxTimer(int sec) {
         if (sec <= 0) return;
         uint64_t dl; clock_interval_to_deadline((uint32_t)sec, kSecondScale, &dl); thread_call_enter_delayed(fMuxBackCall, dl);
+    }
+    void muxWatchArm() { uint64_t dl; clock_interval_to_deadline(XIFB_MUX_WATCH_MS, kMillisecondScale, &dl); thread_call_enter_delayed(fMuxWatchCall, dl); }
+    static void muxWatchFire(thread_call_param_t me_, thread_call_param_t) {
+        XeGfxIntelFramebuffer *me = (XeGfxIntelFramebuffer *)me_; XifbMux &m = me->fMux; MuxIo io = { me };
+        if (m.state == XIFB_MUX_HERE || !m.moved) return;            // over: the next change starts it again
+        if (xifbMuxWatch(io, m)) {
+            XIFBLOG("mux: the other GPU has not shown a picture for %u s: taken back", XIFB_MUX_WATCH_MS * XIFB_MUX_WATCH_DARK / 1000);
+            me->muxAsk(0, true);
+        }
+        me->muxWatchArm();
     }
     // Comes back by itself: asked for by hand, or the mux moved. Nothing here can tell whether the other GPU lit the panel, so
     // whoever sees the picture confirms it by asking for the same again
@@ -1226,6 +1237,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
             }
         } else { me->muxSettle(io); return; }
         me->muxNote();
+        if (m.state == XIFB_MUX_AWAY && m.moved) me->muxWatchArm();
         if (turned || m.moves || want > XIFB_MUX_LINK) me->muxSwitchNote(me->fMuxAcpi.lastSide, me->fMuxAcpi.lastMode);
         if (!me->fMuxWant != (m.state == XIFB_MUX_HERE) && m.err != XIFB_MUX_EASLEEP) thread_call_enter(me->fMuxCall);
         me->muxSettle(io);
@@ -1241,7 +1253,8 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         if (!fMuxOn) return kIOReturnUnsupported;
         if (mode > 2 * XIFB_MUX_LINK) return kIOReturnBadArgument;
         // whoever moves the mux decides when it comes back; asked for again once there: the picture was seen, it stays
-        if (!timed || (mode > XIFB_MUX_LINK && fMux.away() && fMux.moved)) thread_call_cancel(fMuxBackCall);
+        fMuxStays = mode > XIFB_MUX_LINK && fMux.away() && fMux.moved;
+        if (!timed || fMuxStays) thread_call_cancel(fMuxBackCall);
         if (mode) fMuxRetry = 0;
         fMuxTimed = timed; fMuxWant = (uint8_t)mode;
         thread_call_enter(fMuxCall);
@@ -1251,7 +1264,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         static const char *const st[] = { "here", "leaving", "away", "coming back" };
         int o = snprintf(b, n, "panel %s, asked for %s, error %d | mode %u, let go %u back %u, waited %u ms, tries %u | told %u, asked %u, online %d, "
                          "handler %d | self refresh %s, stuck %u | switch %s, points to %d, firmware mode %d, moved %d, other driver told %d | panel power %s, link error %d, off %u ms on %u ms, answers %d | settings %02x put back %u:",
-                         st[fMux.state & 3], fMuxWant ? "the other GPU" : "here", fMux.err, fMux.mode, fMux.leaves, fMux.backs, fMux.letGoMs,
+                         st[fMux.state & 3], !fMuxWant ? "here" : fMuxStays ? "the other GPU to stay" : "the other GPU", fMux.err, fMux.mode, fMux.leaves, fMux.backs, fMux.letGoMs,
                          fMux.tries, fMuxTold, fMuxAsked, !fMux.offline, fConn.proc != nullptr, fPsrLate ? "waits for frames" : (fPower & XIFB_PW_PSR) ? "allowed" : "off", fMux.stuck, fMuxAcpi.dev ? fMuxAcpi.path : fMuxAcpi.why, fMuxAcpi.lastSide,
                          fMuxAcpi.lastMode, fMux.moved, fMux.told, fPanelOff ? "off" : "on", fPanelErr, fPanelDownMs,
                          fPanelUpMs, fPanelSink, fMuxSink.valid, fMuxFixed);
@@ -2595,7 +2608,7 @@ int XeGfxIntelFramebuffer::muxBackCtl(struct sysctl_oid *oidp, void *arg1, int a
     if (v < 0 || v > 3600) return EINVAL;
     gMuxBackS = v;
     // not while it is being tried again with the mux back here
-    if (gFb && gFb->fMux.away() && gFb->muxComesBack() && (gFb->fMux.moved || !gFb->fMux.moves)) { thread_call_cancel(gFb->fMuxBackCall); gFb->muxTimer(v); }   // counted from now; 0 keeps it there
+    if (gFb && gFb->fMux.away() && !gFb->fMuxStays && gFb->muxComesBack() && (gFb->fMux.moved || !gFb->fMux.moves)) { thread_call_cancel(gFb->fMuxBackCall); gFb->muxTimer(v); }   // counted from now; 0 keeps it there
     return 0;
 }
 SYSCTL_PROC(_debug, OID_AUTO, xefb_mux_back, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, XeGfxIntelFramebuffer::muxBackCtl, "I",
@@ -2664,7 +2677,8 @@ void XeGfxIntelFramebuffer::powerStart()
         fMuxLock = IOLockAlloc();
         fMuxCall = thread_call_allocate(&XeGfxIntelFramebuffer::muxRun, this);
         fMuxBackCall = thread_call_allocate(&XeGfxIntelFramebuffer::muxTimeUp, this);
-        if (!fMuxLock || !fMuxCall || !fMuxBackCall) { XIFBLOG("mux: off, no memory"); return; }
+        fMuxWatchCall = thread_call_allocate(&XeGfxIntelFramebuffer::muxWatchFire, this);
+        if (!fMuxLock || !fMuxCall || !fMuxBackCall || !fMuxWatchCall) { XIFBLOG("mux: off, no memory"); return; }
         sysctl_register_oid(&sysctl__debug_xefb_mux); sysctl_register_oid(&sysctl__debug_xefb_mux_back); sysctl_register_oid(&sysctl__debug_xefb_mux_info);
         fMuxOn = true; note("XeFBMux", "here");
         uint64_t dl; clock_interval_to_deadline(20, kSecondScale, &dl); thread_call_enter_delayed(fMuxCall, dl);   // only looks for the mux
