@@ -20,6 +20,7 @@
 #include "xifb_cdclk.h"
 #include "xifb_guard.h"
 #include "xifb_dc13.h"
+#include "../../shim/include/xg_d3.h"
 #define XIFBLOG(fmt, ...) IOLog("XeGfxIntelFB: " fmt "\n", ##__VA_ARGS__)
 
 // Boot guard as in NMIntelFB: each start counts in NVRAM, 120 s of uptime after start clears it, and two counted starts
@@ -1602,6 +1603,7 @@ public:
             if (down) sleepDown(ord);
         }
         // the panel goes down after IOGraphics has stopped with it and comes back before IOGraphics resumes
+        if (ord > 0 && fPwrState == 0) xgD3Up(OSDynamicCast(IOPCIDevice, getProvider()), XG_D3_SCREEN);
         if (ord > 0 && fPwrState == 0 && fR && fRefclkSet) refclkSet(false);
         if (up && fR && fPanelOff && !away) panelSet(false);          // the other GPU's panel stays dark on this side
         if (fSleepOn && fR && up) sleepUp(fPwrState);
@@ -1614,6 +1616,8 @@ public:
         if (fMuxLock) IOLockLock(fMuxLock);
         if (down && fR && (fPower & XIFB_PW_PANEL)) panelSet(true);
         if (ord == 0 && fR && fPanelOff && (fPower & XIFB_PW_REFCLK)) refclkSet(true);
+        // nothing here touches the registers from now on: XeGfx may have asked for the PCI function in D3 (xegfxpm=2)
+        if (ord == 0 && fDc9On && !fDc9Err) xgD3Down(OSDynamicCast(IOPCIDevice, getProvider()), XG_D3_SCREEN, XG_D3_GPU);
         if (up && away && fPanelOff && (fPower & XIFB_PW_DC) && fPowerLock) {   // panelUp() would have allowed them again
             IOLockLock(fPowerLock); dcSet(fPower & XIFB_PW_DC6 ? 2 : 1); IOLockUnlock(fPowerLock);
         }

@@ -26,6 +26,7 @@
 #include <string.h>
 #include "xg_guard.h"
 #include "xg_i915.h"
+#include "xg_d3.h"
 #include "xg_fd.h"
 #include "xg_vmap.h"
 #include "xg_fbreloc.h"
@@ -452,7 +453,8 @@ xg_gt_check(void)
  * on the nub, which adds the accelerator in its own match category and leaves every existing client alone.
  */
 static bool xg_power_start(IOPCIDevice *gpu);
-static int gPmOn = -1;	/* xegfxpm=1 or debug.xegfx_pm=1; -1 until the boot-arg has been read */
+static int gPmOn = -1;	/* xegfxpm=1 or 2, or debug.xegfx_pm; -1 until the boot-arg has been read */
+static unsigned int gD3Asked, gD3Back;
 static int
 xg_accel_claim(void)
 {
@@ -465,9 +467,9 @@ xg_accel_claim(void)
 	gpu->registerService();
 	if (gPmOn < 0) {
 		int on = 0;
-		gPmOn = PE_parse_boot_argn("xegfxpm", &on, sizeof(on)) && on == 1;
+		gPmOn = PE_parse_boot_argn("xegfxpm", &on, sizeof(on)) && (on == 1 || on == 2) ? on : 0;
 	}
-	if (gPmOn == 1 && !xg_power_start(gpu))
+	if (gPmOn > 0 && !xg_power_start(gpu))
 		IOLog("XeGfx: sleep: could not join the power tree\n");
 	gpu->release();
 	return 1;
@@ -475,7 +477,8 @@ xg_accel_claim(void)
 
 /*
  * The GPU's place in macOS's power tree, below its PCI device: told to go down before the device does and to come up
- * after it, in a full wake and in a dark one alike. Off unless xegfxpm=1 (or debug.xegfx_pm=1 while awake).
+ * after it, in a full wake and in a dark one alike. Off unless xegfxpm=1 (or debug.xegfx_pm=1 while awake); 2 also asks
+ * for the PCI function in D3 when the display went down as well (xg_d3.h).
  */
 class XeGfxPower : public IOService {
 	OSDeclareDefaultStructors(XeGfxPower)
@@ -512,11 +515,16 @@ IOReturn
 XeGfxPower::setPowerState(unsigned long state, IOService *)
 {
 	xg_td_in in(XG_TD_MUST);
+	IOPCIDevice *gpu = OSDynamicCast(IOPCIDevice, getProvider());
+
 	if (state == 0) {
-		if (gPmOn == 1)
-			xg_i915_pm_suspend(0);
-	} else
+		if (gPmOn > 0 && xg_i915_pm_suspend(0) == 0 && gPmOn == 2 && xgD3Down(gpu, XG_D3_GPU, XG_D3_SCREEN))
+			gD3Asked++;
+	} else {
+		if (xgD3Up(gpu, XG_D3_GPU))
+			gD3Back++;
 		xg_i915_pm_resume();	/* also when it has been turned off meanwhile */
+	}
 	return kIOPMAckImplied;
 }
 
@@ -1295,11 +1303,11 @@ SYSCTL_PROC(_debug, OID_AUTO, xegfx_freq_boost, CTLTYPE_INT | CTLFLAG_WR | CTLFL
 static int
 xegfx_pm_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
-	int v = gPmOn == 1, err = sysctl_handle_int(nullptr, &v, 0, req);
+	int v = gPmOn > 0 ? gPmOn : 0, err = sysctl_handle_int(nullptr, &v, 0, req);
 
 	if (err || !req->newptr)
 		return err;
-	if (v < 0 || v > 1 || gRunning || gStage < 7)
+	if (v < 0 || v > 2 || gRunning || gStage < 7)
 		return EINVAL;
 	if (v) {
 		IOPCIDevice *gpu = xg_find_igpu();
@@ -1338,13 +1346,15 @@ xegfx_pm_test_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 static int
 xegfx_pm_info_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
-	char b[384];
+	char b[448];
 
-	xg_i915_pm_info(b, sizeof(b));
+	xg_i915_pm_info(b, 384);
+	size_t n = strlen(b);
+	snprintf(b + n, sizeof(b) - n, " | D3 asked %u back %u", gD3Asked, gD3Back);
 	return SYSCTL_OUT(req, b, strlen(b) + 1);
 }
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_pm, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, xegfx_pm_sysctl, "I",
-    "1: the GPU is taken down before a sleep and brought up after it (default 0; boot-arg xegfxpm)");
+    "1: the GPU is taken down before a sleep and brought up after it; 2: its PCI function also goes to D3 (default 0; boot-arg xegfxpm)");
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_pm_test, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, xegfx_pm_test_sysctl, "I",
     "test while awake: the GPU down and up, 1 with its state kept, 2 with a reset in between");
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_pm_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, nullptr, 0, xegfx_pm_info_sysctl, "A",
