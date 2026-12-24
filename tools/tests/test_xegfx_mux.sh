@@ -31,18 +31,23 @@ run() (
   name=$1 ans=$2 want=$3 st=$4 pat=$5; shift 5; D=$T/$RANDOM$RANDOM; mkdir "$D"; cp "$T/sysctl" "$D/"; echo here > "$D/state"
   while [ "$1" != -- ]; do case $1 in away) echo away > "$D/state"; touch "$D/stays";; unsure) echo away > "$D/state"; echo 9999999999 > "$D/until";; *) touch "$D/$1";; esac; shift; done; shift
   mkfifo "$D/in"; export XEGFX_MUX_SYSCTL=$D/sysctl XEGFX_MUX_SEE=4 SUDO_USER=nobody-$$
+  case $ans in file:*) export XEGFX_MUX_ANSWER=$D/answer;; esac
   bash "$TOOL" "$@" < "$D/in" > "$D/out" 2>&1 & pid=$!
   exec 4> "$D/in"
-  if [ "$ans" != none ]; then
+  case $ans in file:*) sleep 2; echo "${ans#file:}" > "$D/answer";; esac
+  case $ans in none|file:*) ;; *)
     for i in $(seq 1 60); do n=$(sed -n 's/.*type \([0-9]*\) and.*/\1/p' "$D/out"); [ -n "$n" ] && break; kill -0 $pid 2>/dev/null || break; sleep 0.2; done
-    case $ans in ok) echo "$n" >&4;; wrong) echo 5 >&4;; both) echo 5 >&4; echo "$n" >&4;; int) kill -TERM $pid; echo >&4;; esac 2>/dev/null
-  fi
+    case $ans in ok) echo "$n" >&4;; wrong) echo 5 >&4;; both) echo 5 >&4; echo "$n" >&4;; int) kill -TERM $pid; echo >&4;; esac 2>/dev/null;;
+  esac
   wait $pid; got=$?; exec 4>&-; "$D/sysctl" -n debug.xefb_mux_info >/dev/null
   now=$(cat "$D/state")$([ -f "$D/stays" ] && echo " stays")
   if [ $got = "$want" ] && [ "$now" = "$st" ] && grep -qi -- "$pat" "$D/out"; then echo "ok: $name"; else echo "FAIL: $name: exit $got, $now, said: $(tr '\n' '/' < "$D/out")"; fi
 )
 {
 run "moved, seen, stays"                        ok    0  "away stays" "It stays on"          -- nvidia &
+run "the app: stay"                              file:stay 0 "away stays" "It stays on"      -- nvidia &
+run "the app: back"                              file:back 2 "here"       "No answer"        -- nvidia &
+run "the app: nothing useful written"            file:what 2 "here"       "No answer"        -- nvidia &
 run "a wrong number first"                      both  0  "away stays" "not that one"         -- nvidia &
 run "only a wrong number: comes back"           wrong 2  "here"       "No answer"            -- nvidia &
 run "nobody answers: comes back"                none  2  "here"       "No answer"            -- nvidia &
@@ -65,5 +70,5 @@ run "no mux support"                            none  1  "here"       "xegfxmux=
 run "no argument"                               none  64 "here"       "usage"                -- &
 wait
 } > "$T/results"
-sort "$T/results"; [ "$(grep -c '^ok' "$T/results")" = 21 ] && ! grep -q '^FAIL' "$T/results" && echo "all ok" || { echo "FAIL"; bad=1; }
+sort "$T/results"; [ "$(grep -c '^ok' "$T/results")" = 24 ] && ! grep -q '^FAIL' "$T/results" && echo "all ok" || { echo "FAIL"; bad=1; }
 exit $bad

@@ -134,4 +134,20 @@ let rp = try! planEFI(withMisc, EFIOptions(rescue: true), coresPresent: false), 
 t("rescue: two entries, menu shown, nothing else", (rr.value(forKeyPath: "Misc.Tools.Arguments") as? [String]) == ["off", "on"] && rr.value(forKeyPath: "Misc.Boot.ShowPicker") as? Bool == true && rp.args == ["a=1"] && rp.copyRescue)
 t("rescue: a second time changes nothing", (try! planEFI(rp.config, EFIOptions(rescue: true), coresPresent: false, rescuePresent: true)).changes.isEmpty)
 t("driver kept off", keptOff(boot: 0x81, panel: 0x82) && keptOff(boot: 0, panel: 0x82) && !keptOff(boot: 0x80, panel: 0) && !keptOff(boot: 0, panel: 0x81) && !keptOff(boot: 1, panel: 1))
+// the mux
+let muxHere = "panel here, asked for here, error 0 | told 0, asked 6, online 1, handler 1 | switch X, points to 1, firmware mode 3, moved 0"
+let muxAway = "panel away, asked for the other GPU, error 0 | handler 1 | switch X, points to 2, firmware mode 3, moved 1"
+t("mux: where the panel is", muxState(muxHere, lit: 2)?.place == .intel && muxState(muxAway, lit: 1)?.place == .trying && muxState(muxAway.replacingOccurrences(of: "GPU,", with: "GPU to stay,"), lit: 1)?.place == .nvidia && muxState("panel going", lit: 0)?.place == .changing && muxState(nil, lit: 2) == nil && muxState("", lit: 2) == nil)
+t("mux: ready", muxNeeds(muxState(muxHere, lit: 2), args: muxArgs + ["x=1"], tool: true).isEmpty)
+t("mux: nothing asked with the panel there", muxNeeds(muxState(muxAway.replacingOccurrences(of: "GPU,", with: "GPU to stay,"), lit: 1), args: [], tool: false).isEmpty)
+t("mux: boot arguments missing", muxNeeds(nil, args: ["xegfxmux=10"], tool: true) == [.bootArgs(muxArgs)] && muxNeeds(muxState(muxHere, lit: 0), args: ["xegfxmux=1", "nvrmmux=1", "nvrmacpibl=1"], tool: true) == [.bootArgs(["nvfbmuxpanel=1"])])
+t("mux: NullMoth without the panel", muxNeeds(muxState(muxHere, lit: nil), args: muxArgs, tool: true) == [.kexts])
+t("mux: not waiting, no mux, old command", muxNeeds(muxState(muxHere, lit: 0), args: muxArgs, tool: true) == [.panelNotWaited] && muxNeeds(muxState(muxHere.replacingOccurrences(of: "mode 3", with: "mode 1"), lit: 2), args: muxArgs, tool: true) == [.notHybrid] && muxNeeds(muxState(muxHere, lit: 2), args: muxArgs, tool: false) == [.oldTool])
+let mt = NSTemporaryDirectory() + "mux test '\(getpid())"; try! "#!/bin/bash\necho \"$1 $XEGFX_MUX_LANG $(cat \"$XEGFX_MUX_ANSWER\" 2>/dev/null)\"; exit ${MUXCODE:-0}\n".write(toFile: mt, atomically: true, encoding: .utf8); try! "stay".write(toFile: mt + ".a", atomically: true, encoding: .utf8)
+let mo = run("/bin/sh", ["-c", muxScript(.nvidia, answer: mt + ".a", tool: mt)]).out, mi = run("/bin/sh", ["-c", "export MUXCODE=2; " + muxScript(.intel, answer: nil, tool: mt)]).out
+t("mux: the script", mo == "nvidia \(pt ? "pt" : "en") stay\ncode 0\n" && mi.hasPrefix("intel ") && mi.hasSuffix("code 2\n"))
+t("mux: the answer in words", muxResult(mo, to: .nvidia).ok && muxResult(mi, to: .nvidia).text.e.hasPrefix("Not confirmed") && !muxResult("why\ncode 1\n", to: .nvidia).ok && muxResult("why\ncode 1\n", to: .nvidia).text.e.hasSuffix("why") && !muxResult("", to: .intel).ok)
+let is1 = Release(version: "9.9.9", url: URL(string: "https://x")!, size: 1, sha: "0"), im = installScript(zip: "/x.zip", release: is1, signer: nil, action: "mux"), ii = installScript(zip: "/x.zip", release: is1, signer: nil)
+t("mux: the kexts' script", im.contains("instalar.sh mux 2>&1") && !im.contains("ensaio") && ii.contains("instalar.sh ensaio 2>&1; /bin/bash instalar.sh instalar 2>&1"))
+for f in [mt, mt + ".a"] { try? fm.removeItem(atPath: f) }
 exit(bad == 0 ? 0 : 1)

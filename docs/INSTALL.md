@@ -50,6 +50,23 @@ in the zip lets that process map our files, and no others. It needs Lilu. Add it
 It needs OpenCore 1.0.5 or newer on macOS 26 (tested with 1.0.8). The copies in 0.1.4 and 0.1.5 are refused with `Invalid Parameter`
 by every OpenCore version; use the one from 0.1.3 or from a later version.
 
+## Display mux (beta)
+
+For a laptop with a display mux, its firmware in hybrid mode, and NullMoth 3.3 to 3.4.1 already installed. Tested on one laptop. Save your work first.
+
+1. Install the two kexts, in the folder of the zip. XeGfx Setup does the same in its **Mux Switch** tab.
+
+   ```sh
+   sudo ADHOC=1 bash instalar.sh mux        # or ASSINA=<your signing script>, as in step 2
+   ```
+
+   Only the programs inside `NVRM.kext` and `NVRMFB.kext` change. If macOS says the extensions were updated, allow them and restart. After a NullMoth update, run it again.
+2. Add `xegfxmux=1 nvfbmuxpanel=1 nvrmmux=1 nvrmacpibl=1` to the boot arguments, on the USB stick first: `nvrmacpibl=1` stops some laptops from starting. Without the last two the panel has a picture there, but no light.
+3. Restart, then use the **Mux Switch** tab or `sudo /Library/XeGfx-G15/xegfx-mux nvidia`.
+
+To undo: `sudo bash /Library/XeGfx-G15/instalar.sh mux-voltar`, and restart. If the Mac does not start, start it from your stick or add `-nvoff` first.
+These kexts are changed copies under the PolyForm Noncommercial licence, not made or supported by NullMoth: tell us, not them, about a problem.
+
 ## Going back
 
 `sudo bash instalar.sh voltar` takes everything out and rebuilds the collection. From Recovery: `bash "/Volumes/<data volume>/Library/XeGfx-G15/instalar.sh" voltar "/Volumes/<data volume>"`.
@@ -63,7 +80,7 @@ Do not run `spindump` or `stackshot` with the driver loaded: they panicked anoth
 | Boot argument | Effect |
 |---|---|
 | `-xeintelfbnomodes` | only the firmware's resolution and refresh rate |
-| `xegfxmux=1` | **beta, needs more testing (tested on one laptop, a Dell G15 5530).** Laptops with a display mux, with the firmware set to hybrid: moves the built-in panel to the NVIDIA GPU and back while macOS runs. `sudo /Library/XeGfx-G15/xegfx-mux nvidia` moves it and asks for a number shown on the screen: only then the panel stays there, otherwise it comes back by itself. `sudo /Library/XeGfx-G15/xegfx-mux intel` brings it back, `/Library/XeGfx-G15/xegfx-mux status` says where it is, and a restart always begins on the Intel GPU. A panel that is dark there for 20 seconds with the display on is taken back. It needs a NullMoth that accepts a panel connected after the start (boot-arg `nvfbmuxpanel=1`), which the released 3.4.1 does not: there the command says so and changes nothing. By hand: `sudo sysctl debug.xefb_mux=1` (panel power and link off) or `2` (link left on) lets the panel go, `0` takes it back; it comes back by itself after `debug.xefb_mux_back` seconds (20). `3` and `4` do the same and also move the mux, through the ACPI methods `MXDS` and `MXDM` that NVIDIA defines (Advanced Optimus and similar). `debug.xefb_mux_info` says how it went, and `ioreg -l \| grep XeFBMuxSwitch` whether a mux was found and where it points. The firmware setting itself is never changed. **Save your work before the first try.** If you test it, tell us in an issue: the laptop, both GPUs, the output of `status` and what you saw |
+| `xegfxmux=1` | **beta, needs more testing (tested on one laptop, a Dell G15 5530).** Laptops with a display mux, with the firmware set to hybrid: moves the built-in panel to the NVIDIA GPU and back while macOS runs. `sudo /Library/XeGfx-G15/xegfx-mux nvidia` moves it and asks for a number shown on the screen: only then the panel stays there, otherwise it comes back by itself. `sudo /Library/XeGfx-G15/xegfx-mux intel` brings it back, `/Library/XeGfx-G15/xegfx-mux status` says where it is, and a restart always begins on the Intel GPU. A panel that is dark there for 20 seconds with the display on is taken back. It needs the two NullMoth kexts in the zip and three more boot arguments: see [Display mux](#display-mux-beta). With the official 3.4.1 the command says so and changes nothing. By hand: `sudo sysctl debug.xefb_mux=1` (panel power and link off) or `2` (link left on) lets the panel go, `0` takes it back; it comes back by itself after `debug.xefb_mux_back` seconds (20). `3` and `4` do the same and also move the mux, through the ACPI methods `MXDS` and `MXDM` that NVIDIA defines (Advanced Optimus and similar). `debug.xefb_mux_info` says how it went, and `ioreg -l \| grep XeFBMuxSwitch` whether a mux was found and where it points. The firmware setting itself is never changed. **Save your work before the first try.** If you test it, tell us in an issue: the laptop, both GPUs, the output of `status` and what you saw |
 | `xegfxboost=1` | raises the GPU's minimum clock while the desktop's frames are late, and lowers it 200 ms after the last one (off by default). A value above 1 is also a limit in ms: a load that stays late for longer, such as a video, gets no higher clock until it ends. Without a restart: `sudo sysctl debug.xeaccel_boost=1`, `debug.xeaccel_boost_max_ms` |
 | `xegfxpm=1` | takes the GPU down before a sleep and brings it up after it, for sleeps that cut its power (S3) and for wakes where the GPU is lost. Off by default; three Deep Idle sleeps and a maintenance wake on the test laptop so far, not tried with S3 or hibernation. `xegfxpm=2` also asks macOS for the GPU's PCI function in D3 once the display is in DC9; it works, but no gain is known yet. `sudo sysctl debug.xegfx_pm=1` (or `2`) does the same without a restart; `debug.xegfx_pm_test=2` tries it while awake; `debug.xegfx_pm_info` |
 | `xeintelfbpipemisc=1` | the pipe rounds and keeps precision as Linux sets it, for banding in gradients on panels of 6 bits (display 12 and 13); `debug.xefb_pipe_misc` |

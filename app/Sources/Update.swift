@@ -4,7 +4,7 @@ import CryptoKit
 /// The XeGfx driver: what is installed, the newest release on GitHub, and installing it with the release's own script.
 /// The network is used only when the person asks.
 
-private let repo = "rodgod-rr/XeGfx-intel-drivers", driverHome = "/Library/XeGfx-G15"
+private let repo = "rodgod-rr/XeGfx-intel-drivers"; let driverHome = "/Library/XeGfx-G15"
 /// The kext always says 0.0.48, so a release is recognised by the identity its linker gave the binary; signing again does not change it.
 private let releaseIDs = ["F2F97A18-E523-3200-A548-C7B3B0CAB601": "0.1.0", "4487E84A-B39B-3794-906D-F8609E5EFE98": "0.1.1", "81F73BF3-120F-3B81-946B-1F9DDF0AF4EC": "0.1.2",
     "8F046DA0-B972-32E2-A278-E0D31837ECDD": "0.1.3", "EC6D3967-C5A7-3A16-9FAC-952E738A1B15": "0.1.4", "EB233621-DFFF-353D-8606-727BB2BABFD5": "0.1.5", "2305563E-231C-3113-AB45-603118AA05F0": "0.1.6"]
@@ -99,9 +99,10 @@ func installScript(zip: String, release r: Release, signer: String?, temp: Strin
     ditto -x -k "$D/p.zip" "$D/x"; cd "$D/x/XeGfx-\(r.version)"
     export SUDO_USER=\(shq(NSUserName()))
     \(signer.map { "export ASSINA=\(shq($0))\n" + signTest } ?? "export ADHOC=1")
-    /bin/bash instalar.sh ensaio 2>&1; /bin/bash instalar.sh \(action) 2>&1
+    \(action == "mux" ? "" : "/bin/bash instalar.sh ensaio 2>&1; ")/bin/bash instalar.sh \(action) 2>&1
     """
 }
+let muxBackScript = "/bin/bash \(driverHome)/instalar.sh mux-voltar 2>&1", muxCopy = driverHome + "/nullmoth-antes"
 let removeScript = "/bin/bash \(driverHome)/instalar.sh voltar 2>&1"
 /// The two counts the driver's boot guards keep in NVRAM. "Off" here is the state that no longer retries by itself.
 func keptOff(boot: UInt8, panel: UInt8) -> Bool { boot & 0x80 != 0 && boot & 0x7f != 0 || panel & 0x80 != 0 && panel & 0x7f >= 2 }

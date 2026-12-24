@@ -5,6 +5,8 @@
 #   sudo bash g15/instalar.sh ensaio        monta a colecao nova numa pasta temporaria; nao troca nada
 #   sudo bash g15/instalar.sh instalar      backup, copia, assina (com ASSINA=<script>, ou ad hoc se nao houver) e refaz a colecao auxiliar
 #   sudo bash g15/instalar.sh plugin        so troca o plugin Metal e as bibliotecas (nao mexe nos kexts); vale em qualquer boot
+#   sudo bash g15/instalar.sh mux           BETA: troca os kexts NVRM e NVRMFB do NullMoth 3.3 a 3.4.1 pelos que acendem a tela do notebook pelo mux
+#   sudo bash g15/instalar.sh mux-voltar    repoe os kexts do NullMoth que estavam antes
 #   sudo bash g15/instalar.sh voltar        tira tudo e repoe o que havia antes do XeGfx (com a EFI do XeGfx, a UHD fica sem aceleracao)
 #   sudo PACOTE=<pasta de um pacote anterior> bash g15/instalar.sh instalar   volta so a versao
 # No Recovery (se o Mac nao subir):
@@ -23,7 +25,9 @@ KX="XeGfx XeGfxAccel XeGfxIntelFB XeGfxAGDC"; VELHOS="NMXGPU NMXAccel"   # o por
 LOG=/private/tmp/g15-xegfx-kmutil.log; FORA=$BASE/retirados/$(date +%Y%m%d-%H%M%S)
 
 raiz() { [ "$(id -u)" = 0 ] || { echo "rode com sudo"; exit 1; }; }
-tira() { local i; for i in "$@"; do [ -e "$i" ] || continue; mkdir -p "$FORA" && mv "$i" "$FORA/" || { echo "nao consegui tirar $i"; return 1; }; done; }
+# numa mesma execucao a mesma peca pode sair duas vezes (instalar que falha e desfaz): a segunda ganha outro nome
+tira() { local i d n; for i in "$@"; do [ -e "$i" ] || continue; d=$FORA/$(basename "$i"); n=1; while [ -e "$d" ]; do n=$((n + 1)); d=$FORA/$(basename "$i").$n; done
+  mkdir -p "$FORA" && mv "$i" "$d" || { echo "nao consegui tirar $i"; return 1; }; done; }
 lista() { kmutil inspect -a x86_64 -A "$1" 2>/dev/null | awk -F'\t' '$1 ~ /^[A-Za-z]+\.[A-Za-z0-9.-]+$/ {print $1}' | sort -u; }
 # kexts da colecao em uso que moram fora de /Library/Extensions (ex.: RemoteVirtualInterface.kext, da Apple, em /Library/Apple): o kmutil
 # so le a pasta que recebe, entao estes vao um a um (issue 5)
@@ -70,6 +74,39 @@ voltar() {
   mkdir -p "$FORA"; mv "$BK" "$FORA/backup-usado"; sync
   [ -z "$RAIZ" ] && { nvram -d xegfx-boot-starts; nvram -d 7C436110-AB2A-4BBB-A880-FE41995C9F82:xeintelfb-starts; } 2>/dev/null
   echo "pronto: reinicie. Com a EFI do XeGfx a UHD fica sem aceleracao; reinstale um pacote ou use uma EFI sem o id falso"
+}
+# BETA, mux: so o binario dos dois kexts do NullMoth muda; o Info.plist, o NVAccel, o NVRMAGDC e o plugin oficiais ficam.
+NK="NVRM NVRMFB"; NG=$BASE/nullmoth-antes; NMV=$RAIZ/Library/NullMoth/driver-version
+uuid() { otool -l "$1" 2>/dev/null | awk '/^ *uuid /{print $2; exit}'; }   # nao muda ao assinar
+mux_nosso() { local k; for k in $NK; do [ -n "$(uuid "$EXT/$k.kext/Contents/MacOS/$k")" ] && [ "$(uuid "$EXT/$k.kext/Contents/MacOS/$k")" = "$(uuid "$N/$k")" ] || return 1; done; }
+mux_repoe() { local k; for k in $NK; do rm -rf "$EXT/$k.kext.novo"; ditto "$NG/$k.kext" "$EXT/$k.kext.novo" && tira "$EXT/$k.kext" && mv "$EXT/$k.kext.novo" "$EXT/$k.kext" || return 1; done; }
+mux() {
+  local k v; N=$PACOTE/nullmoth-mux; [ -d "$N" ] || { echo "este pacote nao traz os kexts do mux"; exit 1; }
+  [ -d "$EXT/XeGfx.kext" ] || { echo "o XeGfx nao esta instalado: use instalar antes"; exit 1; }
+  for k in $NK NVAccel; do [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$EXT/$k.kext/Contents/Info.plist" 2>/dev/null)" = "com.nullmoth.$k" ] \
+    || { echo "falta o $k do NullMoth: instale antes o NullMoth 3.4.1. Nada foi trocado."; exit 1; }; done
+  v=$(cat "$NMV" 2>/dev/null); case "$v" in 3.3|3.4|3.4.1) ;; *) echo "o NullMoth instalado e '${v:-desconhecido}'; estes kexts sao para o 3.3, 3.4 e 3.4.1. Nada foi trocado."; exit 1;; esac
+  mux_nosso && { echo "os kexts do mux ja estao instalados"; return 0; }
+  # a copia e sempre do que esta instalado agora; uma copia de antes (NullMoth atualizado depois) vai para retirados
+  rm -rf "$NG.novo"; mkdir -p "$NG.novo"
+  for k in $NK; do ditto "$EXT/$k.kext" "$NG.novo/$k.kext" && diff -r "$EXT/$k.kext" "$NG.novo/$k.kext" >/dev/null || { echo "copia do $k falhou. Nada foi trocado."; exit 1; }; done
+  cp -p "$KC" "$NG.novo/" && cmp -s "$KC" "$NG.novo/$(basename "$KC")" || { echo "copia da colecao falhou. Nada foi trocado."; exit 1; }
+  tira "$NG" && mv "$NG.novo" "$NG" || { echo "nao guardei a copia. Nada foi trocado."; exit 1; }
+  for k in $NK; do rm -rf "$EXT/$k.kext.novo"; ditto "$EXT/$k.kext" "$EXT/$k.kext.novo" && cp "$N/$k" "$EXT/$k.kext.novo/Contents/MacOS/$k" && chmod 755 "$EXT/$k.kext.novo/Contents/MacOS/$k" \
+    || { rm -rf "$EXT/NVRM.kext.novo" "$EXT/NVRMFB.kext.novo"; echo "preparo do $k falhou. Nada foi trocado."; exit 1; }; done
+  for k in $NK; do tira "$EXT/$k.kext" && mv "$EXT/$k.kext.novo" "$EXT/$k.kext" || { mux_desfaz "troca do $k"; exit 1; }; done
+  assina_itens "$EXT/NVRM.kext" "$EXT/NVRMFB.kext" || { mux_desfaz "assinatura"; exit 1; }
+  monta "$EXT" com "$KC.g15-new" && mv -f "$KC.g15-new" "$KC" || { mux_desfaz "colecao"; exit 1; }
+  sync; echo "Kexts do mux instalados (BETA). Para ligar: boot-args xegfxmux=1 e nvfbmuxpanel=1. Reinicie; depois: sudo $BASE/xegfx-mux nvidia"
+  echo "Voltar: sudo bash $BASE/instalar.sh mux-voltar (se o Mac nao subir, use antes o boot-arg -nvoff)"
+}
+mux_desfaz() { echo "$1: desfazendo"; mux_repoe && tira "$NG" && echo "ficaram os kexts do NullMoth de antes; a colecao em uso nao foi trocada" || echo "NAO consegui repor: rode mux-voltar antes de reiniciar"; }
+mux_voltar() {
+  [ -d "$NG/NVRM.kext" ] && [ -d "$NG/NVRMFB.kext" ] || { echo "sem copia em $NG: nada a desfazer"; exit 1; }
+  mux_repoe || { echo "ERRO ao repor os kexts; a copia continua em $NG"; exit 1; }
+  if [ -z "$RAIZ" ] && monta "$EXT" com "$KC.g15-new"; then mv -f "$KC.g15-new" "$KC"; tira "$NG"; echo "NullMoth de antes reposto. Reinicie."
+  else cp -p "$NG/$(basename "$KC")" "$KC.g15-new" && mv -f "$KC.g15-new" "$KC" || { echo "ERRO ao repor a colecao; a copia continua em $NG"; exit 1; }
+    echo "NullMoth de antes e a colecao da copia repostos. Se outro kext (XeGfx) foi atualizado depois dela, reinstale-o. A copia continua em $NG."; fi; sync
 }
 assina_itens() {
   for i in "$@"; do xattr -cr "$i"; chown -R root:wheel "$i"; chmod -R go-w,a+rX "$i"; done
@@ -132,6 +169,8 @@ case "$ACAO" in
     [ -d "$EXT/XeGfx.kext" ] || { echo "o XeGfx nao esta instalado: use instalar"; exit 1; }
     poe_userland || { echo "falhou: rode de novo ou use voltar"; exit 1; }
     sync; echo "plugin trocado: $(cat "$PACOTE/VERSAO")";;
+  mux) raiz; [ -z "$RAIZ" ] || { echo "mux so no sistema rodando"; exit 1; }; confere_pacote; confere_assina; mux;;
+  mux-voltar) raiz; mux_voltar;;
   voltar) raiz; voltar; [ -n "$RAIZ" ] || estado;;
-  *) sed -n 2,13p "$0"; exit 1;;
+  *) sed -n 2,14p "$0"; exit 1;;
 esac

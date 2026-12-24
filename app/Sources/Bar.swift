@@ -22,9 +22,9 @@ import ServiceManagement
     /// 2 s while someone looks at the monitor, the chosen interval for the menu bar alone, nothing otherwise.
     func schedule() {
         timer?.invalidate(); timer = nil
-        let p = BarPrefs.shared
-        guard !asleep, viewers > 0 || p.on else { return }
-        let every = viewers > 0 ? 2.0 : Double(p.every)
+        let on = Bar.all.filter(\.active)
+        guard !asleep, viewers > 0 || !on.isEmpty else { return }
+        let every = viewers > 0 ? 2.0 : Double(on.map(\.p.every).min() ?? 5)
         let t = Timer(timeInterval: every, repeats: true) { _ in MainActor.assumeIsolated { Feed.shared.tick() } }
         t.tolerance = every / 5; RunLoop.main.add(t, forMode: .common); timer = t
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { MainActor.assumeIsolated { Feed.shared.tick() } }
@@ -56,9 +56,15 @@ struct BarItem: Identifiable, Equatable { var id: String, label: String, title: 
     o.append(BarItem(id: "ram.use", label: "RAM", title: L("Memória RAM: uso", "RAM: usage"), widest: "100%", color: .systemPurple))
     o.append(BarItem(id: "ram.gb", label: "RAM", title: L("Memória RAM: GB em uso", "RAM: GB in use"), widest: "128,8G", color: .systemPurple))
     o.append(BarItem(id: "swap", label: "SWAP", title: L("Swap em uso", "Swap in use"), widest: "88,8G", color: .systemOrange))
-    let own = BarPrefs.shared.colors
-    for i in o.indices { if let h = own[o[i].id], let c = NSColor(hex: h) { o[i].color = c } }
     return o
+}
+/// The NVIDIA GPU of a laptop with a mux, as its own item of the bar: core, memory and video, or GC6 while it is powered down.
+@MainActor func rtxItems(_ m: Machine) -> [BarItem] {
+    guard let g = m.gpus.first(where: { $0.vendor == "10de" }) else { return [] }
+    let id = Int(g.id, radix: 16) ?? 0, gtx = (0x1f80...0x1fff).contains(id) || (0x2180...0x21ff).contains(id), n = gtx ? "GTX" : "RTX"
+    return [BarItem(id: "rtx.core", label: n, title: "\(n): " + L("núcleo, uso", "core, usage"), widest: "100%", color: .systemGreen),
+            BarItem(id: "rtx.mem", label: "MEM", title: "\(n): " + L("memória, uso", "memory, usage"), widest: "100%", color: .systemPurple),
+            BarItem(id: "rtx.video", label: L("VÍD", "VID"), title: "\(n): " + L("vídeo, uso", "video, usage"), widest: "100%", color: .systemOrange)]
 }
 extension NSColor {
     convenience init?(hex: String) {
@@ -81,31 +87,42 @@ func barValue(_ id: String, _ r: Reading) -> String {
     case "ram.use": return p(r.ramPercent)
     case "ram.gb": return g(r.ramUsed)
     case "swap": return g(r.swap)
+    case "rtx.core", "rtx.mem", "rtx.video":
+        guard let u = r.gpus.first(where: { $0.id.hasPrefix("10de") }) else { return "–" }
+        return u.asleep ? "GC6" : p(id == "rtx.core" ? u.use : id == "rtx.mem" ? u.memory : u.video)
     default:
         guard let u = r.gpus.first(where: { id.hasPrefix($0.id + ".") }) else { return "–" }
         return id.hasSuffix(".use") ? p(u.use) : id.hasSuffix(".temp") ? t(u.temp) : u.mhz.map { "\($0)M" } ?? "–"
     }
 }
 
+/// While the GPU is in GC6 the first item says so and the others show nothing, at the same width.
+func barCells(_ i: [BarItem], _ r: Reading) -> [(BarItem, String)] {
+    let v = i.map { barValue($0.id, r) }, first = v.firstIndex(of: "GC6")
+    return zip(i, v).enumerated().map { n, c in (c.0, c.1 == "GC6" && n != first ? "–" : c.1) }
+}
+
+/// One set of choices for each group of items: the general one, and the NVIDIA GPU's in the Mux Switch tab.
 @MainActor final class BarPrefs: ObservableObject {
-    static let shared = BarPrefs()
-    private let d = UserDefaults.standard
-    @Published var on: Bool { didSet { d.set(on, forKey: "barOn"); changed() } }
-    @Published var linear: Bool { didSet { d.set(linear, forKey: "barLinear"); changed() } }
-    @Published var colored: Bool { didSet { d.set(colored, forKey: "barColored"); changed() } }
+    static let shared = BarPrefs("bar", ["cpu.use", "cpu.temp"]), rtx = BarPrefs("rtxBar", ["rtx.core", "rtx.mem", "rtx.video"])
+    private let d = UserDefaults.standard, key: String
+    @Published var on: Bool { didSet { d.set(on, forKey: key + "On"); changed() } }
+    @Published var linear: Bool { didSet { d.set(linear, forKey: key + "Linear"); changed() } }
+    @Published var colored: Bool { didSet { d.set(colored, forKey: key + "Colored"); changed() } }
     /// Item id to "#RRGGBB"; an item that is not here has its original colour.
-    @Published var colors: [String: String] { didSet { d.set(colors, forKey: "barColors"); DispatchQueue.main.async { MainActor.assumeIsolated { Bar.shared.recolor() } } } }
-    @Published var every: Int { didSet { d.set(every, forKey: "barEvery"); changed() } }
-    @Published var language: String { didSet { d.set(language, forKey: "language"); changed(); (NSApp.delegate as? AppDelegate)?.buildMenu() } }
-    @Published var items: [String] { didSet { d.set(items, forKey: "barItems"); changed() } }
-    private init() {
-        d.register(defaults: ["barEvery": 5, "barColored": false, "barItems": ["cpu.use", "cpu.temp"]])
+    @Published var colors: [String: String] { didSet { d.set(colors, forKey: key + "Colors"); DispatchQueue.main.async { MainActor.assumeIsolated { self.bar.recolor() } } } }
+    @Published var every: Int { didSet { d.set(every, forKey: key + "Every"); changed() } }
+    @Published var language: String { didSet { d.set(language, forKey: "language"); DispatchQueue.main.async { MainActor.assumeIsolated { Bar.all.forEach { $0.apply() } } }; (NSApp.delegate as? AppDelegate)?.buildMenu() } }
+    @Published var items: [String] { didSet { d.set(items, forKey: key + "Items"); changed() } }
+    private var bar: Bar { self === BarPrefs.rtx ? .rtx : .shared }
+    private init(_ k: String, _ first: [String]) {
+        key = k; d.register(defaults: [k + "Every": 5, k + "Colored": false, k + "Items": first])
         language = d.string(forKey: "language") == "pt" ? "pt" : "en"
-        on = d.bool(forKey: "barOn"); linear = d.bool(forKey: "barLinear"); colored = d.bool(forKey: "barColored")
-        colors = d.dictionary(forKey: "barColors") as? [String: String] ?? [:]
-        every = max(1, d.integer(forKey: "barEvery")); items = d.stringArray(forKey: "barItems") ?? []
+        on = d.bool(forKey: k + "On"); linear = d.bool(forKey: k + "Linear"); colored = d.bool(forKey: k + "Colored")
+        colors = d.dictionary(forKey: k + "Colors") as? [String: String] ?? [:]
+        every = max(1, d.integer(forKey: k + "Every")); items = d.stringArray(forKey: k + "Items") ?? []
     }
-    private func changed() { DispatchQueue.main.async { MainActor.assumeIsolated { Bar.shared.apply() } } }
+    private func changed() { DispatchQueue.main.async { MainActor.assumeIsolated { self.bar.apply() } } }
 }
 
 // MARK: drawing
@@ -159,22 +176,31 @@ final class BarPicture: NSImageView {
 // MARK: the menu bar
 
 @MainActor final class Bar: NSObject, NSPopoverDelegate {
-    static let shared = Bar()
+    static let shared = Bar(.shared), rtx = Bar(.rtx), all = [shared, rtx]
+    let p: BarPrefs
+    private init(_ p: BarPrefs) { self.p = p }
+    /// The NVIDIA GPU's own item is only for who uses the mux.
+    var active: Bool { p.on && (p === BarPrefs.shared || readMux() != nil) }
+    var items: [BarItem] {
+        var o = p === BarPrefs.shared ? barItems(Feed.shared.machine) : rtxItems(Feed.shared.machine)
+        for i in o.indices { if let h = p.colors[o[i].id], let c = NSColor(hex: h) { o[i].color = c } }
+        return o
+    }
     private var shown: [(item: NSStatusItem, cells: [BarItem], last: String)] = []
     private var popover: NSPopover?, sub: AnyCancellable?
 
     func apply() {
         popover?.close()
-        let p = BarPrefs.shared
         shown.forEach { NSStatusBar.system.removeStatusItem($0.item) }; shown = []
         sub = nil
-        if p.on {
-            let all = barItems(Feed.shared.machine).filter { p.items.contains($0.id) }
+        if active {
+            let name = p === BarPrefs.shared ? "bar" : "rtx"
+            let all = items.filter { p.items.contains($0.id) }
             // macOS puts each new item to the left, so the linear mode is created backwards to keep the order of the list
             let groups = all.isEmpty ? [[]] : p.linear ? all.reversed().map { [$0] } : [all]
             for g in groups {
                 let s = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-                s.autosaveName = p.linear ? "bar-" + (g.first?.id ?? "none") : "bar"
+                s.autosaveName = p.linear ? name + "-" + (g.first?.id ?? "none") : name
                 s.button?.target = self; s.button?.action = #selector(clicked(_:)); s.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
                 if g.isEmpty { s.button?.image = NSImage(systemSymbolName: "gauge.with.dots.needle.50percent", accessibilityDescription: "XeGfx Setup") }
                 shown.append((s, g, ""))
@@ -186,17 +212,19 @@ final class BarPicture: NSImageView {
     }
     /// The colour panel sends many values while the mouse moves, so the items are only drawn again, not made again.
     func recolor() {
-        let all = barItems(Feed.shared.machine)
+        let all = items
         for i in shown.indices { shown[i].cells = shown[i].cells.map { c in all.first { $0.id == c.id } ?? c }; shown[i].last = "" }
         draw(Feed.shared.reading)
     }
     private func draw(_ r: Reading) {
+        var cells: [[(BarItem, String)]] = [], left = barCells(shown.reversed().flatMap(\.cells), r)
+        if p.linear { cells = shown.map { $0.cells.isEmpty ? [] : [left.removeLast()] } } else { cells = [left] }
         for i in shown.indices where !shown[i].cells.isEmpty {
-            let c = shown[i].cells.map { ($0, barValue($0.id, r)) }, key = c.map(\.1).joined(separator: "|")
+            let c = cells[i], key = c.map(\.1).joined(separator: "|")
             if key == shown[i].last { continue }   // the same text is not drawn again: less work for WindowServer
             shown[i].last = key
-            let b = shown[i].item.button; let m = barImage(c, colored: BarPrefs.shared.colored, linear: BarPrefs.shared.linear)
-            if BarPrefs.shared.linear, let b {
+            let b = shown[i].item.button; let m = barImage(c, colored: p.colored, linear: p.linear)
+            if p.linear, let b {
                 let v = b.subviews.compactMap { $0 as? BarPicture }.first ?? { let n = BarPicture(); n.imageScaling = .scaleNone; b.clipsToBounds = false; b.addSubview(n); return n }()
                 shown[i].item.length = m.size.width - 2 * BarPicture.reach
                 v.image = m; v.frame = NSRect(x: -BarPicture.reach, y: 0, width: m.size.width, height: 22)
@@ -208,7 +236,7 @@ final class BarPicture: NSImageView {
     @objc private func clicked(_ b: NSStatusBarButton) {
         if NSApp.currentEvent?.type == .rightMouseUp || NSApp.currentEvent?.modifierFlags.contains(.control) == true {
             let m = NSMenu()
-            for (t, a) in [(L("Abrir o XeGfx Setup", "Open XeGfx Setup"), #selector(AppDelegate.showWindow)), (L("Escolher o que aparece…", "Choose what is shown…"), #selector(AppDelegate.showBarSettings))] {
+            for (t, a) in [(L("Abrir o XeGfx Setup", "Open XeGfx Setup"), #selector(AppDelegate.showWindow)), (p === BarPrefs.shared ? L("Escolher o que aparece…", "Choose what is shown…") : "Mux Switch…", p === BarPrefs.shared ? #selector(AppDelegate.showBarSettings) : #selector(AppDelegate.showMux))] {
                 let i = NSMenuItem(title: t, action: a, keyEquivalent: ""); i.target = NSApp.delegate; m.addItem(i) }
             m.addItem(.separator()); m.addItem(NSMenuItem(title: L("Sair", "Quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: ""))
             m.popUp(positioning: nil, at: NSPoint(x: 0, y: b.bounds.height + 4), in: b); return
@@ -227,8 +255,9 @@ final class BarPicture: NSImageView {
 /// The macOS colour panel, for the item whose dot was clicked.
 @MainActor final class ColorChoice: NSObject {
     static let shared = ColorChoice()
-    private var id: String?
-    func open(_ i: BarItem) {
+    private var id: String?, prefs = BarPrefs.shared
+    func open(_ i: BarItem, _ p: BarPrefs) {
+        prefs = p
         let c = NSColorPanel.shared
         c.setTarget(nil); c.setAction(nil)   // setting the starting colour must not count as a choice
         c.showsAlpha = false; c.isContinuous = true; c.color = i.color.usingColorSpace(.sRGB) ?? i.color; c.title = i.title
@@ -239,25 +268,25 @@ final class BarPicture: NSImageView {
         guard NSColorPanel.sharedColorPanelExists else { return }
         NSColorPanel.shared.setTarget(nil); NSColorPanel.shared.setAction(nil); NSColorPanel.shared.close()
     }
-    @objc private func picked(_ c: NSColorPanel) { if let id, let h = c.color.hex { BarPrefs.shared.colors[id] = h } }
+    @objc private func picked(_ c: NSColorPanel) { if let id, let h = c.color.hex { prefs.colors[id] = h } }
 }
 
-struct BarSettings: View {
-    @ObservedObject var p = BarPrefs.shared
+/// The choices of one group of items, the same in the two tabs.
+struct BarOptions: View {
+    let title: String, bar: Bar
+    @ObservedObject var p: BarPrefs
     @ObservedObject var feed = Feed.shared
-    @State private var login = SMAppService.mainApp.status == .enabled
-    @State private var note = ""
+    init(_ title: String, _ bar: Bar) { self.title = title; self.bar = bar; p = bar.p }
 
     var body: some View {
-        let all = barItems(feed.machine), chosen = all.filter { p.items.contains($0.id) }
-        ScrollView {
+        let all = bar.items, chosen = barCells(all.filter { p.items.contains($0.id) }, feed.reading)
             VStack(alignment: .leading, spacing: 16) {
-                Toggle(L("Mostrar na barra de menus", "Show in the menu bar"), isOn: $p.on).toggleStyle(.switch).font(.title3.bold())
+                Toggle(title, isOn: $p.on).toggleStyle(.switch).font(.title3.bold())
                 GroupBox(L("Prévia", "Preview")) {
                     HStack(spacing: 16) {
                         if chosen.isEmpty { Text(L("Escolha pelo menos um item.", "Choose at least one item.")).foregroundStyle(.secondary) }
-                        ForEach(p.linear ? chosen.map { [$0] } : chosen.isEmpty ? [] : [chosen], id: \.first?.id) { g in
-                            Image(nsImage: barImage(g.map { ($0, barValue($0.id, feed.reading)) }, colored: p.colored, linear: p.linear)) }
+                        ForEach(p.linear ? chosen.map { [$0] } : chosen.isEmpty ? [] : [chosen], id: \.first?.0.id) { g in
+                            Image(nsImage: barImage(g, colored: p.colored, linear: p.linear)) }
                         Spacer()
                     }.padding(8).frame(minHeight: 34)
                 }
@@ -283,7 +312,7 @@ struct BarSettings: View {
                         ForEach(all) { i in
                             HStack(spacing: 8) {
                             if p.colored {
-                                Button { ColorChoice.shared.open(i) } label: {
+                                Button { ColorChoice.shared.open(i, p) } label: {
                                     Circle().fill(Color(nsColor: i.color)).overlay(Circle().strokeBorder(.primary.opacity(0.25), lineWidth: 1)).frame(width: 14, height: 14).contentShape(Circle())
                                 }.buttonStyle(.plain).help(L("Escolher a cor", "Choose the colour")).accessibilityLabel(L("Cor: ", "Colour: ") + i.title)
                             }
@@ -293,13 +322,27 @@ struct BarSettings: View {
                         }
                     }.padding(6)
                 }
+            }.onAppear { feed.open() }.onDisappear { feed.close(); ColorChoice.shared.close() }
+            .onChange(of: p.colored) { v in if !v { ColorChoice.shared.close() } }
+    }
+}
+
+struct BarSettings: View {
+    @ObservedObject private var p = BarPrefs.shared
+    @ObservedObject private var rtx = BarPrefs.rtx
+    @State private var login = SMAppService.mainApp.status == .enabled
+    @State private var note = ""
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                BarOptions(L("Mostrar na barra de menus", "Show in the menu bar"), .shared)
                 VStack(alignment: .leading, spacing: 4) {
-                    Toggle(L("Abrir no login, só na barra", "Open at login, in the bar only"), isOn: Binding(get: { login }, set: setLogin)).disabled(!p.on)
+                    Toggle(L("Abrir no login, só na barra", "Open at login, in the bar only"), isOn: Binding(get: { login }, set: setLogin)).disabled(!p.on && !Bar.rtx.active)
                     if !note.isEmpty { Text(note).font(.callout).foregroundStyle(.orange) }
                 }
             }.padding(20)
-        }.onAppear { feed.open() }.onDisappear { feed.close(); ColorChoice.shared.close() }
-            .onChange(of: p.colored) { v in if !v { ColorChoice.shared.close() } }
+        }
     }
     private func setLogin(_ v: Bool) {
         note = ""

@@ -3,7 +3,7 @@ import IOKit
 
 // MARK: readings
 
-struct GPUReading: Identifiable { var id: String, name: String, use: Double? = nil, clock: Double? = nil, detail: [(String, Double)] = [], mhz: Int? = nil, temp: Double? = nil, vram: UInt64? = nil, note = "" }
+struct GPUReading: Identifiable { var id: String, name: String, use: Double? = nil, clock: Double? = nil, detail: [(String, Double)] = [], mhz: Int? = nil, temp: Double? = nil, vram: UInt64? = nil, note = "", memory: Double? = nil, video: Double? = nil, asleep = false }
 struct Reading {
     var cores: [Double] = [], kinds: [String] = [], cpu = 0.0, cpuTemp: Double?
     var ramTotal: UInt64 = 0, ramUsed: UInt64 = 0, wired: UInt64 = 0, compressed: UInt64 = 0, swap: UInt64 = 0
@@ -60,7 +60,7 @@ final class Sampler {
             var o = GPUReading(id: g.vendor + g.id, name: "\(["8086": "Intel", "10de": "NVIDIA", "1002": "AMD"][g.vendor] ?? g.vendor) \(g.family == "NVIDIA" || g.family == "AMD" ? "" : g.family) \(g.id)".replacingOccurrences(of: "  ", with: " "))
             o.use = num("Device Utilization %"); o.temp = num("Temperature(C)").flatMap { $0 > 0 ? $0 : nil }; o.vram = mine?.vram
             if mine?.asleep == true {   // the driver keeps the last reading while the GPU sleeps, so it is not shown
-                o.use = 0; o.temp = nil; o.note = L("Dormindo.", "Asleep."); return o }
+                o.use = 0; o.temp = nil; o.asleep = true; o.note = L("Dormindo.", "Asleep."); return o }
             if g.vendor == "8086", g.integrated {
                 let f = sys("debug.xegfx_freq")
                 o.mhz = field(f, "act").map(Int.init)
@@ -77,7 +77,8 @@ final class Sampler {
                 }
                 if o.use == nil && busy["now"] == nil { o.note = L("O uso aparece a partir do XeGfx 0.2.0.", "Usage appears from XeGfx 0.2.0 on.") }
             } else if mine == nil { o.note = L("Sem driver de aceleração.", "No acceleration driver.") }
-            else { for (k, t) in [("GPU Video Engine Utilization %", L("Vídeo", "Video")), ("GPU Memory Utilization %", L("Memória", "Memory"))] { if let v = num(k) { o.detail.append((t, v)) } } }
+            else { o.memory = num("GPU Memory Utilization %"); o.video = num("GPU Video Engine Utilization %")
+                for (k, t) in [("GPU Video Engine Utilization %", L("Vídeo", "Video")), ("GPU Memory Utilization %", L("Memória", "Memory"))] { if let v = num(k) { o.detail.append((t, v)) } } }
             return o
         }
     }

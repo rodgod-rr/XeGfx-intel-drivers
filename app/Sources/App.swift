@@ -29,14 +29,15 @@ import SwiftUI
         let atLogin = e?.eventID == AEEventID(kAEOpenApplication) && e?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == OSType(keyAELaunchedAsLogInItem)
         let a = CommandLine.arguments
         if let i = a.firstIndex(of: "--tab"), i + 1 < a.count { Nav.shared.tab = Int(a[i + 1]) ?? 0 }
-        Bar.shared.apply()
-        if !(BarPrefs.shared.on && (atLogin || CommandLine.arguments.contains("--bar"))) { showWindow() }
+        Bar.all.forEach { $0.apply() }
+        if !(inBar && (atLogin || CommandLine.arguments.contains("--bar"))) { showWindow() }
     }
-    func applicationShouldTerminateAfterLastWindowClosed(_ a: NSApplication) -> Bool { !BarPrefs.shared.on }
+    func applicationShouldTerminateAfterLastWindowClosed(_ a: NSApplication) -> Bool { !inBar }
     func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows v: Bool) -> Bool { showWindow(); return false }
     func windowWillClose(_ n: Notification) { window?.contentViewController = nil; window = nil; updatePolicy() }
+    private var inBar: Bool { Bar.all.contains(where: \.active) }
     /// With only the menu bar showing there is no Dock icon.
-    func updatePolicy() { NSApp.setActivationPolicy(window != nil || !BarPrefs.shared.on ? .regular : .accessory) }
+    func updatePolicy() { NSApp.setActivationPolicy(window != nil || !inBar ? .regular : .accessory) }
     @objc func showWindow() {
         if window == nil {
             let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 660), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
@@ -46,6 +47,7 @@ import SwiftUI
         updatePolicy(); window?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
     }
     @objc func showBarSettings() { Nav.shared.tab = 2; showWindow() }
+    @objc func showMux() { Nav.shared.tab = 5; showWindow() }
     func buildMenu() {
         let main = NSMenu()
         func add(_ t: String, _ items: [(String, Selector, String)]) {
@@ -74,16 +76,18 @@ struct MainView: View {
     @State private var preview = false
     @ObservedObject private var nav = Nav.shared
     @ObservedObject private var prefs = BarPrefs.shared
+    private let hasMux = muxLaptop(Feed.shared.machine)
 
     var body: some View {
         VStack(spacing: 0) {
             if let d {
-                Picker("", selection: $nav.tab) { Text(L("Este Mac", "This Mac")).tag(0); Text(L("Instalar", "Install")).tag(3); Text("Monitor").tag(1); Text(L("Barra de menus", "Menu bar")).tag(2); Text(L("Créditos", "Credits")).tag(4) }.pickerStyle(.segmented).labelsHidden().frame(width: 400).padding(10)
-                    .frame(maxWidth: .infinity).overlay(alignment: .trailing) {
-                        Picker("", selection: $prefs.language) { Text("English").tag("en"); Text("Português").tag("pt") }
-                            .labelsHidden().frame(width: 115).padding(.trailing, 12).accessibilityLabel("Language")
-                    }
-                switch nav.tab { case 1: MonitorView().id(prefs.language); case 2: BarSettings(); case 3: InstallView(d: d); case 4: CreditsView().id(prefs.language); default: ScrollView { content(d).padding(20) } }
+                HStack(spacing: 12) {
+                    Picker("", selection: $nav.tab) { Text(L("Este Mac", "This Mac")).tag(0); Text(L("Instalar", "Install")).tag(3); Text("Monitor").tag(1); Text(L("Barra de menus", "Menu bar")).tag(2); if hasMux { Text("Mux Switch").tag(5) }; Text(L("Créditos", "Credits")).tag(4) }
+                        .pickerStyle(.segmented).labelsHidden().frame(maxWidth: hasMux ? 520 : 430)
+                    Spacer(minLength: 0)
+                    Picker("", selection: $prefs.language) { Text("English").tag("en"); Text("Português").tag("pt") }.labelsHidden().frame(width: 112).accessibilityLabel("Language")
+                }.padding(.horizontal, 12).padding(.vertical, 10)
+                switch nav.tab { case 1: MonitorView().id(prefs.language); case 2: BarSettings(); case 3: InstallView(d: d); case 4: CreditsView().id(prefs.language); case 5: MuxView(); default: ScrollView { content(d).padding(20) } }
             } else {
                 VStack(spacing: 12) { ProgressView(); Text(L("Conferindo este Mac…", "Checking this Mac…")).foregroundStyle(.secondary) }.frame(maxWidth: .infinity, maxHeight: .infinity) }
             Divider()
@@ -175,7 +179,7 @@ struct MainView: View {
 /// --bar-image <file.png>: the condensed bar with every item, twice the size, to check the drawing without touching the menu bar.
 @MainActor func barPicture(_ path: String) {
     let s = Sampler(readGPUs()); _ = s.read(); sleep(1); let r = s.read()
-    let img = barImage(barItems(readMachine()).map { ($0, barValue($0.id, r)) }, colored: BarPrefs.shared.colored, linear: false)
+    let img = barImage((CommandLine.arguments.contains("--rtx") ? Bar.rtx : .shared).items.map { ($0, barValue($0.id, r)) }, colored: BarPrefs.shared.colored, linear: false)
     guard let b = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(img.size.width * 4), pixelsHigh: Int(img.size.height * 4), bitsPerSample: 8, samplesPerPixel: 4,
                                    hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return }
     b.size = img.size

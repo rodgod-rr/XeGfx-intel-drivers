@@ -3,12 +3,14 @@
 #   sudo xegfx-mux nvidia     moves it there and asks for a number shown on the screen: without it the panel comes back by itself
 #   sudo xegfx-mux intel      brings it back
 #   xegfx-mux status          where it is
+# XeGfx Setup asks in its own window: XEGFX_MUX_ANSWER is a file where it writes "stay" or "back", XEGFX_MUX_LANG is pt or en.
 # Needs the boot-arg xegfxmux=1 and a NullMoth that has debug.nvrmfb_panel_lit. A restart always begins on the Intel GPU.
 {   # read whole before it starts, so that it can be replaced while it waits
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C
 SYSCTL=${XEGFX_MUX_SYSCTL:-/usr/sbin/sysctl}          # the test has its own
 SEE=${XEGFX_MUX_SEE:-30}; BACK=$((SEE + 25))          # seconds to answer; the driver's own limit comes after that and the wait for the picture
-case "$(defaults read "/Users/${SUDO_USER:-$USER}/Library/Preferences/.GlobalPreferences" AppleLocale 2>/dev/null)" in pt*) PT=1;; *) PT=;; esac
+[ -n "${XEGFX_MUX_LANG:-}" ] || XEGFX_MUX_LANG=$(defaults read "/Users/${SUDO_USER:-$USER}/Library/Preferences/.GlobalPreferences" AppleLocale 2>/dev/null)
+case "$XEGFX_MUX_LANG" in pt*) PT=1;; *) PT=;; esac
 say() { if [ -n "$PT" ]; then echo "$2"; else echo "$1"; fi; }
 s() { "$SYSCTL" -n "$1" 2>/dev/null; }
 put() { "$SYSCTL" "$1=$2" >/dev/null 2>&1; }
@@ -32,6 +34,19 @@ waits() { local n=$1; shift; while ! "$@"; do [ "$n" -gt 0 ] || return 1; n=$((n
 lit() { case "$(info)" in "panel away"*) [ "$(s debug.nvrmfb_panel_lit)" = 1 ] && return 0;; esac; return 1; }
 settled() { lit || here; }
 
+# 0: stay on it. The time runs whatever is typed.
+answered() {
+  local t0=$SECONDS a
+  while [ $((SEE - SECONDS + t0)) -gt 0 ]; do
+    if [ -n "${XEGFX_MUX_ANSWER:-}" ]; then
+      a=; [ -f "$XEGFX_MUX_ANSWER" ] && read -r a < "$XEGFX_MUX_ANSWER"
+      case "$a" in stay) return 0;; back) return 1;; esac; sleep 0.5
+    else
+      read -r -t $((SEE - SECONDS + t0)) a || return 1
+      [ "$a" = "$1" ] && return 0; say "not that one: $1" "não é esse: $1"
+    fi; done; return 1
+}
+
 intel() {
   here && { say "the panel is on the Intel GPU already" "a tela já está na Intel"; return 0; }
   put debug.xefb_mux 0 || die "the driver refused" "o driver recusou"
@@ -40,7 +55,7 @@ intel() {
 }
 
 nvidia() {
-  local i n a t0
+  local i n
   i=$(info); case "$i" in
     "panel here, asked for here"*) ;;
     "panel away, asked for the other GPU to stay"*) say "the panel is on the NVIDIA GPU already" "a tela já está na NVIDIA"; return 0;;
@@ -54,16 +69,14 @@ nvidia() {
   put debug.xefb_mux_back "$BACK" && put debug.xefb_mux 3 || die "the driver refused" "o driver recusou"
   sleep 1; waits 20 settled || { put debug.xefb_mux 0; die "nothing lit the panel: brought back" "nada acendeu a tela: trazida de volta"; }
   here && die "it came back: $(why)" "voltou: $(why)"
-  t0=$SECONDS; echo
-  say "The panel is on the NVIDIA GPU. To stay there, type $n and press Return (within $SEE s; otherwise it goes back by itself)." \
+  echo; [ -n "${XEGFX_MUX_ANSWER:-}" ] || say "The panel is on the NVIDIA GPU. To stay there, type $n and press Return (within $SEE s; otherwise it goes back by itself)." \
       "A tela está na NVIDIA. Para ficar nela, digite $n e aperte Enter (em até $SEE s; sem isso ela volta sozinha)."
-  while [ $((SEE - SECONDS + t0)) -gt 0 ] && read -r -t $((SEE - SECONDS + t0)) a; do
-    [ "$a" = "$n" ] || { say "not that one: $n" "não é esse: $n"; continue; }
+  if answered "$n"; then
     waits 3 lit && put debug.xefb_mux 3; trap - INT TERM HUP; sleep 1
     stays || die "it did not stay: $(info | cut -d'|' -f1)" "não ficou: $(info | cut -d'|' -f1)"
     say "It stays on the NVIDIA GPU until \"sudo $0 intel\" or a restart." "Fica na NVIDIA até \"sudo $0 intel\" ou até reiniciar."
     return 0
-  done
+  fi
   trap - INT TERM HUP
   say "No answer: back to the Intel GPU." "Sem resposta: voltando para a Intel."
   intel >/dev/null || exit 1

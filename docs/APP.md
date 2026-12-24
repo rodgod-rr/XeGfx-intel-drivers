@@ -8,7 +8,7 @@ a test EFI, makes a rescue USB stick, and shows CPU, GPU and memory usage. It ne
 - [Open it for the first time](#open-it-for-the-first-time)
 - [This Mac](#this-mac): model, diagnosis, report
 - [Install](#install): driver, signature with AMFI on, rescue stick, test EFI, other kexts, boot arguments
-- [Monitor](#monitor) and [Menu bar](#menu-bar)
+- [Monitor](#monitor), [Menu bar](#menu-bar) and [Mux Switch](#mux-switch-beta)
 - [If the Mac does not start](#if-the-mac-does-not-start)
 - [What the app changes, and what it never does](#what-the-app-changes-and-what-it-never-does)
 
@@ -118,6 +118,19 @@ IntelHybridCores is loaded. Intel GPU usage needs XeGfx 0.2.0 or later. An NVIDI
 
 Click an item to see the graphs, and right-click it for the menu. **Open at login, in the bar only** needs the app in the Applications folder.
 
+## Mux Switch (beta)
+
+This tab appears on laptops with an Intel and an NVIDIA GPU. It moves the built-in display to the NVIDIA GPU and back, on laptops that have a display mux.
+
+1. Read **What is missing to turn it on**. It lists the boot arguments, and has an **Install…** button for the two kexts the NVIDIA GPU needs. Restart after both.
+2. Click **Turn the mux on** and type your password. The display goes dark for a few seconds.
+3. A window on the built-in display asks if everything is right. Click **Stay on NVIDIA** within 30 seconds. Without an answer, the display goes back to the Intel GPU by itself.
+4. To go back, click **Turn the mux off**. A restart always begins on the Intel GPU.
+
+**Show the NVIDIA GPU in the menu bar** adds an item with core, memory and video usage. While the GPU is powered down it says **GC6**. The layout and the colours work as in the Menu bar tab.
+
+It has been tested on one laptop only. Save your work before the first try, and tell us in an issue how it went.
+
 ## If the Mac does not start
 
 1. Turn the computer off and connect the rescue stick.
@@ -138,6 +151,7 @@ If the message says **FAILED**, the computer did not accept the change. Nothing 
 | Install, update or remove the driver | The driver's files in `/Library`, through the driver's script |
 | Test EFI, rescue stick | Only the USB stick or the folder you chose |
 | Turn on again, rescue entries | Two XeGfx values in NVRAM |
+| Mux Switch | Which GPU the built-in display uses, until the next start. **Install…** replaces two NullMoth kexts and keeps a copy |
 | Make the key | A folder only the administrator can write, `/Library/Application Support/XeGfx Setup Signing` |
 
 It never writes to the internal disk's EFI, never turns off SIP or AMFI, and never uploads anything. The **Credits** tab names the projects inside the app and shows their licences.
