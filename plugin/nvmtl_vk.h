@@ -64,7 +64,9 @@ typedef struct { void *rp; void *pipe; void *layout; int has_depth; uint32_t dfm
     uint64_t shape_identity;
     uint32_t lin;
     uint64_t tbm[2][4]; uint32_t tbany;
-    uint32_t fetch_mask;   /* colour attachments the fragment shader reads ([[color(n)]], set 3 binding 192+n) */
+    uint32_t fetch_mask;   /* colour attachments the fragment shader declares ([[color(n)]], set 3 binding 192+n) */
+    uint32_t fetch_live;   /* <wtl/> those of fetch_mask its result can depend on (nvmtl_spirv_live.h); all of them unless nvmtl_live_reads() */
+    uint64_t flive[10]; uint32_t flive_ok;   /* <wtl/> the bindings the fragment shader's result can depend on, textures read through the heap included */
     uint32_t fetch_zero;   /* framebuffer fetch is off but the fragment shader reads [[color(n)]]: set 3 holds the dummy image */
     uint32_t fetch_copy;   /* the colour attachments it reads through copies (fetch off, NVMTL_FETCH_COPY): nvmtl_fetch_copy.h */
     uint32_t stencil_emu;  /* the fragment shader's stencil export was lowered to a per-bit discard (push constant 160) */
@@ -191,6 +193,8 @@ nvk_image *nvmtl_vk_scr_image(nvk_cmdbuf *c);   /* the stand-in, to be read whol
 typedef struct { const uint8_t *idx, *vtx, *mtx; uint32_t is32, stride; size_t vmax; int32_t base; float vp[6]; int32_t sc[4]; uint32_t w, h; uint8_t hide, cover; } nvmtl_cov_quad;
 int  nvmtl_vk_cov_on(void);
 int  nvmtl_cov_rect(const nvmtl_cov_quad *q, int cover, int32_t out[4]);
+int  nvmtl_live_reads(void);
+int  nvmtl_vk_cmd_draw_covered_edge(nvk_cmdbuf *c, nvk_buffer *idx, size_t offset, int is32, int32_t baseVertex, const nvmtl_cov_quad *q, int32_t ex, int32_t ey);
 int  nvmtl_vk_cmd_draw_covered(nvk_cmdbuf *c, nvk_buffer *idx, size_t offset, int is32, int32_t baseVertex, const nvmtl_cov_quad *q);   /* 1 drawn */
 void nvmtl_vk_use_list(void **mems, unsigned char *how, unsigned n, unsigned cap);
 enum { NVP_BEGIN, NVP_BUFNEW, NVP_BUFPOOL, NVP_BUFDEL, NVP_HEAP, NVP_SYNCIN, NVP_SYNCOUT, NVP_COPY, NVP_N };

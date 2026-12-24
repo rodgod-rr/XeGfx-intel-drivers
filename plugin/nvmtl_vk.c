@@ -5126,6 +5126,23 @@ uint32_t nvmtl_spirv_fetch_mask(const void *code, size_t bytes)
     }
     return m;
 }
+// <wtl> An app's Core Animation shaders declare their target ([[color(n)]] and a texture) and mostly never use it. Off by default:
+// bit 256 of xe-live's second number for the apps, read when each starts, or NVMTL_LIVE_READS=1 for one process. With it a
+// draw whose shader cannot depend on its target needs no flush before it and is drawn whole, the copy of a target bound as a
+// texture waits for a draw that really samples it, and fills hidden by a later one of the same pass are left out as in WindowServer.
+#include "nvmtl_spirv_live.h"
+_Static_assert(NVMTL_FETCH_BINDING == 192 && NVMTL_STEX_BINDING_NUMBER + NVMTL_NSTEX <= 64 * NVMTL_LIVE_WORDS, "nvmtl_spirv_live() reports these bindings");
+int nvmtl_live_reads(void)
+{
+    extern unsigned nvmtl_xe_live_second(void);   // NVMTLObjects.m
+    static _Atomic int on = -1; int v = on;
+    if (v < 0) {
+        const char *e = getenv("NVMTL_LIVE_READS"), *pn = getprogname();
+        on = v = nvmtl_vk_vendor() == 0x8086 && !(pn && !strcmp(pn, "WindowServer")) && (e && *e ? e[0] == '1' : (nvmtl_xe_live_second() & 256u) != 0);
+    }
+    return v;
+}
+// </wtl>
 static int nvmtl_fetch_layouts_locked(void)
 {
     if (g_fetchLayout) return 0;
@@ -5477,8 +5494,9 @@ void nvmtl_vk_cmd_bind_set(nvk_cmdbuf *c, nvk_pipeline *p)
         VkDescriptorSet fs = nvmtl_fetch_set(c, p->fetch_mask);
         if (!fs) { static int said; if (said++ < 4) nvlog("vk: framebuffer fetch set could not be made (mask 0x%x) - this draw is skipped", p->fetch_mask); c->nobind = 1; return; }
         pvkCmdBindDescriptorSets(c->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, (VkPipelineLayout)p->layout, NVMTL_FETCH_SET, 1, &fs, 0, NULL);
-        nvmtl_fetch_barrier(c);
-        c->fetch_draw = 1;
+        uint32_t need = p->fetch_live;   // <wtl> an attachment the pass does not have reads the dummy: no draw of this pass changes it </wtl>
+        if (need && nvmtl_live_reads()) for (uint32_t i = 0; i < NVMTL_NCOL; i++) if (!c->fetchview[i]) need &= ~(1u << i);
+        if (need) { nvmtl_fetch_barrier(c); c->fetch_draw = 1; }
     }
 }
 
@@ -6445,6 +6463,11 @@ static int nvmtl_vk_pipeline_create_impl_lifetime_body(const void *vs, size_t vn
                   static int said; if (said++ < 8) nvlog("vk: fragment shader reads colour 0x%x through copies", m); }
         else if (m) { static int said; if (said++ < 8) nvlog("vk: could not rewrite a colour-reading fragment shader - it keeps the dummy image"); }
     }
+#if !NVMTL_RELEASE
+    // <wtl> NVMTL_SPV_DUMP=<dir>: every fragment module, as <fs hash of the trace>.spv </wtl>
+    { const char *dd = getenv("NVMTL_SPV_DUMP"); if (dd && *dd) { uint32_t hh = 2166136261u; const uint8_t *bb = (const uint8_t *)fs; for (size_t i = 0; i < fn; i++) { hh ^= bb[i]; hh *= 16777619u; }
+          char dp[512]; snprintf(dp, sizeof dp, "%s/%08x.spv", dd, hh); FILE *df = fopen(dp, "wb"); if (df) { fwrite(fs, 1, fn, df); fclose(df); } } }
+#endif
     VkShaderModuleCreateInfo fsm = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, fbytes, fcopy };
     VkShaderModule vmod = VK_NULL_HANDLE, fmod = VK_NULL_HANDLE, tvm = VK_NULL_HANDLE, tcm = VK_NULL_HANDLE;
     NVMTL_PIPELINE_STAGE(pvkCreateShaderModule(g_dev, &vsm, NULL, &vmod), "vkCreateShaderModule(vertex)");
@@ -6468,6 +6491,10 @@ static int nvmtl_vk_pipeline_create_impl_lifetime_body(const void *vs, size_t vn
     uint32_t nsl = g_heapSet ? 3 : 2;
     out->fetch_mask = nvmtl_fbfetch_on() ? nvmtl_spirv_fetch_mask(fs, fn) : 0;
     out->fetch_zero = nvmtl_fbfetch_on() ? 0 : nvmtl_spirv_fetch_mask(fs, fn);
+    // <wtl>
+    out->flive_ok = nvmtl_live_reads() ? (uint32_t)nvmtl_spirv_live(fs, fn, 2, out->flive) : 0;
+    out->fetch_live = out->flive_ok ? out->fetch_mask & (uint32_t)(out->flive[3] & 0xffu) : out->fetch_mask;
+    // </wtl>
     out->fetch_copy = fetch_copy_mask;   /* decided before the module was made: the rewrite changes the module */
     if (out->fetch_copy) out->fetch_zero = 0;
     if (out->fetch_copy) {
@@ -9161,7 +9188,7 @@ int nvmtl_vk_cov_on(void)
 {
     static int env = -2, ws;
     if (env == -2) { ws = getprogname() && !strcmp(getprogname(), "WindowServer"); const char *e = getenv("NVMTL_COVERED"); env = e && *e ? e[0] == '1' : -1; }
-    return nvmtl_vk_vendor() == 0x8086 && (env >= 0 ? env : ws && (nvmtl_xe_live_bits() & 8192u));
+    return nvmtl_vk_vendor() == 0x8086 && (env >= 0 ? env : ws ? (nvmtl_xe_live_bits() & 8192u) != 0 : nvmtl_live_reads());
 }
 static void nvmtl_cov_break(nvk_cmdbuf *c) { if (c->cov) c->cov->group++; }
 int nvmtl_cov_rect(const nvmtl_cov_quad *q, int cover, int32_t out[4])
@@ -9218,6 +9245,23 @@ int nvmtl_vk_cmd_draw_covered(nvk_cmdbuf *c, nvk_buffer *idx, size_t offset, int
     NVMTL_SEMU_DRAW(c, pvkCmdDrawIndexedIndirect(c->cb, (VkBuffer)v->args.buf, 20 * v->nargs, 1, 0));
     v->n++; v->nargs++;
     return 1;
+}
+// An app's window lives in a surface up to 64 pixels larger each way, which Core Animation first fills whole and then again over the
+// window: neither rectangle hides the other. In three parts, all but the right and bottom edges of the first is hidden by the second.
+int nvmtl_vk_cmd_draw_covered_edge(nvk_cmdbuf *c, nvk_buffer *idx, size_t offset, int is32, int32_t baseVertex, const nvmtl_cov_quad *q, int32_t ex, int32_t ey)
+{
+    if (!q->hide || (c->cov && c->cov->n + 3 > NVMTL_COV_MAX)) return nvmtl_vk_cmd_draw_covered(c, idx, offset, is32, baseVertex, q);
+    const int32_t p[3][4] = { { 0, 0, ex, ey }, { ex, 0, INT32_MAX, INT32_MAX }, { 0, ey, ex, INT32_MAX } }; int done = 0;
+    for (int k = 0; k < 3; k++) {
+        nvmtl_cov_quad s = *q; int32_t *v = s.sc;
+        v[0] = MAX(MAX(v[0], p[k][0]), 0); v[1] = MAX(MAX(v[1], p[k][1]), 0); v[2] = MIN(MIN(v[2], p[k][2]), (int32_t)q->w); v[3] = MIN(MIN(v[3], p[k][3]), (int32_t)q->h);
+        if (v[2] <= v[0] || v[3] <= v[1]) continue;
+        const VkRect2D r = { { v[0], v[1] }, { (uint32_t)(v[2] - v[0]), (uint32_t)(v[3] - v[1]) } }; pvkCmdSetScissor(c->cb, 0, 1, &r);
+        if (nvmtl_vk_cmd_draw_covered(c, idx, offset, is32, baseVertex, &s)) done = 1; else if (!done) break;   // refused for a reason the parts share: before the first, never after
+    }
+    const int32_t x = MAX(q->sc[0], 0), y = MAX(q->sc[1], 0), x1 = MIN(q->sc[2], (int32_t)q->w), y1 = MIN(q->sc[3], (int32_t)q->h);
+    const VkRect2D r = { { x, y }, { (uint32_t)MAX(x1 - x, 0), (uint32_t)MAX(y1 - y, 0) } }; pvkCmdSetScissor(c->cb, 0, 1, &r);
+    return done;
 }
 static void nvmtl_cov_resolve(nvk_cmdbuf *c)   // right before the submission
 {

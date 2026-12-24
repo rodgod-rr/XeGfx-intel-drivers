@@ -4445,6 +4445,7 @@ static BOOL nvmtl_pixel_sampler_update(NSMutableDictionary *states, NSString *in
 }
 - (BOOL)nvmtlBindSamplerPipeline {
     if (!_ps) return NO;
+    if (_selfN) { [self nvmtlSelfSettle:NO]; if (!_begun) return NO; }   // <wtl/>
     if (_ps->_p.view_mask) {   // an amplified pipeline: the encoder must have asked for the views it renders
         const char *why = _ampWhy ?: nvmtl_mv_draw_refusal(_ps->_p.view_mask, _ampCount ? _ampCount : 1u);
         if (why) { static int said; if (said++ < 16) nvlog("encoder: amplified draw REFUSED (pipeline views 0x%x, encoder count %u): %s", _ps->_p.view_mask, _ampCount, why); return NO; }
@@ -4935,6 +4936,7 @@ static NVMTLBuffer *nvmtl_bytes_ring(NVMTLCommandBuffer *cb, NSUInteger len, siz
     nvk_image *scr = nt->_surf || nt->_parent ? [self nvmtlScreenRead:nt slot:(NSInteger)MIN(i, (NSUInteger)NVMTL_SNAPSLOTS)] : NULL;   // <wtl/>
     _cb->_c.scr_hold = 1; nvmtl_surface_in_for_cb(_cb, nt); _cb->_c.scr_hold = 0;   // judged above
     if (i < NVMTL_SNAPSLOTS) _snapSlots[i >> 6] &= ~(1ull << (i & 63));
+    for (unsigned k = _selfN; k-- > 0;) if (_selfWi[k] == i) { _selfN--; _selfW[k] = _selfW[_selfN]; _selfWi[k] = _selfWi[_selfN]; _selfW[_selfN] = nil; }   // <wtl/>
     if (scr) { if (i < NVMTL_DUP_TEX) _dupTex[i] = nt; if (nvmtl_hz_bind_texture(&_cb->_c, scr, 1, NVMTL_SET_FRAGMENT, (uint32_t)i, scr->view)) nvlog("setFragmentTexture: bind FAILED"); return; }   // <wtl/>
     // the pass samples its own target: read the copy taken before the pass (nvmtl_self_snap), else put a barrier before
     // its draws (nvmtl_self_tex_barrier); xe-live bit 256 or NVMTL_NO_SELF_SNAP=1 turns both off
@@ -4943,6 +4945,8 @@ static NVMTLBuffer *nvmtl_bytes_ring(NVMTLCommandBuffer *cb, NSUInteger len, siz
         // <wtl> the copy is taken here, the first time THIS pass reads its target. Taken before every later pass of a
         // target that had read itself once, it was 73% of WindowServer's GPU time while scrolling (70 of 81 full-screen
         // passes never read it; ~590 us per 1920x1080 copy): 66 ms a request, 25 frames/s, against 13.6 ms and 60 without.
+        if (!_selfNow && !_snap && i < 128 && _selfN < 4 && !_cb->_c.self_tex && nvmtl_live_reads() && (_begun || nt->_parent || [self nvmtlSelfCuttable])) {
+            _selfW[_selfN] = nt; _selfWi[_selfN++] = (uint8_t)i; goto bound; }   // most shaders never use it: decided at the draw
         if (!_snap && !nt->_parent && !nvmtl_self_live_on()) [self nvmtlTakeSnap];
         // </wtl>
         if (_snap && !nt->_parent) { nt = _snap; if (i < NVMTL_SNAPSLOTS) _snapSlots[i >> 6] |= 1ull << (i & 63); }
@@ -4950,6 +4954,7 @@ static NVMTLBuffer *nvmtl_bytes_ring(NVMTLCommandBuffer *cb, NSUInteger len, siz
                if (nvmtl_self_live_on()) _cb->_c.self_live = 1;
                _cb->_c.self_tex = 1; if (!nvmtl_self_live_on()) nvmtl_self_snap(_target->_parent ?: _target, YES); }
     }
+bound:   // <wtl/>
     if (i < NVMTL_DUP_TEX) _dupTex[i] = nt;   // <wtl/>
     { NVMTLTexture *rt = nt->_parent ? nt->_parent : nt; nvtrace("FTEX[%lu] %ux%u surf %u view %d", (unsigned long)i, [nt nvi]->w, [nt nvi]->h,
         rt->_surf ? (unsigned)IOSurfaceGetID(rt->_surf) : 0u, nt->_parent != nil); }
@@ -5314,6 +5319,7 @@ static NVMTLBuffer *nvmtl_bytes_ring(NVMTLCommandBuffer *cb, NSUInteger len, siz
 - (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)icb withRange:(NSRange)r {
     NVMTLIndirectCommandBuffer *b = (NVMTLIndirectCommandBuffer *)icb;
     if (!b) { nvlog("executeCommandsInBuffer: nil"); return; }
+    if (_selfN) [self nvmtlSelfSettle:YES];   // <wtl/>
     if (b->_recBuf && r.length <= UINT32_MAX && r.location <= UINT32_MAX) [self nvmtlGpuIcb:b loc:(uint32_t)r.location len:(uint32_t)r.length range:nil offset:0];
     [self nvmtlHzForceFull];
     NSUInteger n = 0;
@@ -5441,7 +5447,7 @@ static uint8_t nvmtl_cov_pipeline(NVMTLRenderPipelineState *p) {
     uint8_t r = 1; MTLRenderPipelineDescriptor *d = p->_descriptor; NVMTLFunction *f = (NVMTLFunction *)d.fragmentFunction;
     MTLVertexDescriptor *v = d.vertexDescriptor; MTLVertexAttributeDescriptor *a = v.attributes[0];
     if ([p->_vname isEqualToString:@"fixed_vert_lph_spc"] && [p->_fname isEqualToString:@"fixed_frag_lph_cph"] && p->_p.ncol == 1 && !p->_p.has_depth && !p->_p.has_stencil
-        && p->_p.samples <= 1 && !p->_p.fetch_mask && !p->_p.fetch_copy && !p->_p.tess && !d.alphaToCoverageEnabled && d.rasterizationEnabled
+        && p->_p.samples <= 1 && !(p->_p.fetch_live & 1) && !p->_p.fetch_copy && !p->_p.tess && !d.alphaToCoverageEnabled && d.rasterizationEnabled
         && a.format == MTLVertexFormatFloat4 && a.bufferIndex == 1 && v.layouts[1].stride >= 16 && v.layouts[1].stepFunction == MTLVertexStepFunctionPerVertex
         && [f isKindOfClass:[NVMTLFunction class]] && f->_spirv.length > 20) {
         MTLRenderPipelineColorAttachmentDescriptor *c = d.colorAttachments[0]; const uint32_t *w = f->_spirv.bytes; const size_t n = f->_spirv.length / 4; BOOL whole = YES;
@@ -5466,6 +5472,8 @@ static uint8_t nvmtl_cov_pipeline(NVMTLRenderPipelineState *p) {
     if (_hasSC) { q.sc[0] = (int32_t)_sc[0]; q.sc[1] = (int32_t)_sc[1]; q.sc[2] = (int32_t)MIN((uint64_t)_sc[0] + _sc[2], (uint64_t)INT32_MAX); q.sc[3] = (int32_t)MIN((uint64_t)_sc[1] + _sc[3], (uint64_t)INT32_MAX); }
     int32_t r[4]; if (!nvmtl_cov_rect(&q, 0, r)) return NO;   // as the vertices are now, only to choose the large ones; decided again at the submission
     if ((uint64_t)(r[2] - r[0]) * (uint64_t)(r[3] - r[1]) * 4 < (uint64_t)_pass.w * _pass.h) return NO;
+    const int32_t ex = (int32_t)_pass.w - 64, ey = (int32_t)_pass.h - 64;
+    if (nvmtl_live_reads() && r[0] <= 0 && r[1] <= 0 && r[2] >= ex && r[3] >= ey) return nvmtl_vk_cmd_draw_covered_edge(&_cb->_c, &ib->_b, off, is32, (int32_t)base, &q, ex, ey) == 1;
     return nvmtl_vk_cmd_draw_covered(&_cb->_c, &ib->_b, off, is32, (int32_t)base, &q) == 1;
 }
 // </wtl>
@@ -5589,6 +5597,24 @@ static uint8_t nvmtl_cov_pipeline(NVMTLRenderPipelineState *p) {
 - (void)useHeap:(id<MTLHeap>)h { NVPROF(NVP2_BIND); nvmtl_use_heap(_cb, h); }
 - (void)useHeap:(id<MTLHeap>)h stages:(MTLRenderStages)st { NVPROF(NVP2_BIND); (void)st; nvmtl_use_heap(_cb, h); }
 - (void)sampleCountersInBuffer:(id)sb atSampleIndex:(NSUInteger)i withBarrier:(BOOL)b { NVPROF(NVP2_BIND); nvmtl_sample_counter(_cb, sb, i, self, b); }
+// <wtl> The pass could be cut for a copy of its target later on, so binding the target as a texture need not take it now.
+- (BOOL)nvmtlSelfCuttable {
+    if (!_target || _passDepth || _pass.ds || _passSamples > 1 || _resolve || _visBuf || _visActive || _target->_parent || _target->_viewParent || _target->_baseLevel || _target->_baseSlice
+        || _pass.col_level[0] || _pass.col_layer[0]) return NO;
+    for (unsigned i = 1; i < NVMTL_NCOL; i++) if (_pass.col[i]) return NO;
+    nvk_image *t = [_target nvi]; return t && t->samples <= 1 && t->layers <= 1 && t->mips <= 1;
+}
+// Before a draw: a waiting read of the target that this draw's shader can use (all of them when `all`, for draws made elsewhere) is
+// bound the ordinary way now. After a render-target barrier it reads the target itself, as nvmtlSnapToLive has it.
+- (void)nvmtlSelfSettle:(BOOL)all {
+    const nvk_pipeline *p = _ps ? &_ps->_p : NULL; NVMTLTexture *t[4]; uint8_t at[4]; unsigned n = 0;
+    for (unsigned k = 0; k < _selfN; k++) { const unsigned b = 32u + _selfWi[k], s = 480u + _selfWi[k];
+        if (all || !p || !p->flive_ok || (p->flive[b >> 6] >> (b & 63) & 1) || (p->flive[s >> 6] >> (s & 63) & 1)) { t[n] = _selfW[k]; at[n++] = _selfWi[k]; } }
+    if (!n) return;
+    if (_selfBar && _begun) _cb->_c.self_tex = 1;
+    _selfNow = YES; for (unsigned k = 0; k < n; k++) [self setFragmentTexture:t[k] atIndex:at[k]]; _selfNow = NO;   // takes it off the list
+}
+// </wtl>
 // End the physical pass, copy the target into snap, resume with LOAD. NO = this pass cannot be cut (several colour
 // attachments, depth, MSAA, a view, a visibility query) and nothing was recorded.
 - (BOOL)nvmtlCutPassAndCopy:(NVMTLTexture *)snap {
@@ -5631,6 +5657,7 @@ static uint8_t nvmtl_cov_pipeline(NVMTLRenderPipelineState *p) {
 - (void)nvmtlBarrierRefreshSnap {
     nvmtl_vk_barrier_site(NVMTL_BARS_FENCE_API); nvmtl_vk_cmd_barrier(&_cb->_c);
     if (_snap && _target) [self nvmtlSnapToLive];
+    _selfBar = YES;   // <wtl/>
 }
 - (void)nvmtlSnapToLive {
     NVMTLTexture *root = _target->_parent ?: _target;
@@ -8340,7 +8367,8 @@ static void nvmtl_late_present(void) {
 // painted in a tiled image (nvmtl_scr_*, off by default); 8, likewise: the panel surfaces themselves
 // in X tiles (nvmtl_tile_turn); 16, likewise: nvmtl_surf_diag; 32, for the other processes: one CPU mapping per
 // batch buffer again there (they have one per slab unless it is set); 64, everywhere: the old way for fences and reset statistics;
-// 128, for the other processes, read when each starts: small tables that grow, and system Metal libraries mapped (nvmtl_small_start, off by default). A file without it means 0; no file means 1.
+// 128, for the other processes, read when each starts: small tables that grow, and system Metal libraries mapped (nvmtl_small_start, off by default);
+// 256, likewise: what a shader declares but cannot use costs nothing (nvmtl_live_reads, off by default). A file without it means 0; no file means 1.
 // 512 constant tables read as one block; read when the process starts, so it needs a restart to change (WindowServer survives a logout).
 // 2097152 surface textures kept 1.5 s for the next wrap (NVMTLDevice.m), 268435456 half constants read together, 536870912 shared blocks, 1073741824 list of the memory in use.
 #define NVMTL_XE_LIVE_DEFAULT (512u | 8192u | 16384u | 2097152u | 33554432u | 67108864u | 268435456u | 536870912u | 1073741824u)

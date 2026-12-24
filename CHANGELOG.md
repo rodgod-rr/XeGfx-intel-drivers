@@ -6,6 +6,11 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 **After updating:** the shaders are compiled again, so the first start and the first use of each app can be slow. This is normal.
 
+- **App windows cost the GPU about half as much while they are resized; off by default** (bit 256 of the second number in `xe-live`).
+  Core Animation's shaders declare the window they draw into as something they also read, and mostly never read it. The driver took the declaration
+  as a read: it copied the whole window, waited before each draw, and painted the background twice. Now it looks in the shader for what the result can
+  really depend on, copies the window only for a draw that samples it, and leaves out what a later fill hides. A shader it cannot follow is treated as before.
+  On a UHD (16 EU, 700 MHz), GPU time for each step of a resize: an empty window from 3.9-4.4 ms to 1.8-2.5, a window full of text from 4.4 to 2.8.
 - **The built-in panel can be let go for the other GPU and taken back, and the display mux moved in between; off by default** (`xegfxmux=1`).
   XeGfxIntelFB tells macOS that the display is gone, waits for WindowServer to stop drawing to it, and turns the panel, its port and PLL off, or
   leaves the link on. Coming back it trains the link again, puts back the panel settings the other GPU may have changed, and only then tells macOS.
