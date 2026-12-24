@@ -71,6 +71,7 @@ Do not run `spindump` or `stackshot` with the driver loaded: they panicked anoth
 | `xegfxagdc_fbcapex=0` | colour profile, Night Shift and gamma back on the GPU. By default the display engine applies them on Tiger, Rocket, Alder and Raptor Lake; try this if colours look wrong |
 | `-xeintelfbnopipetiming` | no panel timing read from the display hardware when the EDID has none that fits |
 | `-xeintelfbnobl` | no brightness control |
+| `xeintelfbaux=1` | brightness for a panel that takes its level over the display cable (AUX) instead of a PWM signal, most OLED ones. Only looked for when the firmware left no PWM running; off by default, not confirmed yet |
 | `xeintelfbblmin=<0-64>` | lowest brightness, in 1/255 (13 unless the firmware's table gives another) |
 | `-xeintelfboff` | the panel stays on Apple's basic framebuffer |
 | `xeintelfbpower=<bits>` | screen power settings at boot, as `debug.xefb_power` (see CHANGELOG 0.1.1); 249881 on the G15. Alder/Raptor Lake-P, U, H, N: 98304 turns the panel off during sleep; 229376 also uses DC9, which **works on two laptops so far** (Latitude 7430, `46a8`; ROG Zephyrus M16, `46a6`): try it only where sleep already works, and set it first with `sudo sysctl debug.xefb_power=229376`, which a restart undoes |

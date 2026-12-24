@@ -135,6 +135,18 @@ static bool xifbDpcd(uint32_t addr, uint8_t *v, bool write)
     }
     return false;
 }
+// 1 to 4 DPCD bytes in one write
+static bool xifbDpcdPut(uint32_t addr, const uint8_t *b, int n)
+{
+    uint8_t tx[8] = { (uint8_t)(0x80 | (addr >> 16 & 0xf)), (uint8_t)(addr >> 8), (uint8_t)addr, (uint8_t)(n - 1) }, rx[2];
+    if (n < 1 || n > 4) return false;
+    for (int i = 0; i < n; i++) tx[4 + i] = b[i];
+    for (int t = 0; t < 7; t++) {
+        if (xifbAux(tx, 4 + n, rx, 2) >= 1 && !(rx[0] & 0xf0)) return true;
+        IODelay(500);
+    }
+    return false;
+}
 static bool xifbReadEdid(uint8_t *edid, int *len)
 {
     uint8_t off = 0, rx[17];
@@ -154,6 +166,7 @@ static bool xifbReadEdid(uint8_t *edid, int *len)
 }
 #include "xifb_vbt.h"
 #include "xifb_wm.h"
+#include "xifb_auxbl.h"
 #include "xifb_mux.h"
 #include "xifb_mux_acpi.h"
 #include "dmc/xifb_dmc_adls.h"   // adls_dmc_ver2_01.bin, which i915 uses for Alder and Raptor Lake-S
@@ -624,6 +637,28 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     }
     SInt32 fCurX = 0, fCurY = 0; bool fCurVis = false, fCurImg = false;
     uint32_t fBlCtl = XIFB_BL_CTL, fBlPeriod = 0, fBlMin = 0;                          // 0: no backlight control, the display stays an external one
+    XifbAuxBl fBlAux;                                // the panel takes its level over the AUX channel; the PWM is then not touched
+    struct BlAux { bool rd(uint32_t a, uint8_t *v) { return xifbDpcd(a, v, false); } bool wr(uint32_t a, const uint8_t *b, int n) { return xifbDpcdPut(a, b, n); } void ms(unsigned n) { IOSleep(n); } };
+    uint32_t blNow() { return fBlAux.kind ? fBlAux.level : rd(fBlCtl + 8); }
+    // with fPowerLock held, the panel powered and the DC states off
+    bool blAuxOn(uint32_t duty) {
+        BlAux a; const bool ok = fBlAux.on(a, duty);
+        if (!ok) XIFBLOG("backlight: the panel did not take its settings over AUX (level %u, %u failed)", duty, fBlAux.errs);
+        return ok;
+    }
+    void blSet(uint32_t duty) {
+        if (!fBlAux.kind) { wr(fBlCtl + 8, duty); return; }
+        if (fPowerLock) IOLockLock(fPowerLock);
+        // no power or no light: what comes back up starts with this level
+        if (fPanelOff) fPnl.blduty = duty;
+        if (fPanelOff || fBlDark) { if (duty) fBlSaved[2] = duty; }
+        else {
+            if (fPower & XIFB_PW_DC) dcSet(0);
+            BlAux a; if (!fBlAux.set(a, duty) && fBlAux.errs <= 8) XIFBLOG("backlight: level %u refused over AUX (%u of %u)", duty, fBlAux.errs, fBlAux.sets);
+            if (fPower & XIFB_PW_DC) dcSet(fPower & XIFB_PW_DC6 ? 2 : 1);
+        }
+        if (fPowerLock) IOLockUnlock(fPowerLock);
+    }
     uint32_t fT[NVK5_TIMING_WORDS] = {};             // the panel's detailed timing from its EDID
     bool fTimingOk = false;
     struct Vbl { IOFBInterruptProc proc; OSObject *target; void *ref; volatile bool on; };
@@ -881,9 +916,10 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         for (unsigned i = 0; i < sizeof(kPnlRegs) / sizeof(kPnlRegs[0]); i++) fPnlRegv[i] = rd(kPnlRegs[i]);
         s.pp = rd(0xc7204); s.ddi = rd(0x64000); s.tp = rd(0x60540); s.func = rd(0x60400); s.conf = rd(XIFB_TRANSCONF);
         s.clk = rd(0x46140); s.pll = rd(pllEn(s.dpll)); s.cfg0 = rd(pllCfg0(s.dpll)); s.cfg1 = rd(pllCfg1(s.dpll));
-        s.p1 = fBlank ? fBlankCtl : rd(XIFB_P1_CTL); s.blctl = rd(fBlCtl); s.blduty = fBlDark ? fBlSaved[2] : rd(fBlCtl + 8);
+        s.p1 = fBlank ? fBlankCtl : rd(XIFB_P1_CTL); s.blctl = rd(fBlCtl); s.blduty = fBlDark ? fBlSaved[2] : blNow();
         // backlight: PWM to 0 and off, then the panel's backlight enable; the backlight-off delay (T9)
-        wr(fBlCtl + 8, 0); wr(fBlCtl, s.blctl & ~(1u << 31)); wr(0xc7204, rd(0xc7204) & ~4u); IOSleep(200);
+        if (fBlAux.kind) { BlAux a; fBlAux.set(a, 0); } else { wr(fBlCtl + 8, 0); wr(fBlCtl, s.blctl & ~(1u << 31)); }
+        wr(0xc7204, rd(0xc7204) & ~4u); IOSleep(200);
         // plane 1, then the transcoder (state bit 30 clears within a frame)
         wr(XIFB_P1_CTL, s.p1 & ~(1u << 31)); wr(XIFB_P1_SURF, rd(XIFB_P1_SURF));
         wr(XIFB_TRANSCONF, s.conf & ~(1u << 31));
@@ -1010,8 +1046,12 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         if (!fBlank) { wr(XIFB_P1_CTL, tileNow(s.p1)); wr(XIFB_P1_SURF, rd(XIFB_P1_SURF)); }
         // backlight on after the backlight-on delay (T8): PWM, then the panel's backlight enable
         IOSleep(50);
-        if (!fBlDark) wr(fBlCtl + 8, s.blduty);
-        wr(fBlCtl, s.blctl); wr(0xc7204, rd(0xc7204) | 4u);
+        if (fBlAux.kind) {                                           // over AUX the other way round: the panel must be lit to take them
+            wr(0xc7204, rd(0xc7204) | 4u); IOSleep(20); blAuxOn(fBlDark ? 0 : s.blduty);
+        } else {
+            if (!fBlDark) wr(fBlCtl + 8, s.blduty);
+            wr(fBlCtl, s.blctl); wr(0xc7204, rd(0xc7204) | 4u);
+        }
         fPanelOff = false; fPanelUpMs = msSince(t0);
         if (!trained && !fPanelErr) fPanelErr = 5;
         fPsrLate = fMux.state == XIFB_MUX_BACK && (fPower & XIFB_PW_PSR);
@@ -1495,8 +1535,10 @@ private:
     void sleepDown(unsigned long to) {
         fSleepDowns++; fSnapDownTo = to; fSlept0 = sleptNs(); snap(fSnapDown, "down", to);
         if (fBlPeriod && to == 0) {
-            fBlSaved[0] = rd(fBlCtl); fBlSaved[1] = rd(fBlCtl + 4); fBlSaved[2] = rd(fBlCtl + 8);
-            wr(fBlCtl + 8, 0); fBlDark = true;
+            fBlSaved[0] = rd(fBlCtl); fBlSaved[1] = rd(fBlCtl + 4); const bool off = fBlAux.kind && fPanelOff;
+            const uint32_t was = off ? fPnl.blduty : blNow();
+            if (!off) blSet(0);
+            fBlSaved[2] = was; fBlDark = true;
         }
     }
     void sleepUp(unsigned long from) {
@@ -1506,7 +1548,15 @@ private:
         if (fBlDark) {
             fBlDark = false;
             const uint32_t c = rd(fBlCtl);
-            if (!(c & (1u << 31)) || rd(fBlCtl + 4) != fBlSaved[1]) {
+            if (fBlAux.kind) {                                       // the panel may have lost its power on the way: all of it again
+                if (fPowerLock) IOLockLock(fPowerLock);
+                if (!fPanelOff) {
+                    if (fPower & XIFB_PW_DC) dcSet(0);
+                    blAuxOn(fBlSaved[2]);
+                    if (fPower & XIFB_PW_DC) dcSet(fPower & XIFB_PW_DC6 ? 2 : 1);
+                }
+                if (fPowerLock) IOLockUnlock(fPowerLock);
+            } else if (!(c & (1u << 31)) || rd(fBlCtl + 4) != fBlSaved[1]) {
                 wr(fBlCtl + 4, fBlSaved[1]); wr(fBlCtl + 8, fBlSaved[2]); wr(fBlCtl, fBlSaved[0]);
                 XIFBLOG("sleep: PWM was lost (%08x), written back", c);
             } else wr(fBlCtl + 8, fBlSaved[2]);
@@ -1645,7 +1695,7 @@ private:
             OSData *d = OSData::withBytes(xifbBlCurve, sizeof xifbBlCurve);
             if (c && d && c->setObject(key, d) && p->setProperty("ApplePanels", c)) {
                 fBlPanels = c; c->retain();
-                note("XeFBBrightness", "%s: generic curve added, PWM period %u", key, fBlPeriod);
+                note("XeFBBrightness", "%s: generic curve added, %s %u", key, fBlAux.kind ? "over AUX, highest level" : "PWM period", fBlPeriod);
             }
             if (d) d->release();
             if (c) c->release();
@@ -2060,7 +2110,21 @@ private:
             note("XeFBBrightness", "PWM %05x ready: period %u, duty %u; waiting for AppleBacklight (PNLF device)", b, period, rd(b + 8));
             return;
         }
-        note("XeFBBrightness", "off: no PWM left running by the firmware (%08x, %08x)", rd(XIFB_BL_CTL), rd(XIFB_BL_CTL + XIFB_BL_STEP));
+        // an OLED panel, most likely. Off unless xeintelfbaux=1: only seen working on one laptop, not on ours
+        int aux = 0; PE_parse_boot_argn("xeintelfbaux", &aux, sizeof aux);
+        BlAux a;
+        if (aux == 1 && fEdidLen && fBlAux.probe(a, fEdid, fEdidLen)) {
+            uint32_t min = 0;
+            if (PE_parse_boot_argn("xeintelfbblmin", &min, sizeof min) && min <= 64) fBlAux.min = min * fBlAux.max / 255;
+            fBlPeriod = fBlAux.max; fBlMin = fBlAux.min;
+            const bool ok = blAuxOn(fBlAux.level);
+            note("XeFBBrightness", "%s over AUX%s: %u to %u, now %u (caps %02x %02x %02x %02x, VESA %02x %02x %02x, EDID %u nits); waiting for AppleBacklight (PNLF device)",
+                 fBlAux.kind == XifbAuxBl::NITS ? "Intel nits" : "VESA level", ok ? "" : ", the panel refused some of it", fBlMin, fBlPeriod, fBlAux.level,
+                 fBlAux.caps[0], fBlAux.caps[1], fBlAux.caps[2], fBlAux.caps[3], fBlAux.vesa[0], fBlAux.vesa[1], fBlAux.vesa[2], fBlAux.edid);
+            return;
+        }
+        note("XeFBBrightness", "off: no PWM left running by the firmware (%08x, %08x)%s", rd(XIFB_BL_CTL), rd(XIFB_BL_CTL + XIFB_BL_STEP),
+             aux == 1 ? ", nor a level over AUX" : "; for an OLED panel try xeintelfbaux=1");
     }
 public:
     IODeviceMemory *getApertureRange(IOPixelAperture ap) override {
@@ -2315,7 +2379,7 @@ public:
     IOReturn getAttribute(IOSelect attr, uintptr_t *value) override {
         if (attr == kIOHardwareCursorAttribute) { if (value) *value = fCurWanted; return kIOReturnSuccess; }
         if (fBlPeriod && attr == XIFB_ATTR_BKSV && value) {
-            *value = blLevel(rd(fBlCtl + 8));
+            *value = blLevel(blNow());
             return kIOReturnSuccess;
         }
         return IONDRVFramebuffer::getAttribute(attr, value);
@@ -2554,7 +2618,7 @@ public:
     IOReturn setAttributeForConnection(IOIndex ci, IOSelect attr, uintptr_t value) override {
         if (fBlPeriod && attr == XIFB_ATTR_BKLT) {
             if (fMux.away() && fPanelOff) fPnl.blduty = blDuty(value);  // for when the panel is back
-            else wr(fBlCtl + 8, blDuty(value));
+            else blSet(blDuty(value));
             return kIOReturnSuccess;
         }
         return IONDRVFramebuffer::setAttributeForConnection(ci, attr, value);
