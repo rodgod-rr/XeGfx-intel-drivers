@@ -54,6 +54,8 @@ static inline uint32_t xefb_lut_at(const uint32_t (*t)[3], uint32_t tn, unsigned
     const int64_t b = xefb_unit(t[k + 1][c], 16);
     return (uint32_t)(a + ((b - (int64_t)a) * r + (b >= a ? d / 2 : -(int64_t)(d / 2))) / d);
 }
+// entries of the linearization table for 0..1.0 (i915 degamma_lut_size): two more follow, for input above 1.0
+static inline uint32_t xefb_pre_entries(int display13) { return display13 ? 129u : 33u; }
 static inline uint32_t xefb_lut10(const uint32_t (*t)[3], uint32_t tn, uint32_t i)   // PREC_PAL_DATA, 10 bits a channel
 {
     uint32_t w = 0;

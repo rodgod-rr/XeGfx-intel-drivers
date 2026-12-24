@@ -2140,8 +2140,9 @@ public:
     }
     // The pipe's colour stages, as i915 programs them on display 11 to 13 (icl_load_luts, ilk_update_pipe_csc). Nothing
     // is written until the first table or matrix that does something; from then on the last one is kept and written
-    // again after the pipe has been off. The gamma table has 1024 entries of 10 bits, the linearization 33 of 16 (one
-    // curve for the three colours: the hardware has no more) and two for input above 1.0.
+    // again after the pipe has been off. The gamma table has 1024 entries of 10 bits; the linearization has 33 of 16 bits
+    // on display 11 and 12 and 129 on display 13 (one curve for the three colours: the hardware has no more), and two
+    // for input above 1.0. Display 13 with only 33 of them written read the rest of the curve from whatever was there.
     xefb_colour *fCol = nullptr; uint32_t fGmBoot = 0, fCscBoot = 0; bool fColOn = false;
     static int gColSets, gColFlags, gColUs;
     void colourWrite() {   // flipLock held
@@ -2149,7 +2150,8 @@ public:
         uint32_t gm = fGmBoot & ~0xc0000003u, cm = fCscBoot & ~(1u << 31);
         if (c->flags & XEFB_COL_PRE) {
             wr(XIFB_PRE_INDEX, 0); wr(XIFB_PRE_INDEX, 1u << 10);
-            for (uint32_t i = 0; i < 33; i++) wr(XIFB_PRE_INDEX + 4, xefb_lut_at(c->pre, c->preN, 1, i, 33));
+            const uint32_t n = xefb_pre_entries(isDisplay13());
+            for (uint32_t i = 0; i < n; i++) wr(XIFB_PRE_INDEX + 4, xefb_lut_at(c->pre, c->preN, 1, i, n));
             wr(XIFB_PRE_INDEX + 4, 1u << 16); wr(XIFB_PRE_INDEX + 4, 1u << 16);
             wr(XIFB_PRE_INDEX, 0); gm |= 1u << 31;
         }
@@ -2173,6 +2175,22 @@ public:
         wr(XIFB_P1_SURF, rd(XIFB_P1_SURF));   // latches at the next vblank, and makes a panel in self refresh fetch again
         uint64_t ns = 0; absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns); gColUs = (int)(ns / 1000);
     }
+    // PIPE_MISC for a desktop, as i915's bdw_set_pipe_misc: rounding by truncation (bit 8, display 12 on) and the full
+    // precision of the pipe with only plane 1 and the cursor (bit 23). Firmware leaves both off and i915 always sets
+    // them; the depth and the dither the firmware chose for the panel stay. Off unless asked (debug.xefb_pipe_misc).
+    static int gPipeMisc, gPipeMiscWas;
+    static constexpr uint32_t kPipeMisc = 0x70030, kMiscBits = 1u << 23 | 1u << 8;
+    bool miscCapable() const { return fR && !isMtl() && (isDisplay12() || isDisplay13()); }
+    void miscWrite() {   // flipLock held, pipe on
+        if (!miscCapable() || !(rd(XIFB_TRANSCONF) & (1u << 31))) return;
+        const uint32_t v = rd(kPipeMisc);
+        if (gPipeMiscWas < 0) { if (!gPipeMisc) return; gPipeMiscWas = (int)(v & kMiscBits); }
+        const uint32_t w = (v & ~kMiscBits) | (gPipeMisc ? kMiscBits : (uint32_t)gPipeMiscWas);
+        if (w == v) return;
+        wr(kPipeMisc, w); wr(XIFB_P1_SURF, rd(XIFB_P1_SURF));   // as colourWrite: latches with the plane
+        XIFBLOG("PIPE_MISC %08x -> %08x", v, w);
+    }
+    static int pipeMiscCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req);
     IOReturn colourSet(const xefb_colour *n) {
         if (!fR || n->preN > XEFB_LUT_MAX || n->postN > XEFB_LUT_MAX) return kIOReturnBadArgument;
         if (((n->flags & XEFB_COL_PRE) && n->preN < 2) || ((n->flags & XEFB_COL_POST) && n->postN < 2)) return kIOReturnBadArgument;
@@ -2258,6 +2276,7 @@ public:
         fFlipHold = on;
         if (on && fFlipped && !fGopMap) gopMap();   // too early when modesOn() tried
         if (!on && fColOn) colourWrite();   // the pipe was off or changed mode
+        if (!on) miscWrite();
         const bool back = on && fFlipped;
         // With flips nobody has written there since boot, so it still held the boot logo with its bar half way. Black
         // instead; a copied frame that follows comes after this, since the flip it replaces is refused under this lock.
@@ -2577,6 +2596,22 @@ int XeGfxIntelFramebuffer::powerCtl(struct sysctl_oid *oidp, void *arg1, int arg
     const IOReturn r = gFb ? gFb->powerSet((uint32_t)v) : kIOReturnNotReady;
     return r == kIOReturnSuccess ? 0 : r == kIOReturnUnsupported ? ENOTSUP : EINVAL;
 }
+int XeGfxIntelFramebuffer::gPipeMisc, XeGfxIntelFramebuffer::gPipeMiscWas = -1;
+int XeGfxIntelFramebuffer::pipeMiscCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
+{
+    int v = gPipeMisc, e = sysctl_handle_int(oidp, &v, 0, req);
+    if (e || !req->newptr) return e;
+    if (!gFb || !gFb->miscCapable()) return ENOTSUP;
+    if (v < 0 || v > 1) return EINVAL;
+    IOLock *l = gFb->flipLock(); if (!l) return ENOMEM;
+    IOLockLock(l);
+    gPipeMisc = v;
+    if (!gFb->fFlipHold && !gFb->fWsAsleep && gFb->fPwrState >= 2) gFb->miscWrite();   // else when the pipe is back
+    IOLockUnlock(l);
+    return 0;
+}
+SYSCTL_PROC(_debug, OID_AUTO, xefb_pipe_misc, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, XeGfxIntelFramebuffer::pipeMiscCtl, "I",
+            "1: the pipe rounds and keeps precision as Linux sets it for a desktop, 0: as the firmware left it (default; boot-arg xeintelfbpipemisc)");
 int XeGfxIntelFramebuffer::panelTestCtl(struct sysctl_oid *oidp, void *arg1, int arg2, struct sysctl_req *req)
 {
     int v = gFb ? (int)gFb->fPanelTestS : 0, e = sysctl_handle_int(oidp, &v, 0, req);
@@ -2665,7 +2700,10 @@ void XeGfxIntelFramebuffer::powerStart()
     sysctl_register_oid(&sysctl__debug_xefb_power); sysctl_register_oid(&sysctl__debug_xefb_power_info); sysctl_register_oid(&sysctl__debug_xefb_reg);
     sysctl_register_oid(&sysctl__debug_xefb_sleep_info); sysctl_register_oid(&sysctl__debug_xefb_panel_test);
     PE_parse_boot_argn("xeintelfbscalerfix", &gScalerFix, sizeof gScalerFix);
-    sysctl_register_oid(&sysctl__debug_xefb_scaler_fix);
+    sysctl_register_oid(&sysctl__debug_xefb_scaler_fix); sysctl_register_oid(&sysctl__debug_xefb_pipe_misc);
+    int misc = 0;
+    if (PE_parse_boot_argn("xeintelfbpipemisc", &misc, sizeof misc) && misc == 1 && miscCapable())
+        if (IOLock *l = flipLock()) { IOLockLock(l); gPipeMisc = 1; miscWrite(); IOLockUnlock(l); }
     sysctl_register_oid(&sysctl__debug_xefb_down_wait_ms);
     sysctl_register_oid(&sysctl__debug_xefb_colour_sets); sysctl_register_oid(&sysctl__debug_xefb_colour_flags); sysctl_register_oid(&sysctl__debug_xefb_colour_us);
     uint32_t v = 0;

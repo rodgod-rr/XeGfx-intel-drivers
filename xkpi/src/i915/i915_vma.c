@@ -2324,7 +2324,12 @@ void i915_vma_module_exit(void)
 
 int __init i915_vma_module_init(void)
 {
-	slab_vmas = KMEM_CACHE(i915_vma, SLAB_HWCACHE_ALIGN);
+	/*
+	 * XeGfx: an execbuffer looks a vma up under RCU while another thread closes its handle, so the memory has to stay
+	 * until the readers are done (Linux 4cd3c5bdf167, kfree_rcu). LinuxKPI's cache does that for each object with
+	 * this flag, which needs no new field in struct i915_vma.
+	 */
+	slab_vmas = KMEM_CACHE(i915_vma, SLAB_HWCACHE_ALIGN | SLAB_TYPESAFE_BY_RCU);
 	if (!slab_vmas)
 		return -ENOMEM;
 

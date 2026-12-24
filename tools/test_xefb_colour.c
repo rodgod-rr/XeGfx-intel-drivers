@@ -23,9 +23,15 @@ int main(void) {
         for (uint32_t i = 0; i < n; i++) for (int c = 0; c < 3; c++) t[i][c] = b((float)i / (n - 1));
         for (uint32_t i = 0; i < 1024; i++) if (xefb_lut10(t, n, i) != (i << 20 | i << 10 | i)) { printf("n %u i %u: %08x\n", n, i, xefb_lut10(t, n, i)); return 1; }
         for (uint32_t i = 0; i < 33; i++) assert(abs((int)xefb_lut_at(t, n, 1, i, 33) - (int)(i * 2048)) <= 1);
+        for (uint32_t i = 0; i < 129; i++) assert(abs((int)xefb_lut_at(t, n, 1, i, 129) - (int)(i * 512)) <= 1);
         for (uint32_t i = 0; i < n; i++) for (int c = 0; c < 3; c++) t[i][c] = b(1 - (float)i / (n - 1));     // falling
         for (uint32_t i = 0; i < 1024; i++) assert(abs((int)(xefb_lut10(t, n, i) & 1023) - (int)(1023 - i)) <= 1); }
     for (int c = 0; c < 3; c++) { t[0][c] = b(-3); t[1][c] = b(9); }
     assert(xefb_lut10(t, 2, 0) == 0 && xefb_lut10(t, 2, 1023) == 0x3fffffff);
+    // the last entry is 1.0 on both displays, and the longer table passes through the points of the shorter one
+    assert(xefb_pre_entries(0) == 33 && xefb_pre_entries(1) == 129);
+    for (uint32_t i = 0; i < 1024; i++) for (int c = 0; c < 3; c++) t[i][c] = b(powf(i / 1023.f, 2.2f));
+    assert(xefb_lut_at(t, 1024, 1, 128, 129) == 65536 && xefb_lut_at(t, 1024, 1, 32, 33) == 65536);
+    for (uint32_t i = 0; i < 33; i++) assert(xefb_lut_at(t, 1024, 1, i, 33) == xefb_lut_at(t, 1024, 1, i * 4, 129));
     uint32_t m[12] = { 0 }; m[0] = m[5] = m[10] = b(1); m[1] = b(-0.0f); assert(xefb_csc_identity(m)); m[3] = b(0.1f); assert(!xefb_csc_identity(m));
     printf("ok (worst coefficient error %.5f)\n", worst); return 0; }

@@ -13,6 +13,13 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 - **Four fixes in Mesa.** Three come from Mesa itself after our version: drawing to new targets with the same shader could keep the old map of outputs; shaders that need
   1 and 2 KB of scratch memory shared one buffer, too small for the second (a hang on Tiger Lake); the compiler could write past a block of its own.
   The fourth follows Intel's manual: a multisampled target of 8 or 16 bits per sample is no longer cleared the fast way, which can hang. The images of the test scenes are the same as before.
+- **Display 13 (Alder Lake-P, Raptor Lake-P): the panel's linearization table is written whole.** It has 129 entries there and the driver wrote 33, as on display 12,
+  so the rest of the curve was whatever the hardware held. Seen when macOS gives the pipe a linearization, that is, with a colour profile that needs one. Found by @rodrigosalesf (issue 14).
+- **The pipe can round and keep precision as Linux sets it; off by default** (`debug.xefb_pipe_misc=1`, or `xeintelfbpipemisc=1` in the boot arguments; display 12 and 13).
+  Firmware leaves truncation and the full precision of the pipe off, and Linux always turns them on for a desktop. The depth and the dither chosen for the panel are not touched.
+  For banding in gradients, mostly on panels of 6 bits; also from issue 14. Not compared on a panel yet.
+- **Five small fixes from Linux in the kernel driver**: a buffer's record is freed only after nobody can still be reading it (a rare use after free under many binds);
+  two error paths of a submission; an answer from the GPU's firmware about a context that did not ask for one; and a leak when memory runs out while a buffer gets its pages.
 - **With another Metal GPU in the machine, the Intel GPU no longer reads old content from a surface the other one drew** (after v0.2.2-beta.1).
   NullMoth keeps what the NVIDIA GPU draws into a shared surface in that GPU's memory and only marks the surface; its pages get it when the CPU locks it.
   This driver took the pages as always up to date, so a glass panel that an app first drew on the NVIDIA GPU came out without its shape after the display was back

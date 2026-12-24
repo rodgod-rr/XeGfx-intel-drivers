@@ -21,6 +21,7 @@ that are GPL-only, so the kext contains no GPL-only code (Legion I-097), and Lin
 | `src/i915/intel_display_device.c` | drm-kmod `drivers/gpu/drm/i915/display/intel_display_device.c` with its own headers written as `display/` and one addition: the tunable `compat.linuxkpi.i915_xegfx_no_display` (default 1) sends the probe down i915's no-display path, because `disable_display` still sets up every connector (Legion N-223) | MIT, as the i915 file |
 | `src/drm/drm_syncobj.c` | drm-kmod `drivers/gpu/drm/drm_syncobj.c` with one addition: a binary wait answers in its unused `pad` word whether every fence signalled without an error | MIT |
 | `src/drm/xg_drm_nohelpers.c` | written for this fork: HDCP and writeback helpers answering "not supported" (drm-kmod's are GPL-only and excluded) | MIT |
+| `src/i915/i915_gem_shmem.c` | drm-kmod `drivers/gpu/drm/i915/gem/i915_gem_shmem.c` with its own headers written as `gem/` and one change, Linux fafc6928a062 | MIT, as the i915 file |
 | `src/i915/i915_gem_stolen.c` | drm-kmod `drivers/gpu/drm/i915/gem/i915_gem_stolen.c` with its own header include written as `gem/`, and `xg_stolen_start()`: the stolen allocator starts after the firmware's console image when pipe A was lit at probe. The lesson came from VedCloud's port and kitsuneislife/nmx-intel | MIT, as the i915 file |
 
 # userland
