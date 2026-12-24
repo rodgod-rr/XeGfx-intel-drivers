@@ -41,6 +41,9 @@ func mede(_ d: D, _ f: () -> Void) -> (Int, Int, Double, Double, Double, Double)
   guard let a = d.p.first, let b = d.p.last, b > a else { return (0, 0, 0, 0, 0, 1) }
   let np = Double(d.p.count - 1); gasto[atual, default: []].append(((b - a) * 1000 / np, (d.c1 - d.c0) / np, (d.g1 - d.g0) / np, (d.k1 - d.k0) / np))
   let s = lk.withLock { q }.filter { $0.0 >= a && $0.0 <= b + 0.02 }
+  if ProcessInfo.processInfo.environment["RITMO"] != nil { let hz = Double(NSScreen.main?.maximumFramesPerSecond ?? 60)   // quantos vblanks cada quadro ficou na tela
+    var h = [Int](repeating: 0, count: 6); for (x, y) in zip(s.dropFirst(), s) { h[min(5, max(0, Int(((x.0 - y.0) * hz).rounded())))] += 1 }
+    print("  \(atual): quadros que ficaram 1, 2, 3, 4, 5+ vblanks na tela: \(h[1]) \(h[2]) \(h[3]) \(h[4]) \(h[5]) | dois no mesmo vblank: \(h[0])") }
   return (d.p.count - 1, Int(s.reduce(0) { $0 + $1.1 }), med(zip(d.p.dropFirst(), d.p).map { ($0 - $1) * 1000 }), med(zip(s.dropFirst(), s).map { ($0.0 - $1.0) * 1000 }), zip(s.dropFirst(), s).map { ($0.0 - $1.0) * 1000 }.max() ?? 0, b - a) }
 final class Ritmo: NSObject { var w: NSWindow, i = 0, n: Int, de: NSRect, ate: NSRect, l: CADisplayLink?; init(_ w: NSWindow, _ ate: NSRect, _ n: Int) { self.w = w; de = w.frame; self.ate = ate; self.n = n }
   @objc func passo(_ l: CADisplayLink) { i += 1; let k = CGFloat(i) / CGFloat(n), f = { (a: CGFloat, b: CGFloat) in (a + (b - a) * k).rounded() }
