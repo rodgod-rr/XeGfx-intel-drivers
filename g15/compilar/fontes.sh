@@ -44,4 +44,6 @@ git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-constant-tables.patc
 git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-slab-map.patch"
 # a espera por um envio usa o que o kernel responde (sem erro) em vez de perguntar pelo reset, e zera varias travas numa chamada
 git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-wait-report.patch"
+# correcoes oficiais posteriores (dica de baixa latencia do GuC, desligada; saidas de cor; scratch; escalonador) e o clear rapido em MSAA de 8/16 bits
+git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-fixes-20261224.patch"
 echo FIM

@@ -6,6 +6,13 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 **After updating:** the shaders are compiled again, so the first start and the first use of each app can be slow. This is normal.
 
+- **The GPU's clock can follow short loads; off by default** (512 of the second number in `xe-live` for WindowServer, 1024 for the apps; read when each starts).
+  An animation at 120 Hz keeps the GPU about half busy at 700 MHz, and its firmware sees no reason to go faster. Mesa has a hint for that, which a mistake
+  in Mesa kept from working with i915; it is fixed here. On a UHD (16 EU), a load that took 5.10 ms of every 8.33 takes 2.46, for about 0.4 W more; one of 3.43 ms takes 2.40.
+  Below about 30 % of load nothing changes. Bench only: not tried yet with WindowServer, with video or on battery.
+- **Four fixes in Mesa.** Three come from Mesa itself after our version: drawing to new targets with the same shader could keep the old map of outputs; shaders that need
+  1 and 2 KB of scratch memory shared one buffer, too small for the second (a hang on Tiger Lake); the compiler could write past a block of its own.
+  The fourth follows Intel's manual: a multisampled target of 8 or 16 bits per sample is no longer cleared the fast way, which can hang. The images of the test scenes are the same as before.
 - **With another Metal GPU in the machine, the Intel GPU no longer reads old content from a surface the other one drew** (after v0.2.2-beta.1).
   NullMoth keeps what the NVIDIA GPU draws into a shared surface in that GPU's memory and only marks the surface; its pages get it when the CPU locks it.
   This driver took the pages as always up to date, so a glass panel that an app first drew on the NVIDIA GPU came out without its shape after the display was back

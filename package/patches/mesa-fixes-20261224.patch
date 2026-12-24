@@ -1,0 +1,97 @@
+Fixes from Mesa after bffd919, and one from the hardware manual.
+
+- fc88667ecb8 (MR 45240): the GuC low latency hint of a context was never detected and its value was wrong on i915.
+  It stays off unless force_guc_low_latency=true, which the plugin sets when asked to.
+- a1b95641a2 (MR 47318): changing the render targets without changing the shader left the old map of colour outputs.
+- 075be32312a (MR 47669): 1K and 2K of scratch per thread shared one buffer, too small for the second.
+- 4bdd0af2c80 (MR 47078): the instruction scheduler wrote past a block of its own.
+- not upstream: no multisampled fast clear of 8 or 16 bits per sample on gfx 12.0 (TGL PRM vol 14: it can hang).
+
+--- a/src/intel/common/i915/intel_gem.c
++++ b/src/intel/common/i915/intel_gem.c
+@@ -141,7 +141,7 @@
+    struct drm_i915_gem_context_create_ext_setparam low_latency_param = {
+       .param = {
+          .param = I915_CONTEXT_PARAM_LOW_LATENCY,
+-         .value = flags & INTEL_GEM_CREATE_CONTEXT_EXT_LOW_LATENCY_FLAG,
++         .value = (flags & INTEL_GEM_CREATE_CONTEXT_EXT_LOW_LATENCY_FLAG) != 0,
+       }
+    };
+    struct drm_i915_gem_context_create_ext create = {
+--- a/src/intel/compiler/brw/brw_schedule_instructions.cpp
++++ b/src/intel/compiler/brw/brw_schedule_instructions.cpp
+@@ -770,7 +770,7 @@
+ 
+       this->hw_liveout = linear_alloc_array(lin_ctx, BITSET_WORD *, block_count);
+       for (int i = 0; i < block_count; i++)
+-         this->hw_liveout[i] = BITSET_LINEAR_ZALLOC(lin_ctx, grf_count);
++         this->hw_liveout[i] = BITSET_LINEAR_ZALLOC(lin_ctx, hw_reg_count);
+ 
+       setup_liveness(s->cfg);
+ 
+--- a/src/intel/dev/i915/intel_device_info.c
++++ b/src/intel/dev/i915/intel_device_info.c
+@@ -629,7 +629,7 @@
+       devinfo->has_userptr_probe = val;
+    if (getparam(fd, I915_PARAM_HAS_CONTEXT_ISOLATION, &val))
+       devinfo->has_context_isolation = val;
+-   if (getparam(fd, getparam(fd, I915_PARAM_HAS_CONTEXT_ISOLATION, &val), &val))
++   if (getparam(fd, I915_PARAM_HAS_CONTEXT_FREQ_HINT, &val))
+       devinfo->supports_low_latency_hint = val == 1;
+ 
+    /* TODO: We might be able to reduce alignment to 4Kb on DG1. */
+--- a/src/intel/vulkan/anv_allocator.c
++++ b/src/intel/vulkan/anv_allocator.c
+@@ -1415,8 +1415,8 @@
+       return NULL;
+ 
+    unsigned scratch_size_log2 =
+-      per_thread_scratch < 2048 ? 11 : util_logbase2_ceil(per_thread_scratch);
+-   unsigned bucket = scratch_size_log2 - 11;
++      per_thread_scratch < 1024 ? 10 : util_logbase2_ceil(per_thread_scratch);
++   unsigned bucket = scratch_size_log2 - 10;
+    assert(bucket < 16);
+ 
+    const struct intel_device_info *devinfo = device->info;
+@@ -1483,8 +1483,8 @@
+       return 0;
+ 
+    unsigned scratch_size_log2 =
+-      per_thread_scratch < 2048 ? 11 : util_logbase2_ceil(per_thread_scratch);
+-   unsigned bucket = scratch_size_log2 - 11;
++      per_thread_scratch < 1024 ? 10 : util_logbase2_ceil(per_thread_scratch);
++   unsigned bucket = scratch_size_log2 - 10;
+    assert(bucket < 16);
+ 
+    uint32_t surf = p_atomic_read(&pool->surfs[bucket]);
+--- a/src/intel/vulkan/anv_image.c
++++ b/src/intel/vulkan/anv_image.c
+@@ -4297,6 +4297,16 @@
+       return false;
+    }
+ 
++   /* XeGfx: the TGL PRM (vol 14, workarounds) asks for more than BLORP checks before a multisampled fast clear
++    * of 8 or 16 bits per sample, and says it can hang otherwise. Such targets are rare: clear them slowly.
++    */
++   if (cmd_buffer->device->info->verx10 == 120 && image->vk.samples > 1 &&
++       isl_format_get_layout(anv_surf->isl.format)->bpb <= 16) {
++      anv_perf_warn(VK_LOG_OBJS(&image->vk.base),
++                    "MSAA with 16bpp or less on gfx12.0.  Slow clearing.");
++      return false;
++   }
++
+    /* Wa_16021232440, HSD_16023071695: Disable fast clear when height
+     * or width is 16k
+     * */
+--- a/src/intel/vulkan/genX_cmd_draw.c
++++ b/src/intel/vulkan/genX_cmd_draw.c
+@@ -836,7 +836,8 @@
+       }
+    }
+ 
+-   if (BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_COLOR_ATTACHMENT_MAP) ||
++   if ((cmd_buffer->state.gfx.dirty & ANV_CMD_DIRTY_RENDER_TARGETS) ||
++       BITSET_TEST(dyn->dirty, MESA_VK_DYNAMIC_COLOR_ATTACHMENT_MAP) ||
+        (cmd_buffer->state.gfx.dirty & ANV_CMD_DIRTY_PS))
+       cmd_buffer_maybe_flush_rt_writes(cmd_buffer, gfx, dyn);
+ 

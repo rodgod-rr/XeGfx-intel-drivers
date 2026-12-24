@@ -1153,6 +1153,14 @@ static int nvmtl_vk_initialize(void)
         const char *wf = getenv("NVMTL_WAIT_FAST");
         g_fence_keep = wf && *wf ? wf[0] == '1' : !(nvmtl_xe_live_second() & 64u);
         if (g_fence_keep) unsetenv("XEGFX_WAIT_REPORT"); else setenv("XEGFX_WAIT_REPORT", "0", 1);
+        // The GuC low latency hint for this process's queues: the GPU's clock follows a short load instead of staying low through it.
+        // An animation at 120 Hz keeps the GPU 40 to 60 % busy at 700 MHz and the firmware sees no reason to go up; bench, 61 % load: 5.10 to
+        // 2.46 ms a frame at about 0.4 W more, nothing under 30 %. Off by default: bit 512 of the second number for WindowServer, 1024 for
+        // the others, read once at start; NVMTL_LOW_LATENCY=0 or 1 with NVMTL_PROCESS_ENV=1. Needs mesa-fixes-20261224.patch.
+        const char *ll = getenv("NVMTL_LOW_LATENCY");
+        if (ll && *ll ? ll[0] == '1' : (nvmtl_xe_live_second() & (ws ? 512u : 1024u)) != 0) {
+            setenv("force_guc_low_latency", "true", 1); if (ws || ll) nvlog_raw("vk: low latency hint asked for"); }
+        else unsetenv("force_guc_low_latency");
     }
     g_lib = dlopen(NVMTL_ICD_LIB, RTLD_NOW | RTLD_LOCAL);
     if (g_lib) {
