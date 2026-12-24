@@ -19,6 +19,7 @@
 #include "xefb_colour.h"
 #include "xifb_cdclk.h"
 #include "xifb_guard.h"
+#include "../../shim/src/xnu/xg_guard.h"
 #include "xifb_dc13.h"
 #include "../../shim/include/xg_d3.h"
 #define XIFBLOG(fmt, ...) IOLog("XeGfxIntelFB: " fmt "\n", ##__VA_ARGS__)
@@ -37,9 +38,9 @@ static const char *xifbModelName(uint16_t dev)
     default: return "Intel Xe Graphics";
     }
 }
-static unsigned xifbGuardStarts(IORegistryEntry *o)
+static unsigned xifbGuardStarts(IORegistryEntry *o, const char *var = XIFB_GUARD_VAR)
 {
-    OSObject *v = o->copyProperty(XIFB_GUARD_VAR); OSData *d = OSDynamicCast(OSData, v);
+    OSObject *v = o->copyProperty(var); OSData *d = OSDynamicCast(OSData, v);
     unsigned n = (d && d->getLength() >= 1) ? *(const unsigned char *)d->getBytesNoCopy() : 0;
     if (v) v->release();
     return n;
@@ -48,6 +49,17 @@ static bool xifbGuardTripped()
 {
     IORegistryEntry *o = IORegistryEntry::fromPath("/options", gIODTPlane); if (!o) return false;
     bool t = xifbGuardOff(xifbGuardStarts(o)); o->release(); return t;
+}
+// XeGfx declines this boot because of its own count (xegfx-boot-starts, xg_kext.cpp). The count is this boot's when XeGfx's service is
+// already on the GPU: it is attached before it counts, so read the count first
+static bool xifbNoXeGfx(IOService *gpu)
+{
+    IORegistryEntry *o = IORegistryEntry::fromPath("/options", gIODTPlane); if (!o) return false;
+    const unsigned n = xifbGuardStarts(o, "xegfx-boot-starts"); o->release();
+    if (!xg_guard_off(n)) return false;
+    bool runs = false;
+    if (OSIterator *it = gpu->getClientIterator()) { while (OSObject *c = it->getNextObject()) runs |= c->metaCast("XeGfxBoot") != nullptr; it->release(); }
+    return !runs;
 }
 // 120 s after probe declined: the next boot gets the one retry, if it was not used yet
 static void xifbGuardQuiet()
@@ -2443,6 +2455,11 @@ public:
             retain();                                            // never released: the kext must stay for the call below
             if (thread_call_t tc = thread_call_allocate([](thread_call_param_t, thread_call_param_t) { xifbGuardQuiet(); }, nullptr)) {
                 uint64_t dl; clock_interval_to_deadline(120, kSecondScale, &dl); thread_call_enter_delayed(tc, dl); }
+            return nullptr;
+        }
+        // without XeGfx nothing would ever be the display pipe WindowServer looks for: the G15 stayed at the Apple logo (24/12, two boots)
+        if (xifbNoXeGfx(provider)) {
+            declined = true; XIFBLOG("XeGfx declines this boot (its last start was not confirmed): declining too, Apple's basic framebuffer drives the panel");
             return nullptr;
         }
         return IONDRVFramebuffer::probe(provider, score);

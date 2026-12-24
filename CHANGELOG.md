@@ -34,6 +34,9 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   Until now it stayed in D0 even with the GPU and the display core down. macOS is asked for it only once both have gone down without an error (needs `-xefbsleep`
   and DC9 in `xeintelfbpower`), and has the device back in D0 before either comes up. It worked in two sleeps on the test laptop, with a maintenance wake in between,
   but its chipset still does not reach SLP_S0, so the GPU is not what holds it back there; nothing gained is known yet.
+- **A boot where XeGfx keeps itself off now shows a picture.** After a start that nobody confirmed, XeGfx declines the next one, but our display driver came up all the same, and on a
+  laptop with a second GPU WindowServer waited for a display pipe that never came: the Mac stayed at the Apple logo (seen twice on the G15). The display driver now declines too, and
+  Apple's basic framebuffer drives the panel for that boot, without brightness keys. The boot after it tries again, as before. Not seen in a boot yet.
 - **Brightness of OLED panels, over the display cable; off by default** (`xeintelfbaux=1`). A panel without a PWM signal had no brightness control and macOS took it for an external
   display. The driver can now set its level over the AUX channel, in Intel's way (nits, up to what the panel's EDID gives for a full screen) or VESA's, whichever the panel has, and tells it
   everything again after a sleep that cut its power. Worked out by @itspavankumar on an ASUS VivoBook with a Samsung OLED (issue 13), who sent the first version; rewritten here so that each write
