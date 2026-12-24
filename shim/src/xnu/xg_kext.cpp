@@ -454,7 +454,6 @@ xg_gt_check(void)
  */
 static bool xg_power_start(IOPCIDevice *gpu);
 static int gPmOn = -1;	/* xegfxpm=1 or 2, or debug.xegfx_pm; -1 until the boot-arg has been read */
-static unsigned int gD3Asked, gD3Back;
 static int
 xg_accel_claim(void)
 {
@@ -519,10 +518,9 @@ XeGfxPower::setPowerState(unsigned long state, IOService *)
 
 	if (state == 0) {
 		if (gPmOn > 0 && xg_i915_pm_suspend(0) == 0 && gPmOn == 2 && xgD3Down(gpu, XG_D3_GPU, XG_D3_SCREEN))
-			gD3Asked++;
+			IOLog("XeGfx: sleep: the GPU and the display are down, PCI function to D3\n");
 	} else {
-		if (xgD3Up(gpu, XG_D3_GPU))
-			gD3Back++;
+		xgD3Up(gpu, XG_D3_GPU);
 		xg_i915_pm_resume();	/* also when it has been turned off meanwhile */
 	}
 	return kIOPMAckImplied;
@@ -1346,11 +1344,9 @@ xegfx_pm_test_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 static int
 xegfx_pm_info_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
-	char b[448];
+	char b[384];
 
-	xg_i915_pm_info(b, 384);
-	size_t n = strlen(b);
-	snprintf(b + n, sizeof(b) - n, " | D3 asked %u back %u", gD3Asked, gD3Back);
+	xg_i915_pm_info(b, sizeof(b));
 	return SYSCTL_OUT(req, b, strlen(b) + 1);
 }
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_pm, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, xegfx_pm_sysctl, "I",

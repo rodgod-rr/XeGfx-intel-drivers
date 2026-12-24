@@ -1617,7 +1617,8 @@ public:
         if (down && fR && (fPower & XIFB_PW_PANEL)) panelSet(true);
         if (ord == 0 && fR && fPanelOff && (fPower & XIFB_PW_REFCLK)) refclkSet(true);
         // nothing here touches the registers from now on: XeGfx may have asked for the PCI function in D3 (xegfxpm=2)
-        if (ord == 0 && fDc9On && !fDc9Err) xgD3Down(OSDynamicCast(IOPCIDevice, getProvider()), XG_D3_SCREEN, XG_D3_GPU);
+        if (ord == 0 && fDc9On && !fDc9Err && xgD3Down(OSDynamicCast(IOPCIDevice, getProvider()), XG_D3_SCREEN, XG_D3_GPU))
+            XIFBLOG("power: the GPU and the display are down, PCI function to D3");
         if (up && away && fPanelOff && (fPower & XIFB_PW_DC) && fPowerLock) {   // panelUp() would have allowed them again
             IOLockLock(fPowerLock); dcSet(fPower & XIFB_PW_DC6 ? 2 : 1); IOLockUnlock(fPowerLock);
         }

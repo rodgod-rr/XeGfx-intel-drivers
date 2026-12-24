@@ -20,11 +20,12 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   `debug.xegfx_pm_test` does the whole way while awake (2: with the GPU reset in between), `debug.xegfx_pm_info` tells how it went.
   Run awake on the G15 (UHD, display 12) with a program checking its own sums on the GPU: six times down and up, three of them with the GPU reset in between, 19807 submissions,
   no error and no wrong number or pixel; about 150 ms down (mostly the wait for i915's last reference) and 5 ms up. Then one real sleep (Deep Idle with S0ixStandby and DC9, 261 s): 7 ms down, 4 ms up,
-  PC10 99 %, picture and GPU fine. **Not tried on a machine whose sleep cuts the GPU's power (S3)**, nor with macOS waking by itself for maintenance.
+  PC10 99 %, picture and GPU fine. Later 15 and 6 minutes with macOS waking by itself for maintenance in between, the case that loses the GPU in issue 6: GPU fine, 56 of 56 test images right.
+  **Not tried on a machine whose sleep cuts the GPU's power (S3)**, nor with hibernation.
 - **`xegfxpm=2`: the same, and the GPU's PCI function goes to D3 for the sleep, as Linux leaves it; off by default** (or `debug.xegfx_pm=2` while awake).
   Until now it stayed in D0 even with the GPU and the display core down. macOS is asked for it only once both have gone down without an error (needs `-xefbsleep`
-  and DC9 in `xeintelfbpower`), and has the device back in D0 before either comes up. Meant to find out whether this is what keeps the test laptop's chipset out of SLP_S0.
-  **Checked outside the kernel only; no sleep with it yet.**
+  and DC9 in `xeintelfbpower`), and has the device back in D0 before either comes up. It worked in two sleeps on the test laptop, with a maintenance wake in between,
+  but its chipset still does not reach SLP_S0, so the GPU is not what holds it back there; nothing gained is known yet.
 - **Display 13 (Alder Lake-P, Raptor Lake-P): the panel's linearization table is written whole.** It has 129 entries there and the driver wrote 33, as on display 12,
   so the rest of the curve was whatever the hardware held. Seen when macOS gives the pipe a linearization, that is, with a colour profile that needs one. Found by @rodrigosalesf (issue 14).
 - **The pipe can round and keep precision as Linux sets it; off by default** (`debug.xefb_pipe_misc=1`, or `xeintelfbpipemisc=1` in the boot arguments; display 12 and 13).
