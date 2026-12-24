@@ -7,7 +7,7 @@ D="$ROOT/kexts/XeGfxIntelFB"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 CXX="${CXX:-c++}"
-for N in ddc clock catalog timing_packet eld; do
+for N in ddc clock catalog timing_packet eld extensions; do
     "$CXX" -std=c++17 -Wall -Wextra -Werror -I"$D" "$T/test_$N.cpp" -o "$WORK/test_$N"
     "$WORK/test_$N"
 done

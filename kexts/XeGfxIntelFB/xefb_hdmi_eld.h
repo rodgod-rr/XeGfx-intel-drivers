@@ -10,7 +10,7 @@ constexpr unsigned Words=12,Bytes=Words*4;
 struct Data {uint8_t bytes[Bytes]={};unsigned len=0;};
 inline bool make(const uint8_t *p,unsigned n,Data &e) {
     e=Data{};
-    if(!XeModes::pcm48(p,n)||p[128]!=2)return false;
+    if(!XeModes::pcm48(p,n))return false;
     unsigned mnl=0;
     for(unsigned i=54;i<=108;i+=18){
         if(p[i]||p[i+1]||p[i+2]||p[i+3]!=0xfc||p[i+4])continue;
@@ -23,7 +23,8 @@ inline bool make(const uint8_t *p,unsigned n,Data &e) {
     // The HDMI sink explicitly advertises basic audio or a qualifying SAD.
     // Intentionally offer only the validated LPCM profile for the first test.
     e.bytes[0]=2u<<3;e.bytes[2]=uint8_t((16+mnl+3+3)/4);
-    e.bytes[4]=uint8_t((p[129]<=3?p[129]:3)<<5)|uint8_t(mnl);
+    const unsigned rev=XeModes::ceaRevision(p,n);
+    e.bytes[4]=uint8_t((rev<=3?rev:3)<<5)|uint8_t(mnl);
     e.bytes[5]=1u<<4;e.bytes[7]=1; // stereo front L/R only
     e.bytes[8]=1; // stable physical DDI B
     e.bytes[16]=p[8];e.bytes[17]=p[9];e.bytes[18]=p[10];e.bytes[19]=p[11];

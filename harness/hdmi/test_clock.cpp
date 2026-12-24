@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause
-#include "xefb_hdmi_clock.h"
+#include "xefb_hdmi_clock_diag.h"
 #include <cassert>
 #include <map>
 #include <cstdio>

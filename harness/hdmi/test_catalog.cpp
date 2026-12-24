@@ -17,7 +17,12 @@ static uint64_t check(const char *hex,const char *label){
  printf("%s:",label);
  for(unsigned id=1;id<=XeTiming::Count;++id)if(allowed(mask,id)){const auto &m=XeTiming::get(id);printf(" %ux%u@%u",m.h,m.v,m.millihz);}
  printf("; preferred=%u\n",defaultMode(b,256,mask));
- assert(caps(false,b,256)==(mask&1));b[127]^=1;assert(caps(true,b,256)==0);
+ assert(caps(false,b,256)==(mask&1));
+ // The sanitized real sink with a hypothetical second extension should
+ // keep its original modes even if the existing DDC probe reads only CTA.
+ b[126]=2;unsigned total=0;for(unsigned i=0;i<127;++i)total+=b[i];
+ b[127]=uint8_t(0u-total);assert(caps(true,b,256)==mask);
+ b[127]^=1;assert(caps(true,b,256)==0);
  return mask;
 }
 int main(){

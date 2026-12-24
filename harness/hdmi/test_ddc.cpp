@@ -67,6 +67,10 @@ int main() {
     uint8_t buf[256]={};unsigned n=0;
     Mock ok;assert(edid(ok,2,buf,n)==OK&&n==256&&ok.reads==64&&ok.select==0);
     assert(ok.writes.size()==10 && !ok.held);
+    Mock multi; multi.data[126]=2;
+    unsigned sum=0;for(unsigned i=0;i<127;++i)sum+=multi.data[i];
+    multi.data[127]=uint8_t(0u-sum);
+    assert(edid(multi,2,buf,n)==OK&&n==256&&buf[126]==2&&multi.reads==64&&!multi.held);
     Mock no;no.hpd=0;assert(edid(no,2,buf,n)==NoHPD&&n==0&&no.writes.empty());
     Mock busy;busy.select=1;assert(edid(busy,2,buf,n)==Busy&&busy.writes.empty());
     Mock bad;bad.data[10]=1;assert(edid(bad,2,buf,n)==InvalidEDID&&n==0&&bad.select==0);

@@ -135,6 +135,9 @@ template<class IO> Result block(IO &io,unsigned pin,unsigned offset,uint8_t *p) 
     h=io.read(HPD);
     return h!=~0u && (h&HPDB) ? OK : Removed;
 }
+// The fixed 256-byte caller buffer permits the base plus first extension.
+// Preserve the original advertised count: this is a verified prefix, not
+// a rewritten EDID. E-DDC segment-pointer reads belong to the wired driver.
 template<class IO> Result edid(IO &io,unsigned pin,uint8_t *p,unsigned &n) {
     n=0; Result r=block(io,pin,0,p);
     if(r!=OK) return r;
