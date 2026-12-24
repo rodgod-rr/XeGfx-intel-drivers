@@ -87,6 +87,8 @@ poe_userland() {
   assina_itens "$GB/NVMTLDriverXe.bundle" "$GB"/nvmtl-xe/*.dylib || return 1
   mkdir -p "$GB/nvmtl-xe/aircache" "$GB/nvmtl-xe/spvcache"; chown _windowserver:wheel "$GB/nvmtl-xe/aircache" "$GB/nvmtl-xe/spvcache"
   install -m 755 -o root -g wheel "$A/instalar.sh" "$A/guarda.sh" "$PACOTE/xgprobe" "$PACOTE/mtlprobe" "$PACOTE/mtlbench" "$BASE/"
+  local mux=$A/xegfx-mux; [ -f "$mux" ] || mux=$A/../tools/xegfx-mux   # no zip, ou no repositorio
+  [ ! -f "$mux" ] || [ "$mux" -ef "$BASE/xegfx-mux" ] || install -m 755 -o root -g wheel "$mux" "$BASE/"   # beta: so faz algo com xegfxmux=1
   [ ! -f "$PACOTE/VERSAO" ] || install -m 644 -o root -g wheel "$PACOTE/VERSAO" "$BASE/VERSAO"   # o XeGfx Setup le daqui a versao instalada
 }
 case "$ACAO" in

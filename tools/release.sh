@@ -22,7 +22,7 @@ print('build paths replaced:', n)
 PY
 for k in "$T"/kexts/*.kext "$T/NVMTLDriverXe.bundle" "$T"/nvmtl-xe/*.dylib "$T/mtlprobe" "$T/mtlbench" "$T/xgprobe" $(ls -d "$T"/optional/*.kext 2>/dev/null); do
   codesign -f -s - "$k" 2>/dev/null; codesign --verify --strict "$k"; done
-cp "$R/g15/instalar.sh" "$R/g15/guarda.sh" "$R/g15/g15.xegfx.plist" "$R/tools/report.sh" "$R/NOTICE" "$R/LICENSE" "$R/docs/INSTALL.md" "$T/"
+cp "$R/g15/instalar.sh" "$R/g15/guarda.sh" "$R/g15/g15.xegfx.plist" "$R/tools/report.sh" "$R/tools/xegfx-mux" "$R/NOTICE" "$R/LICENSE" "$R/docs/INSTALL.md" "$T/"
 mkdir "$T/licenses"; cp "$R"/licenses/* "$T/licenses/"
 cp "$R/translator/LICENSE" "$T/licenses/translator-LICENSE.txt"; cp "$R/translator/COPYING" "$T/licenses/translator-COPYING.txt"
 ( cd "$T" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 shasum -a 256 > SHA256SUMS )

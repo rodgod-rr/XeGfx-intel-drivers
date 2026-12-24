@@ -72,23 +72,18 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   as a read: it copied the whole window, waited before each draw, and painted the background twice. Now it looks in the shader for what the result can
   really depend on, copies the window only for a draw that samples it, and leaves out what a later fill hides. A shader it cannot follow is treated as before.
   On a UHD (16 EU, 700 MHz), GPU time for each step of a resize: an empty window from 3.9-4.4 ms to 1.8-2.5, a window full of text from 4.4 to 2.8.
-- **The built-in panel can be let go for the other GPU and taken back, and the display mux moved in between; off by default** (`xegfxmux=1`).
-  XeGfxIntelFB tells macOS that the display is gone, waits for WindowServer to stop drawing to it, and turns the panel, its port and PLL off, or
-  leaves the link on. Coming back it trains the link again, puts back the panel settings the other GPU may have changed, and only then tells macOS.
-  It survives display and system sleep in between, and stays away if the panel does not answer. Another driver can ask for it
-  (`xgMuxSet`, `xgMuxState`); `debug.xefb_mux` tries it by hand.
-  `tools/xegfx-mux nvidia` moves the panel for good: it asks for a number shown on the screen, and without it the panel comes back by itself.
-  If the other GPU shows nothing for 20 seconds with the display on, the panel is taken back. Needs a NullMoth that can take the panel after
-  the start; the released 3.4.1 cannot.
-  The mux moves through the ACPI methods NVIDIA defines (`MXDS`, `MXDM`), found by the kind of output and not by a fixed name. It moves only in hybrid mode,
-  only with the Intel picture stopped, and comes back by itself unless the change is confirmed; before a shutdown it goes back to the Intel GPU.
-  Older laptops where `MXDS` means the opposite are left alone, and the firmware's own GPU setting is only read, never changed.
-  A NullMoth that knows `debug.nvrmfb_mux=2` is asked to wake its GPU first, with the Intel picture still on, and if it then cannot light the panel the mux
-  comes straight back (error 8). The panel's EDID is published for it (`built-in-edid`). That part is tested against a model only: the NullMoth in use does not have the switch.
-  NullMoth 3.4.1 does not light a panel connected after the start, so no picture on the NVIDIA side is expected yet. Run on one laptop
-  (Dell G15 5530): the panel went and came back at the first try in all seven runs, two of them with the display or the whole Mac asleep in between and two with
-  the mux moved to the NVIDIA GPU for 20 s; 120 Hz, self refresh and DC6 were back afterwards. Not tried: an external monitor on the NVIDIA GPU, other laptops.
-  With no screen left, macOS takes about 30 s longer to go to sleep.
+- **Beta: on a laptop with a display mux, the built-in panel can be moved to the NVIDIA GPU and back while macOS runs; off by default** (`xegfxmux=1`).
+  It works on the one laptop it was written on and **needs more testing**, on other laptops above all; 0.3.1 is meant to bring the tests that are missing.
+  `sudo /Library/XeGfx-G15/xegfx-mux nvidia` moves the panel and asks for a number shown on the screen: without it, or if the NVIDIA GPU shows nothing for 20 seconds,
+  the panel comes back by itself. `intel` brings it back, `status` says where it is, and a restart always begins on the Intel GPU.
+  **The NVIDIA side needs a NullMoth that can take the panel after the start** (boot-arg `nvfbmuxpanel=1`). The released 3.4.1 cannot: there the command says so and changes nothing.
+  The mux moves through the ACPI methods NVIDIA defines (`MXDS`, `MXDM`), only in hybrid mode and only with the Intel picture stopped. The firmware's own GPU setting is only read,
+  never changed, and older laptops where `MXDS` means the opposite are left alone.
+  Tested on a Dell G15 5530 with a NullMoth of our own: picture, brightness, 120 Hz, video, screen recording, a game, a TV next to the panel, display sleep, sleep with the lid
+  closed (PC10 99 %), and a restart from the NVIDIA side. Not tested enough: sleep with an external monitor connected, and long use. Not tried: any other laptop.
+  In early versions the picture sometimes froze on the way back to the Intel GPU, and changing the refresh rate freed it; not seen again since self refresh waits for macOS's first frames.
+- **With two GPUs, a window the other GPU drew is no longer shown as it was before.** Its driver keeps what it draws in its own memory, and XeGfx read the older copy: a glass panel
+  could lose its shape once the display was back on the Intel GPU. Now that copy is brought up to date first. Always on, only with another Metal GPU; nothing changes with one.
 - **An app can ask for the Intel GPU by its ID when it opens a video session** (VideoToolbox's preferred and required GPU, for decoding and for encoding).
   Before, asking for a GPU either failed or was ignored. On the G15 a decode session asked for by ID opened on the Intel GPU.
 - **Command-line tools no longer get two different HEVC encoders.** A tool that does not use Metal got Apple's encoder in its first session and the Intel GPU's

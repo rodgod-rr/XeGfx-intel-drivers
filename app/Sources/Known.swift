@@ -15,7 +15,7 @@ func modelName(_ id: String) -> String {
 /// What a boot argument does, for the ones people meet most.
 private let argTexts: [(String, Loc)] = [
     ("-xegfxteste", Loc("Marca a EFI de teste do XeGfx", "Marks the XeGfx test EFI")), ("xegfxboot=", Loc("O XeGfx liga a GPU no boot", "XeGfx starts the GPU at boot")),
-    ("xegfxdual=", Loc("Modo de duas GPUs do XeGfx", "XeGfx dual GPU mode")), ("xegfxmux=", Loc("Painel que troca de GPU (em construção)", "Panel that changes GPU (being built)")), ("xegfxboost=", Loc("Relógio da GPU alto nas animações", "GPU clock kept up during animations")), ("-xegfxnoflip", Loc("Copia cada quadro para o painel", "Copies each frame to the panel")),
+    ("xegfxdual=", Loc("Modo de duas GPUs do XeGfx", "XeGfx dual GPU mode")), ("xegfxmux=", Loc("Painel que troca de GPU (beta)", "Panel that changes GPU (beta)")), ("xegfxboost=", Loc("Relógio da GPU alto nas animações", "GPU clock kept up during animations")), ("-xegfxnoflip", Loc("Copia cada quadro para o painel", "Copies each frame to the panel")),
     ("-xegfxnovp9", Loc("Sem VP9 por hardware", "No hardware VP9")), ("-xeintelfboff", Loc("Painel no vídeo básico da Apple", "Panel on Apple's basic framebuffer")),
     ("xeintelfbpower=", Loc("Economia de energia da tela", "Screen power settings")), ("-xefbsleep", Loc("Registra o repouso da tela", "Logs display sleep")),
     ("hcmode=", Loc("Modo dos núcleos P e E", "P and E core mode")), ("hcpower=", Loc("Modo dos núcleos na bateria e na tomada", "Core mode on battery and on AC")),
