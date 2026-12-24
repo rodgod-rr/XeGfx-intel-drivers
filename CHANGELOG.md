@@ -6,6 +6,14 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 **After updating:** the shaders are compiled again, so the first start and the first use of each app can be slow. This is normal.
 
+- **With another Metal GPU in the machine, the Intel GPU no longer reads old content from a surface the other one drew** (after v0.2.2-beta.1).
+  NullMoth keeps what the NVIDIA GPU draws into a shared surface in that GPU's memory and only marks the surface; its pages get it when the CPU locks it.
+  This driver took the pages as always up to date, so a glass panel that an app first drew on the NVIDIA GPU came out without its shape after the display was back
+  on the Intel GPU, and an old copy could come back over a newer Intel drawing. Now a surface the other GPU has held is brought up to date once per change before it is
+  read or written, after waiting up to 10 ms for the other GPU to finish. With two processes, one on each GPU, 400 wrong reads in 400 became 1 or 2, mostly
+  the first one while the NVIDIA GPU was waking. Nothing changes with one GPU. Bench only: not checked yet with a real display switch.
+- **A confirmed native start is now written to NVRAM as zero, and at once** (after v0.2.2-beta.1). It was deleted before, and a deletion only reaches the chip with a clean
+  shutdown: after a power cut the next boot could leave the driver off, without Metal.
 - **App windows cost the GPU about half as much while they are resized; off by default** (bit 256 of the second number in `xe-live`).
   Core Animation's shaders declare the window they draw into as something they also read, and mostly never read it. The driver took the declaration
   as a read: it copied the whole window, waited before each draw, and painted the background twice. Now it looks in the shader for what the result can
@@ -39,8 +47,9 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 - **DC9 during system sleep on Alder/Raptor Lake-P, U, H and N (display 13), for testing; off by default** ([#9](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/9)).
   A Latitude 7430 (`46a8`) sleeps with the panel off but stops at PC8, as the test laptop did while its display had no DC state to enter. DC9 was limited
   to display 12; display 13 now has its own sequence, in i915's order: four DBUF slices, the CDCLK PLL, then the wells of pipes D to A, 2 and 1, and
-  back. It needs `debug.xefb_power` 229376 (panel off, reference clock, DC9). It does nothing in a sleep where another pipe runs. Checked only against a
-  model of the registers (`g15/teste_dc13.cpp`): **the screen may stay black after waking.** The first report (`46a6`, issue 6) says nothing about DC9: system sleep fails on that laptop without it too, with the same error. Display 12 is unchanged.
+  back. It needs `debug.xefb_power` 229376 (panel off, reference clock, DC9). It does nothing in a sleep where another pipe runs. **It works on a Latitude 7430**
+  (`46a8`, on battery): in two sleeps of 10 minutes the package was in PC10 for 98 and 99 % of the time, the chipset reached SLP_S0 for almost all of it, and the picture came back both times. Not tried there: a whole night, AC power,
+  external screens. On `46a6` (issue 6) it has not run yet. Display 12 is unchanged.
 - **A kernel's writes to a shared surface no longer get lost.** When an app read a surface first and a compute kernel wrote it through a new texture within
   1.5 s (or at once, when the first texture was still alive), the write went nowhere. The texture kept for the next frame, new since v0.2.1-2, made it
   likely, so **v0.2.2-beta.1 has this fault**; `xe-live` without bit 2097152 avoids most of it there. Found by reading the code; `g15/medir/guardar.m` shows it (10 of 14 cases before, none now).
