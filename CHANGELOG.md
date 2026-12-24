@@ -17,7 +17,8 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 - **Faster copies, by a small compute program; off by default** (second number in `xe-live`, every process, read when it starts, by WindowServer at any time: 2048 for buffer to buffer, 4096 for
   a tiled image to a window's memory or to a buffer). Mesa makes these copies by drawing into linear memory, which this GPU does slowly. On a UHD (16 EU) at 1450 MHz: 64 KB
   from 19.6 to 9.9 us, 16 MB and up from 11 to 23 GB/s; a full-screen window drawn once and shown, 1920x1080, from 2.55 to 1.72 ms, one of 1336x851 from 1.43 to 0.97.
-  Below 4 KB or 200x150 the old way stays. Every byte compared with the old way in 50 windows, 11 buffer copies and 126 copies asked by an app. Bench only.
+  Below 4 KB or 200x150 the old way stays. Every byte compared with the old way in 50 windows, 11 buffer copies and 126 copies asked by an app.
+  In real use the gain does not show: on the same G15 and the same start, leaving full screen went from 111 to 114 frames/s, and entering it and a window that grows or shrinks stayed the same.
 - **An app's own window drawn in tiles first, as WindowServer's already is; off by default** (8192 of the same number). It pays with 4096 on:
   with both and the barriers below, a window of 1339x851 drawn once takes 0.84 ms of GPU instead of 1.61, one of 641x403 0.22 instead of 0.39.
 - **Lighter barriers in Mesa; off by default** (16384 of the same number). A barrier no longer throws away the shaders' cache and the table of the colour compression, which only change
