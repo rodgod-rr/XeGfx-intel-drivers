@@ -6,6 +6,9 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 **After updating:** the shaders are compiled again, so the first start and the first use of each app can be slow. This is normal.
 
+- **The first drawing of each app after a restart no longer stalls for half a second.** The driver keeps the checksum of each Metal library so as not to read it whole again, but the note held the
+  disk's number, which macOS gives anew at each boot. Every app then summed QuartzCore's 160 MB again: 0.47 to 0.74 s in the first window animation, against 0.02 with the note. It now holds the
+  volume's UUID. Tried on the bench with a volume that came back under another number: 474 ms before, 124 after. Each app still does it once after this update.
 - **The GPU's clock can follow short loads; off by default** (512 of the second number in `xe-live` for WindowServer, 1024 for the apps; read when each starts).
   An animation at 120 Hz keeps the GPU about half busy at 700 MHz, and its firmware sees no reason to go faster. Mesa has a hint for that, which a mistake
   in Mesa kept from working with i915; it is fixed here. On a UHD (16 EU), a load that took 5.10 ms of every 8.33 takes 2.46, for about 0.4 W more; one of 3.43 ms takes 2.40.

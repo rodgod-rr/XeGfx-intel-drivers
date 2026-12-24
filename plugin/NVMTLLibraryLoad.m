@@ -63,6 +63,9 @@ typedef int (*nvmtl_to_uniform_fn)(const uint8_t *, size_t, uint8_t **, size_t *
 static nvmtl_to_uniform_fn xlate_to_uniform;   /* the table of an unlowered module moved to a Uniform block */
 static nvmtl_translate_fn xlate;
 #include "nvmtl_spvcache_name.h"
+#include <sys/attr.h>
+#include <sys/mount.h>
+#include <unistd.h>
 #include "nvmtl_pretranslate.h"
 #include "nvmtl_cache_file.h"
 int nvmtl_vk_lost(void);
@@ -1584,6 +1587,14 @@ int nvmtl_stat_same(const struct stat *a, const struct stat *b) {
            a->st_mtimespec.tv_sec == b->st_mtimespec.tv_sec && a->st_mtimespec.tv_nsec == b->st_mtimespec.tv_nsec &&
            a->st_ctimespec.tv_sec == b->st_ctimespec.tv_sec && a->st_ctimespec.tv_nsec == b->st_ctimespec.tv_nsec;
 }
+// The volume's UUID, folded. The record used to keep st_dev, and macOS numbers its disks anew at each boot: every app then
+// hashed QuartzCore's 160 MB library again, 0.5 to 0.7 s, the first time it drew after a restart. st_dev where the UUID cannot be read.
+static uint64_t nvmtl_volume_id(const char *path, uint64_t dev) {
+    struct statfs v; struct { uint32_t len; uint64_t id[2]; } __attribute__((packed)) o = {0};
+    struct attrlist a = { .bitmapcount = ATTR_BIT_MAP_COUNT, .volattr = ATTR_VOL_INFO | ATTR_VOL_UUID };
+    if (statfs(path, &v) != 0 || getattrlist(v.f_mntonname, &a, &o, sizeof o, 0) != 0 || o.len < sizeof o || !(o.id[0] | o.id[1])) return dev;
+    return o.id[0] ^ (o.id[1] << 1 | o.id[1] >> 63);
+}
 NSData *nvmtl_libkey_for_file(NSString *path, NSData *lib, const struct stat *before) {
     if (!path.length || !lib.length || getenv("NVMTL_NO_LIBMEMO")) return nil;
     const int weak = getenv("NVMTL_LIBMEMO_WEAK_TEST") != NULL, noct = weak || getenv("NVMTL_LIBMEMO_NOCTIME_TEST") != NULL;
@@ -1595,11 +1606,11 @@ NSData *nvmtl_libkey_for_file(NSString *path, NSData *lib, const struct stat *be
     char name[48]; snprintf(name, sizeof name, "lk1-%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x.bin",
                             ph[0], ph[1], ph[2], ph[3], ph[4], ph[5], ph[6], ph[7], ph[8], ph[9], ph[10], ph[11]);
     NSString *rp = [nvmtl_aircache_dir() stringByAppendingPathComponent:@(name)];
-    uint8_t edge[32]; nvmtl_lk1_edge(lib, edge);
+    uint8_t edge[32]; nvmtl_lk1_edge(lib, edge); const uint64_t vol = nvmtl_volume_id(pp, (uint64_t)now.st_dev);
     nvmtl_lk1_rec r; NSData *rd = [NSData dataWithContentsOfFile:rp];
     if (rd.length == sizeof r) {
         memcpy(&r, rd.bytes, sizeof r);
-        const int stat_eq = !memcmp(r.magic, "NVLK1\0\0\0", 8) && r.dev == (uint64_t)now.st_dev && r.ino == (uint64_t)now.st_ino &&
+        const int stat_eq = !memcmp(r.magic, "NVLK1\0\0\0", 8) && r.dev == vol && r.ino == (uint64_t)now.st_ino &&
             r.size == (uint64_t)now.st_size && r.mts == now.st_mtimespec.tv_sec &&
             (weak || r.mtn == now.st_mtimespec.tv_nsec) && (noct || (r.cts == now.st_ctimespec.tv_sec && r.ctn == now.st_ctimespec.tv_nsec));
         if (stat_eq && weak) {
@@ -1620,7 +1631,7 @@ NSData *nvmtl_libkey_for_file(NSString *path, NSData *lib, const struct stat *be
     atomic_fetch_add(&gLkMiss, 1);
     NSData *key = nvmtl_lib_sha256(lib);
     memset(&r, 0, sizeof r); memcpy(r.magic, "NVLK1\0\0\0", 8);
-    r.dev = (uint64_t)now.st_dev; r.ino = (uint64_t)now.st_ino; r.size = (uint64_t)now.st_size;
+    r.dev = vol; r.ino = (uint64_t)now.st_ino; r.size = (uint64_t)now.st_size;
     r.mts = now.st_mtimespec.tv_sec; r.mtn = now.st_mtimespec.tv_nsec; r.cts = now.st_ctimespec.tv_sec; r.ctn = now.st_ctimespec.tv_nsec;
     memcpy(r.edge, edge, sizeof edge); memcpy(r.key, key.bytes, sizeof r.key);
     [[NSFileManager defaultManager] createDirectoryAtPath:nvmtl_aircache_dir() withIntermediateDirectories:YES attributes:nil error:nil];
