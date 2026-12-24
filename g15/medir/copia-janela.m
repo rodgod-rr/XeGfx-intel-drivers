@@ -1,0 +1,47 @@
+// Levar uma imagem comum ate uma janela (IOSurface linear), e copiar buffers: pela copia do Metal (o Mesa desenha) ou por um programa de calculo.
+//   clang -fobjc-arc -O2 -framework Metal -framework Foundation -framework IOSurface g15/medir/copia-janela.m -o out/copia-janela
+//   . <xegfx-build>/out-dev/mesa-teste/env.sh; force_guc_low_latency=true out/copia-janela
+#import <Metal/Metal.h>
+#import <IOSurface/IOSurface.h>
+#include <dlfcn.h>
+static id<MTLDevice> D; static id<MTLCommandQueue> Q; static id<MTLComputePipelineState> PI, PB, P4, P4U;
+static NSString *const S = @"#include <metal_stdlib>\nusing namespace metal;"
+ "kernel void ci(texture2d<float,access::read> a[[texture(0)]],texture2d<float,access::write> b[[texture(1)]],constant uint2&o[[buffer(0)]],uint2 p[[thread_position_in_grid]]){b.write(a.read(p+o),p+o);}"
+ "kernel void c4(texture2d<float,access::read> a[[texture(0)]],device uint4*b[[buffer(1)]],constant uint&l[[buffer(0)]],uint2 p[[thread_position_in_grid]]){uint2 q=uint2(p.x*4,p.y);"
+ "b[p.y*l+p.x]=uint4(pack_float_to_unorm4x8(a.read(q).bgra),pack_float_to_unorm4x8(a.read(q+uint2(1,0)).bgra),pack_float_to_unorm4x8(a.read(q+uint2(2,0)).bgra),pack_float_to_unorm4x8(a.read(q+uint2(3,0)).bgra));}"
+ "kernel void c4u(texture2d<uint,access::read> a[[texture(0)]],device uint4*b[[buffer(1)]],constant uint&l[[buffer(0)]],uint2 p[[thread_position_in_grid]]){uint2 q=uint2(p.x*4,p.y);"
+ "b[p.y*l+p.x]=uint4(a.read(q).x,a.read(q+uint2(1,0)).x,a.read(q+uint2(2,0)).x,a.read(q+uint2(3,0)).x);}"
+ "kernel void cb(device const uint4*a[[buffer(0)]],device uint4*b[[buffer(1)]],uint p[[thread_position_in_grid]]){b[p]=a[p];}";
+static int cmp(const void *a, const void *b) { double x = *(double *)a, y = *(double *)b; return (x > y) - (x < y); }
+static double mede(int rep, int n, void (^f)(id<MTLCommandBuffer>)) { double t[64]; for (int i = 0; i < n; i++) @autoreleasepool { id<MTLCommandBuffer> cb = [Q commandBuffer]; for (int k = 0; k < rep; k++) f(cb);
+    [cb commit]; [cb waitUntilCompleted]; if (cb.status != MTLCommandBufferStatusCompleted) { puts("ERRO"); exit(1); } t[i] = (cb.GPUEndTime - cb.GPUStartTime) * 1e6 / rep; } qsort(t, n, 8, cmp); return t[n / 4]; }
+static uint64_t soma(const uint8_t *p, size_t l, size_t w, size_t h) { uint64_t s = 1469598103934665603ull; for (size_t y = 0; y < h; y++) for (size_t x = 0; x < w; x += 4) s = (s ^ *(const uint32_t *)(p + y * l + x)) * 1099511628211ull; return s; }
+int main(void) { @autoreleasepool { const char *pl = getenv("PLUGIN"); if (pl && !dlopen(pl, RTLD_NOW | RTLD_GLOBAL)) return puts(dlerror()), 1;
+    for (id<MTLDevice> d in MTLCopyAllDevices()) if ([d.name containsString:@"Intel"]) D = d; if (!D) return puts("sem Intel"), 1; Q = [D newCommandQueue]; NSError *er = nil;
+    id<MTLLibrary> l = [D newLibraryWithSource:S options:nil error:&er]; if (!l) return puts(er.description.UTF8String), 1;
+    PI = [D newComputePipelineStateWithFunction:[l newFunctionWithName:@"ci"] error:&er]; PB = [D newComputePipelineStateWithFunction:[l newFunctionWithName:@"cb"] error:&er]; P4 = [D newComputePipelineStateWithFunction:[l newFunctionWithName:@"c4"] error:&er]; P4U = [D newComputePipelineStateWithFunction:[l newFunctionWithName:@"c4u"] error:&er]; if (!PI || !PB || !P4 || !P4U) return puts(er.description.UTF8String), 1;
+    const int T[][2] = {{1920,1080},{1339,851},{640,400},{200,150},{64,64}}; int ruim = 0;
+    for (int k = 0; k < 5; k++) { const int w = T[k][0], h = T[k][1]; MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:w height:h mipmapped:NO];
+        d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead; d.storageMode = MTLStorageModePrivate; id<MTLTexture> a = [D newTextureWithDescriptor:d];
+        id<MTLBuffer> b = [D newBufferWithLength:w * 4 * h options:MTLResourceStorageModeShared]; for (int i = 0; i < w * h; i++) ((uint32_t *)b.contents)[i] = (uint32_t)i * 2654435761u;
+        id<MTLCommandBuffer> cb = [Q commandBuffer]; id<MTLBlitCommandEncoder> e = [cb blitCommandEncoder]; [e copyFromBuffer:b sourceOffset:0 sourceBytesPerRow:w * 4 sourceBytesPerImage:w * 4 * h sourceSize:MTLSizeMake(w, h, 1) toTexture:a destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)]; [e endEncoding]; [cb commit]; [cb waitUntilCompleted];
+        uint64_t so[2]; double us[2]; for (int m = 0; m < 2; m++) { IOSurfaceRef s = IOSurfaceCreate((__bridge CFDictionaryRef)@{ @"IOSurfaceWidth": @(w), @"IOSurfaceHeight": @(h), @"IOSurfaceBytesPerElement": @4, @"IOSurfacePixelFormat": @((unsigned)'BGRA') });
+            d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite; d.storageMode = MTLStorageModeManaged; id<MTLTexture> j = [D newTextureWithDescriptor:d iosurface:s plane:0];
+            us[m] = mede(w > 1000 ? 4 : 16, 24, ^(id<MTLCommandBuffer> c) { if (!m) { id<MTLBlitCommandEncoder> e = [c blitCommandEncoder]; [e copyFromTexture:a sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1) toTexture:j destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)]; [e endEncoding]; }
+                else { id<MTLComputeCommandEncoder> e = [c computeCommandEncoder]; const uint32_t o[2] = {0, 0}; [e setComputePipelineState:PI]; [e setTexture:a atIndex:0]; [e setTexture:j atIndex:1]; [e setBytes:o length:8 atIndex:0]; [e dispatchThreads:MTLSizeMake(w, h, 1) threadsPerThreadgroup:MTLSizeMake(16, 8, 1)]; [e endEncoding]; } });
+            IOSurfaceLock(s, kIOSurfaceLockReadOnly, 0); so[m] = soma(IOSurfaceGetBaseAddress(s), IOSurfaceGetBytesPerRow(s), w * 4, h); IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, 0); CFRelease(s); }
+        printf("imagem %4dx%-4d copia do Metal %7.0f us (%.2f ns/px)  calculo %7.0f us (%.2f ns/px)  %s\n", w, h, us[0], us[0] * 1e3 / (w * h), us[1], us[1] * 1e3 / (w * h), so[0] == so[1] ? "iguais" : "DIFERENTES"); ruim |= so[0] != so[1]; }
+    // a mesma memoria linear vista como buffer: 4 pixels por gravacao
+    for (int k = 0; k < 4; k++) { const int w = T[k][0] & ~3, h = T[k][1]; MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:w height:h mipmapped:NO];
+        d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead; d.storageMode = MTLStorageModePrivate; id<MTLTexture> a = [D newTextureWithDescriptor:d]; d.pixelFormat = MTLPixelFormatR32Uint; id<MTLTexture> au = [D newTextureWithDescriptor:d];
+        id<MTLBuffer> b = [D newBufferWithLength:w * 4 * h options:MTLResourceStorageModeShared], z[3]; for (int i = 0; i < w * h; i++) ((uint32_t *)b.contents)[i] = (uint32_t)i * 2654435761u; double us[3];
+        id<MTLCommandBuffer> cb = [Q commandBuffer]; id<MTLBlitCommandEncoder> e = [cb blitCommandEncoder]; for (id<MTLTexture> t in @[a, au]) [e copyFromBuffer:b sourceOffset:0 sourceBytesPerRow:w * 4 sourceBytesPerImage:w * 4 * h sourceSize:MTLSizeMake(w, h, 1) toTexture:t destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)]; [e endEncoding]; [cb commit]; [cb waitUntilCompleted];
+        for (int m = 0; m < 3; m++) { id<MTLBuffer> o = z[m] = [D newBufferWithLength:w * 4 * h options:MTLResourceStorageModeShared]; us[m] = mede(w > 1000 ? 4 : 16, 24, ^(id<MTLCommandBuffer> c) { if (!m) { id<MTLBlitCommandEncoder> e = [c blitCommandEncoder]; [e copyFromTexture:a sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1) toBuffer:o destinationOffset:0 destinationBytesPerRow:w * 4 destinationBytesPerImage:w * 4 * h]; [e endEncoding]; }
+            else { id<MTLComputeCommandEncoder> e = [c computeCommandEncoder]; const uint32_t l = w / 4; [e setComputePipelineState:m == 1 ? P4 : P4U]; [e setTexture:m == 1 ? a : au atIndex:0]; [e setBytes:&l length:4 atIndex:0]; [e setBuffer:o offset:0 atIndex:1]; [e dispatchThreads:MTLSizeMake(l, h, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)]; [e endEncoding]; } }); }
+        const int ok = !memcmp(z[0].contents, b.contents, w * 4 * h) && !memcmp(z[1].contents, b.contents, w * 4 * h) && !memcmp(z[2].contents, b.contents, w * 4 * h); ruim |= !ok;
+        printf("imagem %4dx%-4d -> memoria linear: Metal %6.0f us (%.2f ns/px)  4 px por vez %6.0f us (%.2f)  idem, R32 %6.0f us (%.2f)  %s\n", w, h, us[0], us[0] * 1e3 / (w * h), us[1], us[1] * 1e3 / (w * h), us[2], us[2] * 1e3 / (w * h), ok ? "iguais" : "DIFERENTES"); }
+    for (size_t n = 4096; n <= 64 << 20; n *= 4) { id<MTLBuffer> a = [D newBufferWithLength:n options:MTLResourceStorageModePrivate], b = [D newBufferWithLength:n options:MTLResourceStorageModePrivate]; double us[2]; const int r = n < 1 << 20 ? 32 : 4;
+        for (int m = 0; m < 2; m++) us[m] = mede(r, 16, ^(id<MTLCommandBuffer> c) { if (!m) { id<MTLBlitCommandEncoder> e = [c blitCommandEncoder]; [e copyFromBuffer:a sourceOffset:0 toBuffer:b destinationOffset:0 size:n]; [e endEncoding]; }
+            else { id<MTLComputeCommandEncoder> e = [c computeCommandEncoder]; [e setComputePipelineState:PB]; [e setBuffer:a offset:0 atIndex:0]; [e setBuffer:b offset:0 atIndex:1]; [e dispatchThreads:MTLSizeMake(n / 16, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)]; [e endEncoding]; } });
+        printf("buffer %6zu KB   copia do Metal %8.1f us (%5.1f GB/s)  calculo %8.1f us (%5.1f GB/s)\n", n >> 10, us[0], n / us[0] / 1e3, us[1], n / us[1] / 1e3); }
+    return ruim; } }
