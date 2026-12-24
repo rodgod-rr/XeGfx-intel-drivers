@@ -208,6 +208,17 @@ int main()
     { H h = fresh(); bool c = trip(h); h.asks = 1; xifbMuxSettle(h, h.m); c &= !h.selfOns && !h.framesAsked; h.asks = 0; c &= trip(h); xifbMuxSettle(h, h.m); h.here(); end("asked away again at once: it does not wait", h, c && h.selfNow); }
     { H h = fresh(); h.sticks = 9; h.askedInLook = true; bool c = trip(h); xifbMuxSettle(h, h.m); end("asked away while looking: it stops looking", h, c && h.waits == 1 && !h.m.stuck); }
     { H h = fresh(); bool c = !xifbMuxGo(h, h.m, XIFB_MUX_OFF); h.isLate = true; xifbMuxSettle(h, h.m); end("not while the panel is away", h, c && !h.framesAsked && !h.selfOns); }
+    // the machine slept with the panel over there (shows at `lights` ms after the wake)
+    struct W { bool want = true, on = true, moved = true; int says = 0; unsigned t = 0, lights = ~0u, quits = ~0u, sleeps = ~0u, n = 0;
+        bool asked() { return want && t < quits; } bool powered() { return on && t < sleeps; } int shows() { n++; return says < 0 ? says : t >= lights; } void wait(uint32_t ms) { t += ms; } };
+    { H h = fresh(); XifbMux m; m.state = XIFB_MUX_AWAY; m.moved = true; bool c = true;
+      { W w; w.lights = 0; c &= xifbMuxWatch(w, m) && !w.t; } { W w; w.lights = 6000; c &= xifbMuxWatch(w, m) && w.t == 6000; }
+      end("after a sleep: the other GPU lights the panel, it stays there", h, c); c = true;
+      { W w; c &= !xifbMuxWatch(w, m) && w.t == XIFB_MUX_WATCH_MS; } end("it does not: taken back", h, c); c = true;
+      { W w; w.says = -1; c &= xifbMuxWatch(w, m) && !w.t; } end("a driver that cannot tell is left alone", h, c); c = true;
+      { W w; w.quits = 1000; c &= xifbMuxWatch(w, m) && w.t == 1000; } { W w; w.quits = XIFB_MUX_WATCH_MS; c &= xifbMuxWatch(w, m); } end("asked back meanwhile: that decides", h, c); c = true;
+      { W w; w.sleeps = 500; c &= xifbMuxWatch(w, m) && w.t == 500; } { W w; w.sleeps = XIFB_MUX_WATCH_MS; c &= xifbMuxWatch(w, m); } end("asleep again: the next wake looks", h, c); c = true;
+      { W w; m.moved = false; c &= xifbMuxWatch(w, m) && !w.n; m.moved = true; m.state = XIFB_MUX_HERE; c &= xifbMuxWatch(w, m) && !w.n; } end("here, or moved by somebody else: not asked", h, c); }
     { const uint32_t idle = 0x04010001, sr = 0xc4010010; H h = fresh();
       bool c = xifbMuxSinkAlone(2, idle, idle) && !xifbMuxSinkAlone(2, sr, idle) && !xifbMuxSinkAlone(2, idle, sr) && !xifbMuxSinkAlone(0, idle, idle) && !xifbMuxSinkAlone(4, idle, idle) && xifbMuxSinkAlone(0xa, idle, idle);
       c &= xifbMuxSinkError(7, 0) && xifbMuxSinkError(0, 1) && xifbMuxSinkError(2, 2) && xifbMuxSinkError(2, 4) && !xifbMuxSinkError(2, 0) && !xifbMuxSinkError(0, 8) && !xifbMuxSinkError(3, 0);

@@ -1109,7 +1109,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     // What xifb_mux.h asks for. One thread call does everything, so two requests never overlap; fMuxLock keeps display sleep
     // and wake out of the parts that touch the panel.
     IOLock *fMuxLock = nullptr; thread_call_t fMuxCall = nullptr, fMuxBackCall = nullptr;
-    volatile uint8_t fMuxWant = 0; bool fMuxTimed = false;            // the mode asked for, 0 for "here"; comes back by itself
+    volatile uint8_t fMuxWant = 0; volatile bool fMuxWoke = false; bool fMuxTimed = false;            // the mode asked for, 0 for "here"; comes back by itself
     struct { IOFBInterruptProc proc; OSObject *target; void *ref; } fConn = {};
     volatile uint32_t fMuxAsked = 0; uint64_t fFlipAsk = 0, fMuxHereAt = 0; uint32_t fMuxTold = 0;
     struct MuxIo {
@@ -1178,6 +1178,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         // a NullMoth with this sysctl lights the built-in panel (0) or lets it go (1), and one that also knows 2 (get ready)
         // returns only when that is done, or could not be; others are not told
         bool tellNv(int v) { return !sysctlbyname("debug.nvrmfb_mux", nullptr, nullptr, &v, sizeof v); }
+        int shows() { int v = -1; size_t n = sizeof v; return sysctlbyname("debug.nvrmfb_panel_lit", &v, &n, nullptr, 0) ? -1 : v; }
         bool prepare() { return tellNv(2); }
         bool other(bool takes) { return tellNv(takes ? 0 : 1); }
     };
@@ -1213,6 +1214,11 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
             else if (me->muxComesBack()) me->muxTimer(gMuxBackS);
         } else if (want && m.state == XIFB_MUX_AWAY && m.moved && io.side() == XIFB_MUX_IGPU) {
             XIFBLOG("mux: the firmware moved it back");              // looked at after each wake
+            me->fMuxWant = 0;
+        } else if (want && m.state == XIFB_MUX_AWAY && m.moved && me->fMuxWoke) {
+            me->fMuxWoke = false;
+            if (xifbMuxWatch(io, m)) { if (me->fMuxWoke || !me->fMuxWant) thread_call_enter(me->fMuxCall); return; }
+            XIFBLOG("mux: the other GPU did not light the panel within %u ms of the wake: taken back", XIFB_MUX_WATCH_MS);
             me->fMuxWant = 0;
         } else if (!want && m.state == XIFB_MUX_AWAY) {
             thread_call_cancel(me->fMuxBackCall);
@@ -1605,6 +1611,7 @@ public:
             IOLockLock(fPowerLock); dcSet(fPower & XIFB_PW_DC6 ? 2 : 1); IOLockUnlock(fPowerLock);
         }
         if (fMuxLock) IOLockUnlock(fMuxLock);
+        if (up && away) fMuxWoke = true;
         if (up && (away || fPsrLate) && fMuxCall) thread_call_enter(fMuxCall);   // asked back while asleep, the firmware moved the mux, or self refresh still to come
         return r;
     }

@@ -129,6 +129,19 @@ template <class H> int xifbMuxReturn(H &h, XifbMux &m)
     return xifbMuxBack(h, m);
 }
 
+// The machine or the display slept with the panel on the other GPU: if its driver cannot light it again, nobody shows anything, so
+// the panel is taken back. False: do that. H also has: shows(): 1 the panel is lit over there, 0 it is not (yet), below 0 that driver
+// cannot tell. asked() is here: still wanted over there.
+static constexpr uint32_t XIFB_MUX_WATCH_MS = 20000, XIFB_MUX_WATCH_STEP_MS = 250;
+template <class H> bool xifbMuxWatch(H &h, XifbMux &m)
+{
+    for (uint32_t t = 0; t < XIFB_MUX_WATCH_MS; t += XIFB_MUX_WATCH_STEP_MS) {
+        if (!h.asked() || m.state != XIFB_MUX_AWAY || !m.moved || !h.powered()) return true;   // over, or asleep again: the next wake looks
+        if (h.shows()) return true;
+        h.wait(XIFB_MUX_WATCH_STEP_MS);
+    }
+    return !h.asked() || !h.powered();
+}
 // Self refresh after the way back. The panel then shows a frame it keeps itself, so it must not be allowed one before macOS has
 // drawn: up() leaves it off (late()), and it is turned on here, after the first frames. For the next seconds the panel is
 // asked whether it is stuck on its own frame while ours go by; once: off and on again, twice: it stays off, a picture that
