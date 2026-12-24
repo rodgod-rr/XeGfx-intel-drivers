@@ -14,7 +14,8 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   a tiled image to a window's memory or to a buffer). Mesa makes these copies by drawing into linear memory, which this GPU does slowly. On a UHD (16 EU) at 1450 MHz: 64 KB
   from 19.6 to 9.9 us, 16 MB and up from 11 to 23 GB/s; a full-screen window drawn once and shown, 1920x1080, from 2.55 to 1.72 ms, one of 1336x851 from 1.43 to 0.97.
   Below 4 KB or 200x150 the old way stays. Every byte compared with the old way in 50 windows, 11 buffer copies and 126 copies asked by an app. Bench only.
-- **An app's own window drawn in tiles first, as WindowServer's already is; off by default** (8192 of the same number). It pays with 4096 on.
+- **An app's own window drawn in tiles first, as WindowServer's already is; off by default** (8192 of the same number). It pays with 4096 on:
+  with both and the barriers below, a window of 1339x851 drawn once takes 0.84 ms of GPU instead of 1.61, one of 641x403 0.22 instead of 0.39.
 - **Lighter barriers in Mesa; off by default** (16384 of the same number). A barrier no longer throws away the shaders' cache and the table of the colour compression, which only change
   between submits. Mesa did the same after our version. 1 % less GPU time in a scene like the desktop's (6.70 to 6.63 ms).
 - **Four fixes in Mesa.** Three come from Mesa itself after our version: drawing to new targets with the same shader could keep the old map of outputs; shaders that need
