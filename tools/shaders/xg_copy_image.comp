@@ -1,0 +1,27 @@
+// A tiled 32-bit image into linear memory, 4 pixels a write. Built into plugin/xg_copy_spv.h by tools/shaders/build.sh.
+// The memory is a storage buffer and not an address: Mesa gives a buffer over a surface's pages the cache rule of the surface (nothing
+// left in the last level cache, which the display does not read), and an address would get the rule of ordinary memory.
+#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(constant_id = 0) const uint ORDER = 0u;   // 0 BGRA8, 1 RGBA8, 2 A2B10G10R10, 3 A2R10G10B10
+layout(set = 0, binding = 0) uniform texture2D t;
+layout(set = 0, binding = 1, std430) writeonly buffer B { uvec4 b[]; };
+layout(set = 0, binding = 1, std430) writeonly buffer B1 { uint b1[]; };
+layout(push_constant) uniform P { ivec4 r; ivec2 d; uint pitch; };   // x0 y0 x1 y1 in the memory, what to add for the image, the pitch in 16 bytes
+uint px(int x, int y)
+{
+    const vec4 c = texelFetch(t, ivec2(x, y) + d, 0);
+    if (ORDER == 0u) return packUnorm4x8(c.bgra);
+    if (ORDER == 1u) return packUnorm4x8(c);
+    const uvec4 u = uvec4(round(clamp(c, 0.0, 1.0) * vec4(1023.0, 1023.0, 1023.0, 3.0)));
+    return ORDER == 2u ? u.r | u.g << 10 | u.b << 20 | u.a << 30 : u.b | u.g << 10 | u.r << 20 | u.a << 30;
+}
+void main()
+{
+    const int q = (r.x >> 2) + int(gl_GlobalInvocationID.x), x = q * 4, y = r.y + int(gl_GlobalInvocationID.y);
+    if (y >= r.w || x >= r.z) return;
+    const uint at = uint(y) * pitch + uint(q);
+    if (x >= r.x && x + 4 <= r.z) b[at] = uvec4(px(x, y), px(x + 1, y), px(x + 2, y), px(x + 3, y));
+    else for (int k = 0; k < 4; k++) if (x + k >= r.x && x + k < r.z) b1[at * 4u + uint(k)] = px(x + k, y);
+}

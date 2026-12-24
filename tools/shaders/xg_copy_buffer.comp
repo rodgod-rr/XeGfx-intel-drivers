@@ -1,0 +1,14 @@
+// Buffer to buffer, 16 bytes a thread and the last words one by one. Built into plugin/xg_copy_spv.h by tools/shaders/build.sh.
+#version 460
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) readonly buffer A { uvec4 a[]; };
+layout(set = 0, binding = 0, std430) readonly buffer A1 { uint a1[]; };
+layout(set = 0, binding = 1, std430) writeonly buffer B { uvec4 b[]; };
+layout(set = 0, binding = 1, std430) writeonly buffer B1 { uint b1[]; };
+layout(push_constant) uniform P { uint whole, words; };   // 16-byte pieces, then the 0 to 3 words after them
+void main()
+{
+    const uint i = gl_GlobalInvocationID.x;
+    if (i < whole) b[i] = a[i];
+    else if (i == whole) for (uint k = 0u; k < words; k++) b1[whole * 4u + k] = a1[whole * 4u + k];
+}

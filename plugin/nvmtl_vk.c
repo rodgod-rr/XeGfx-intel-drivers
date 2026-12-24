@@ -156,6 +156,7 @@ static void (*pxe_unname)(VkDevice, VkDeviceMemory);
 static void *(*pxe_view_bo)(VkImageView);
 static int g_use_check;   // the mode last read is 2
 static _Atomic int g_named_any;   // a list was ever given: retired buffers must be unnamed
+static PFN_vkCmdPushDescriptorSetKHR g_xgc_push;   // <wtl/> xg_copy.h
 static int g_dlss_exts;   // the device was created with the extensions DLSS needs (nvmtl_dlss_device_exts)
 static int g_hz_dynr;   // the device enabled dynamicRendering (hazard-model passes begin with vkCmdBeginRendering)
 static int g_host_query_reset, g_occlusion_precise, g_pt_stats;
@@ -1251,7 +1252,7 @@ static int nvmtl_vk_initialize(void)
                                     "VK_KHR_external_memory_fd",
                                     "VK_EXT_mutable_descriptor_type", "VK_KHR_cooperative_matrix", "VK_EXT_calibrated_timestamps", "VK_EXT_sample_locations", "VK_KHR_pipeline_executable_properties",
                                     "VK_EXT_provoking_vertex", "VK_KHR_vertex_attribute_divisor", "VK_EXT_pipeline_robustness" };
-    const char *exts[20]; uint32_t next = 0; int have[17] = {0};   // 17 wanted + DLSS's three
+    const char *exts[21]; uint32_t next = 0; int have[17] = {0};   // 17 wanted + push descriptors + DLSS's three
     uint32_t na = 0;
     if (pvkEnumerateDeviceExtensionProperties &&
         pvkEnumerateDeviceExtensionProperties(g_pdev, NULL, &na, NULL) == VK_SUCCESS && na) {
@@ -1262,6 +1263,15 @@ static int nvmtl_vk_initialize(void)
                     if (!have[w] && !strcmp(props[i].extensionName, kWant[w])) { have[w] = 1; exts[next++] = kWant[w]; }
         free(props);
     }
+    // <wtl> the copies by a kernel (xg_copy.h) name their memory in the command buffer itself
+    int xg_push = 0;
+    if (nvmtl_vk_vendor() == 0x8086 && na) {
+        VkExtensionProperties *props = calloc(na, sizeof *props);
+        if (props && pvkEnumerateDeviceExtensionProperties(g_pdev, NULL, &na, props) == VK_SUCCESS)
+            for (uint32_t i = 0; i < na && !xg_push; i++) if (!strcmp(props[i].extensionName, "VK_KHR_push_descriptor")) { xg_push = 1; exts[next++] = "VK_KHR_push_descriptor"; }
+        free(props);
+    }
+    // </wtl>
     g_dlss_exts = nvmtl_dlss_device_exts(exts, &next);   // DLSS only: the two NVX extensions, when the files are installed and the device has them
     /* Single-sample rendering uses its fixed center; only MSAA needs this extension. */
     if (have[12]) {
@@ -1616,6 +1626,7 @@ static int nvmtl_vk_initialize(void)
             !pvkGetAccelerationStructureDeviceAddressKHR) { nvlog("vk: ray tracing entry points missing — ray tracing OFF"); g_rt = 0; }
     }
     nvlog("vk: ray tracing %s", g_rt ? "AVAILABLE (acceleration structures + ray queries on NVK's software BVH)" : "ABSENT on this NVK");
+    if (xg_push) g_xgc_push = (PFN_vkCmdPushDescriptorSetKHR)pvkGetDeviceProcAddr(g_dev, "vkCmdPushDescriptorSetKHR");   // <wtl/>
     if (g_host_import) {
         pvkGetMemoryHostPointerPropertiesEXT = (PFN_vkGetMemoryHostPointerPropertiesEXT)
             pvkGetDeviceProcAddr(g_dev, "vkGetMemoryHostPointerPropertiesEXT");
@@ -2990,7 +3001,7 @@ static int nvmtl_vk_image_create_typed_lifetime_body(uint32_t w, uint32_t h, uin
     VkImageViewCreateInfo vci = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, out->img, viewType,
         fmt, swz, { VK_IMAGE_ASPECT_COLOR_BIT, 0, mips, 0, mtl_type == 7 ? 1 : layers } };
     VKCK(nvmtl_opaque_CreateImageView(g_dev, &vci, NULL, &out->view), "vkCreateImageView");
-
+    out->plain = !a8 && mtl_type == 2 && mips == 1 && layers == 1;   // <wtl/>
     return 0;
 }
 #include <sys/sysctl.h>
@@ -8027,11 +8038,14 @@ static void nvmtl_clear_colour(VkClearColorValue *cv, uint32_t fmt, const float 
     }
 }
 
+#include "xg_copy.h"   // <wtl/>
 // <wtl> Tiled stand-in for a linear target. IOSurfaces are linear here, and drawing into linear memory costs the UHD about 3.5
 // times a tiled image. On leaving full screen WindowServer redraws each background window whole, 6 to 8 layers of it, into its
 // surface: 7 ms for one window. A pass that clears such a target draws into a pooled tiled image instead, copied into the
 // surface when the pass ends (8 blended layers of 1339x851: 7.8 ms straight, 2.95 ms this way; one layer: 1.6 and 1.27).
-// On by default: xe-live bit 33554432 for WindowServer (re-read every 250 ms), or NVMTL_LINEAR_SHADOW=1 for one process.
+// On by default: xe-live bit 33554432 for WindowServer (re-read every 250 ms), or NVMTL_LINEAR_SHADOW=1 for one process. The other
+// processes, whose windows are drawn the same way: off by default, bit 8192 of the second number, read once.
+extern unsigned nvmtl_xe_live_second(void);   // NVMTLObjects.m
 enum { NVMTL_LSH_MAX = 8, NVMTL_LSH_SEEN = 3 };
 typedef struct { nvk_image img; uint32_t fmt, w, h; int busy; uint64_t used; } nvmtl_lsh_entry;
 static nvmtl_lsh_entry g_lsh[NVMTL_LSH_MAX];
@@ -8039,7 +8053,10 @@ static pthread_mutex_t g_lsh_lock = PTHREAD_MUTEX_INITIALIZER;
 static int nvmtl_lsh_on(void)
 {
     static int env = -1, ws;
-    if (env < 0) { ws = getprogname() && !strcmp(getprogname(), "WindowServer"); const char *e = getenv("NVMTL_LINEAR_SHADOW"); env = e && e[0] == '1'; }
+    if (env < 0) {
+        ws = getprogname() && !strcmp(getprogname(), "WindowServer"); const char *e = getenv("NVMTL_LINEAR_SHADOW");
+        env = e && *e ? e[0] == '1' : !ws && nvmtl_vk_vendor() == 0x8086 && (nvmtl_xe_live_second() & 8192u);
+    }
     return env || (ws && (nvmtl_xe_live_raw() & 33554432u));
 }
 // <wtl> A pass that clears a texture larger than its render area must leave all of it cleared, and that was one clear of the whole texture
@@ -8124,11 +8141,29 @@ static nvmtl_lsh_entry *nvmtl_lsh_for(nvk_cmdbuf *c, const nvk_pass *ps, const n
     if (t->bpp != 4 || (uint64_t)ps->w * ps->h < 256u * 256u || c->in_rp || c->nlshs >= 8 || !nvmtl_lsh_on()) return NULL;
     return nvmtl_lsh_get(t->fmt, t->bpp, ps->w, ps->h);
 }
+// A stand-in to its surface by the kernel of xg_copy.h, barriers included. The surface keeps its pixels outside r and its layout is linear memory
+// whatever its name, so it only takes the name a pass would leave it with.
+static void nvmtl_kernel_copy(nvk_cmdbuf *c, nvk_image *from, uint32_t was, nvk_image *to, const int32_t r[4])
+{
+    const VkImageSubresourceRange sr = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    const VkImageMemoryBarrier pre[2] = {
+        { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, (VkImageLayout)was, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+          VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, (VkImage)from->img, sr },
+        { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_WRITE_BIT, (VkImageLayout)to->layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+          VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, (VkImage)to->img, sr } };
+    const VkMemoryBarrier post = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT };
+    pvkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, NULL, 0, NULL, 2, pre);
+    xg_copy_image(c, from, xg_lin_image(to), r, 0, 0);
+    pvkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &post, 0, NULL, 0, NULL);
+    from->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; to->layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+}
 // The pass has ended with the stand-in in TRANSFER_SRC: copy it whole into the surface, left as a pass would leave it.
 static void nvmtl_lsh_finish(nvk_cmdbuf *c)
 {
     nvmtl_lsh_entry *e = (nvmtl_lsh_entry *)c->lsh; nvk_image *t = (nvk_image *)c->lsh_dst; c->lsh = c->lsh_dst = NULL;
     if (!e || !t) return;
+    const int32_t whole[4] = { 0, 0, (int32_t)t->w, (int32_t)t->h };
+    if (xg_copy_can(&e->img, xg_lin_image(t), whole)) { nvmtl_kernel_copy(c, &e->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, t, whole); return; }
     const VkImageSubresourceRange r = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
     VkImageMemoryBarrier pre[2] = {
         { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -8196,6 +8231,10 @@ static void nvmtl_scr_copy_back(nvk_cmdbuf *c)   // outside a pass: what was dra
     nvmtl_lsh_entry *e = (nvmtl_lsh_entry *)c->scr; nvk_image *t = (nvk_image *)c->scr_dst;
     if (!e || !t || nvmtl_r_empty(c->scr_out)) return;
     const int32_t *o = c->scr_out; const VkImageSubresourceRange r = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    if (xg_copy_can(&e->img, xg_lin_image(t), o)) {
+        nvmtl_kernel_copy(c, &e->img, e->img.layout, t, o); c->pb_copies++; c->pb_kpx += (uint32_t)(nvmtl_r_area(o) / 1000);
+        atomic_fetch_add(&g_scr_stat[4], nvmtl_r_area(o) / 1000); memset(c->scr_out, 0, sizeof c->scr_out); return;
+    }
     VkImageMemoryBarrier pre[2] = {
         { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, (VkImageLayout)e->img.layout,
           VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, (VkImage)e->img.img, r },
@@ -8253,14 +8292,14 @@ static int nvmtl_scr_pass(nvk_cmdbuf *c, const nvk_pass *ps, const nvk_pipeline 
     return c->scr_open;
 }
 // Right before the submission: copy back, record the copy in, and judge whether the next frames gain. Costs measured on the 13450HX's UHD, in
-// ns a pixel: 0.76 drawn straight, 0.30 drawn tiled, 0.75 copied back, 0.28 copied in (g15/medir/tela-comum.m).
+// ns a pixel: 0.76 drawn straight, 0.30 drawn tiled, 0.75 copied back (0.30 by the kernel of xg_copy.h), 0.28 copied in (g15/medir/tela-comum.m).
 static VkCommandBuffer nvmtl_scr_submit(nvk_cmdbuf *c)
 {
     if (c->in_rp) return VK_NULL_HANDLE;
     const int early = c->scr_off || c->scr_bad;
     if (c->scr) { nvmtl_scr_copy_back(c); c->scr = c->scr_dst = NULL; }
     if (c->scr_np) {
-        const double whole = (double)c->scr_w * c->scr_h, area = (double)nvmtl_r_area(c->scr_all), gain = .46 * (double)c->scr_sum - .75 * area - .28 * (c->scr_read ? whole : area);
+        const double whole = (double)c->scr_w * c->scr_h, area = (double)nvmtl_r_area(c->scr_all), gain = .46 * (double)c->scr_sum - (xg_copy_on(XG_COPY_SURFACES) ? .3 : .75) * area - .28 * (c->scr_read ? whole : area);
         const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         if (gain > .15 * whole) atomic_fetch_add(&g_scr_gain, 1);
         if (early) atomic_fetch_add(&g_scr_why[c->scr_bad & 7], 1);
@@ -9585,10 +9624,10 @@ int nvmtl_vk_submit_begin_at(nvk_cmdbuf *c, nvmtl_inflight *f, const char *who)
     if (nvmtl_counter_reset_finish(c, &counter_reset)) { nvmtl_cmd_retire(c); return -1; }
     c->timing.clock = nvmtl_clock_snapshot();
     c->timing.host_before_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    const VkCommandBuffer scr_in = nvmtl_scr_submit(c);   // <wtl/> before the end time: its copy back is part of this command buffer
     if (c->timing_pool && !c->in_rp)
         pvkCmdWriteTimestamp(c->cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, (VkQueryPool)c->timing_pool, 1);
     else c->timing.clock.valid = 0;
-    const VkCommandBuffer scr_in = nvmtl_scr_submit(c);   // <wtl/>
     pt[0] = nvmtl_perf_now();
     const int pro = nvmtl_prologue_on();
     if (!pro && nvmtl_pre_submit_hook) { const int k0 = g_perf_kind; g_perf_kind |= 1; nvmtl_pre_submit_hook(); g_perf_kind = k0; }
@@ -12012,6 +12051,7 @@ int nvmtl_vk_cmd_copy_buffer(nvk_cmdbuf *c, nvk_buffer *src, size_t srcOff, nvk_
     if (srcOff > src->size || size > src->size-srcOff || dstOff > dst->size || size > dst->size-dstOff) return -1;
     nvmtl_vk_cmd_barrier(c);
     VkBufferCopy bc = { srcOff, dstOff, size };
+    if (!xg_copy_buffer(c, src, srcOff, dst, dstOff, size))   // <wtl/>
     pvkCmdCopyBuffer(c->cb, (VkBuffer)src->buf, (VkBuffer)dst->buf, 1, &bc);
     nvmtl_vk_cmd_barrier(c);
     {   // the fault context's copy ring: what wrote a range, and where its bytes can still be read on the host
@@ -12084,6 +12124,15 @@ int nvmtl_vk_cmd_copy_image_to_buffer_level_layer(nvk_cmdbuf *c, nvk_image *img,
         || row_bytes < tight || row_bytes % bpp || off > b->size || (uint64_t)(rows-1)*row_bytes+tight > b->size-off) return -1;
     if (!w || !h || x + w > lw || y + h > lh) { nvlog("copy_image_to_buffer: out of bounds (level %u is %ux%u)", level, lw, lh); return -1; }
     nvmtl_vk_cmd_barrier(c);
+    const int32_t xr[4] = { 0, 0, (int32_t)w, (int32_t)h }; const xg_lin xl = { b->buf, off, row_bytes, w, h, img->fmt };   // <wtl> xg_copy.h
+    if (!level && !layer && !g_copy_bpp_override && !g_copy_aspect_override && !c->in_rp && xg_copy_can(img, xl, xr)) {
+        img_to(c, img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
+               VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        c->pb_copies++; c->pb_kpx += w * h / 1000u;
+        xg_copy_image(c, img, xl, xr, (int32_t)x, (int32_t)y);
+        nvmtl_vk_cmd_barrier(c);
+        return 0;
+    }   // </wtl>
     img_to(c, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT,
            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
     VkBufferImageCopy bic = { off, row_bytes / bpp * bw, 0, { nvmtl_copy_aspect(img), level, img->mtl_type == 7 ? 0u : layer, 1 },
@@ -12414,6 +12463,7 @@ static int nvmtl_vk_image_create_buffer_alias_lifetime_body(int xtile, uint32_t 
               (unsigned long long)mr.size, (unsigned long long)(mr.size - (b->size - offset)), b->size, offset);
     VKCK(pvkBindImageMemory(g_dev, (VkImage)out->img, (VkDeviceMemory)b->mem, at), "vkBindImageMemory(buffer texture)");
     out->mem = b->mem; out->placed = 1; out->alloc = 0; out->hz_off = at; out->hz_len = mr.size;
+    if (!xtile) { out->lin_buf = b->buf; out->lin_off = offset; out->lin_pitch = (uint32_t)row_pitch; }   // <wtl/>
     VkComponentMapping swz = nvmtl_a8_mapping(a8);
     VkImageViewCreateInfo vci = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, out->img, VK_IMAGE_VIEW_TYPE_2D,
         (VkFormat)vkfmt, swz, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
@@ -12940,6 +12990,17 @@ int nvmtl_vk_cmd_copy_image_sub3(nvk_cmdbuf *c, nvk_image *src, uint32_t sl, uin
                                          { w, h, depth } };
     }
     nvmtl_vk_cmd_barrier(c);
+    const int32_t xr[4] = { (int32_t)dx, (int32_t)dy, (int32_t)(dx + w), (int32_t)(dy + h) };   // <wtl> xg_copy.h
+    if (count == 1 && !dl && !ds && !dz && depth == 1 && !c->in_rp && xg_copy_can(src, xg_lin_image(dst), xr)) {
+        img_to(c, src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
+               VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        img_to(c, dst, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+               VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        c->pb_copies++; c->pb_kpx += w * h / 1000u;
+        xg_copy_image(c, src, xg_lin_image(dst), xr, (int32_t)sx - (int32_t)dx, (int32_t)sy - (int32_t)dy);
+        nvmtl_vk_cmd_barrier(c);
+        return 0;
+    }   // </wtl>
     img_to(c, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT,
            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
     img_to(c, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,

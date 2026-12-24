@@ -35,6 +35,8 @@ typedef struct { void *img; void *mem; void *view; uint32_t w, h; size_t alloc; 
                  void *sparse;   /* a sparse image (NVMTL_SPARSE_TEXTURES=1): its nvmtl_vk_sparse_info, freed with the image */
                  uint8_t ccs;    /* <wtl> made with a format list so that ANV compresses it (nvmtl_ccs_formats) </wtl> */
                  uint8_t linear; /* a linear image over a buffer (IOSurface pages) */
+                 void *lin_buf; size_t lin_off; uint32_t lin_pitch;   /* <wtl/> that buffer, which outlives the image, for xg_copy.h */
+                 uint8_t plain;  /* <wtl/> tiled, 2D, one level and layer, and view shows it as it is */
                  uint64_t fc_cb; uint32_t fc_wrote, fc_w, fc_h; float fc_col[4];   /* nvmtl_pclr_*: cleared whole to fc_col in command buffer fc_cb, only fc_w x fc_h drawn since */
                  uint64_t cid[2]; uint32_t cid_ep, cid_seed; const void *cid_surf;   /* <wtl> what it holds (nvmtl_dup.h, diagnosis only) </wtl> */
                  uint8_t hz_ut; } nvk_image;   /* hazard model: 0 not yet known, 1 tracked, 2 untracked (Metal hazardTrackingMode) */
