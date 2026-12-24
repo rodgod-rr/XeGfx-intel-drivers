@@ -1115,10 +1115,11 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         }
         void hold(bool on) { f->scanoutHold(on, "the other GPU's turn"); }
         void tell() { f->fMuxAsked = 0; f->fMuxTold++; if (f->fConn.proc) f->fConn.proc(f->fConn.target, f->fConn.ref); }
-        // IOGraphics has asked about the connection again and no frame came for 100 ms; at least 300 ms, at most 2 s
+        // IOGraphics has asked about the connection again and no frame came for 100 ms, at most 2 s. No longer than that:
+        // macOS puts a display change off by 1 s, and a panel lit by the other GPU within it costs one round of setting displays up, not two
         uint32_t letGo() {
             const uint64_t t0 = mach_absolute_time(); uint32_t ms;
-            while ((ms = msSince(t0)) < 2000 && (ms < 300 || !f->fMuxAsked || msSince(f->fFlipAsk) < 100)) IOSleep(10);
+            while ((ms = msSince(t0)) < 2000 && (ms < 100 || !f->fMuxAsked || msSince(f->fFlipAsk) < 100)) IOSleep(10);
             return ms;
         }
         int side() { return f->fMuxAcpi.side(); }
