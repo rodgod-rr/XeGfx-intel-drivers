@@ -39,6 +39,7 @@ struct Sim {
         off = false; ups++; pw = bits; answered = answersNow();
         if (!answered) { bits &= ~0x18000u; return trained = false; }    // self refresh cannot be set up in it
         if (m.foreign) xifbMuxSinkWrite(*this, saved);
+        isLate = true; selfNow = false; drew = 0;
         trained = !trainFails; if (trainFails) trainFails--;
         return trained;
     }
@@ -76,15 +77,40 @@ struct Sim {
     }
     bool everShown = false;                                           // it can take the panel again by itself
     int waits = 0;
-    void wait(uint32_t) { waits++; if (lockOn) no("waits with the lock held"); }
+    void wait(uint32_t) { waits++; if (lockOn) no("waits with the lock held"); if (sleepsInLook) { sleepsInLook = false; sleep(); } if (askedInLook) { askedInLook = false; asks = 1; } }
+    // --- self refresh after the way back: the panel keeps the frame it has when it is allowed one ---
+    bool isLate = false, selfNow = false, never = false, noFrames = false, sleepsInFrames = false, wakesAtOnce = false, sleepsInLook = false, askedInLook = false; int drew = 0, sticks = 0, asks = 0, framesAsked = 0;
+    bool stuckNow = false; int selfOns = 0;
+    bool late() { return isLate; }
+    bool asked() { return asks > 0; }
+    bool frames(uint32_t most) {
+        framesAsked++;
+        if (lockOn) no("waits with the lock held");
+        if (most < 1000 || most > 5000) no("waits too short or too long for the first frames");
+        if (sleepsInFrames) { sleepsInFrames = false; sleep(); if (wakesAtOnce) wake(); return false; }
+        if (!noFrames) drew = 5;
+        return true;
+    }
+    void selfRefresh(bool on) {
+        if (!lockOn) no("self refresh changed without the lock");
+        if (off || asleep || m.state != XIFB_MUX_HERE) no("self refresh changed with the panel off or not ours");
+        if (on && !drew && !noFrames) no("self refresh before macOS drew");
+        if (on && selfNow) no("self refresh on twice");
+        if (on && !selfNow) { selfOns++; stuckNow = sticks > 0; if (sticks) sticks--; }
+        if (!on) stuckNow = false;
+        selfNow = on; isLate = false;
+    }
+    bool selfOn() { return selfNow; }
+    bool selfStuck() { if (!lockOn) no("the panel asked without the lock"); return stuckNow; }
+    void selfNever() { if (selfNow) no("given up with self refresh on"); never = true; }
     // --- powerBody() ---
     void sleep() {
         lock(); held = true; asleep = true; unlock();
-        lock(); if (panelSleep && !off) { if (!m.foreign) read(); off = true; } unlock();
+        lock(); if (panelSleep && !off) { if (!m.foreign) read(); off = true; selfNow = stuckNow = false; } unlock();
     }
     void wake() {
         lock(); const bool away = m.away();
-        if (off && !away) { off = false; trained = true; }
+        if (off && !away) { off = false; trained = true; isLate = false; selfNow = true; }
         asleep = false; if (!away) held = false;
         unlock();
     }
@@ -162,6 +188,30 @@ int main()
         { H h = fresh(); h.sleep(); bool c = xifbMuxGo(h, h.m, mode) == XIFB_MUX_ENOW && !h.turns && !h.prepares; h.wake(); h.here(); end("refused while asleep, the mux not touched", h, c); }
         { H h = fresh(); h.sleepAt = 1; bool c = !xifbMuxGo(h, h.m, mode) && h.muxOther; h.sleepAt = 0; h.wake(); h.away(); c &= !xifbMuxReturn(h, h.m); h.here(); end("display sleep on the way out", h, c); }
     }
+    printf("-- self refresh after the way back\n");
+    auto trip = [](H &h) { return !xifbMuxGo(h, h.m, XIFB_MUX_OFF) && !xifbMuxReturn(h, h.m) && h.isLate && !h.selfNow; };
+    { H h = fresh(); bool c = trip(h); xifbMuxSettle(h, h.m); h.here(); c &= h.selfNow && !h.isLate && h.selfOns == 1 && !h.m.stuck && !h.never && h.waits == (int)XIFB_MUX_LOOKS;
+      xifbMuxSettle(h, h.m); end("off until macOS has drawn, then on, once", h, c && h.selfOns == 1 && h.framesAsked == 1); }
+    { H h = fresh(); h.noFrames = true; bool c = trip(h); xifbMuxSettle(h, h.m); end("nothing drawn in time: on all the same", h, c && h.selfNow && h.selfOns == 1); }
+    { H h = fresh(); h.sticks = 1; bool c = trip(h); xifbMuxSettle(h, h.m); end("the panel is stuck once: off and on again", h, c && h.selfNow && !h.stuckNow && h.selfOns == 2 && h.m.stuck == 1 && !h.never); }
+    { H h = fresh(); h.sticks = 9; bool c = trip(h); xifbMuxSettle(h, h.m); end("stuck again: it stays off", h, c && !h.selfNow && h.selfOns == 2 && h.m.stuck == 2 && h.never); }
+    for (int ps = 0; ps < 2; ps++) {
+        H h = fresh(); h.panelSleep = ps; h.sleepsInFrames = true; bool c = trip(h); xifbMuxSettle(h, h.m); c &= !h.selfNow && h.asleep; h.wake(); xifbMuxSettle(h, h.m); h.here();
+        end(ps ? "display sleep before the first frame, panel off in sleep" : "display sleep before the first frame, panel left on", h, c && h.selfNow && !h.isLate);
+    }
+    { H h = fresh(); h.panelSleep = false; h.sleepsInFrames = h.wakesAtOnce = true; bool c = trip(h); xifbMuxSettle(h, h.m); c &= !h.selfNow && h.isLate; xifbMuxSettle(h, h.m); h.here();
+      end("a short display sleep before the first frame: waits again", h, c && h.selfNow && h.framesAsked == 2); }
+    for (int ps = 0; ps < 2; ps++) {
+        H h = fresh(); h.panelSleep = ps; h.sticks = 9; h.sleepsInLook = true; bool c = trip(h); xifbMuxSettle(h, h.m);
+        end(ps ? "display sleep while looking, panel off in sleep: nothing touched" : "display sleep while looking, panel left on: nothing touched", h, c && h.selfOns == 1 && !h.m.stuck);
+    }
+    { H h = fresh(); bool c = trip(h); h.asks = 1; xifbMuxSettle(h, h.m); c &= !h.selfOns && !h.framesAsked; h.asks = 0; c &= trip(h); xifbMuxSettle(h, h.m); h.here(); end("asked away again at once: it does not wait", h, c && h.selfNow); }
+    { H h = fresh(); h.sticks = 9; h.askedInLook = true; bool c = trip(h); xifbMuxSettle(h, h.m); end("asked away while looking: it stops looking", h, c && h.waits == 1 && !h.m.stuck); }
+    { H h = fresh(); bool c = !xifbMuxGo(h, h.m, XIFB_MUX_OFF); h.isLate = true; xifbMuxSettle(h, h.m); end("not while the panel is away", h, c && !h.framesAsked && !h.selfOns); }
+    { const uint32_t idle = 0x04010001, sr = 0xc4010010; H h = fresh();
+      bool c = xifbMuxSinkAlone(2, idle, idle) && !xifbMuxSinkAlone(2, sr, idle) && !xifbMuxSinkAlone(2, idle, sr) && !xifbMuxSinkAlone(0, idle, idle) && !xifbMuxSinkAlone(4, idle, idle) && xifbMuxSinkAlone(0xa, idle, idle);
+      c &= xifbMuxSinkError(7, 0) && xifbMuxSinkError(0, 1) && xifbMuxSinkError(2, 2) && xifbMuxSinkError(2, 4) && !xifbMuxSinkError(2, 0) && !xifbMuxSinkError(0, 8) && !xifbMuxSinkError(3, 0);
+      end("what the panel says", h, c); }
     { bool c = xifbMuxInternal(0x8000a450) && xifbMuxInternal(0x80010400) && xifbMuxInternal(0x400);
       for (uint32_t a : { 0x100u, 0x200u, 0x300u, 0x8000a330u, 0x80010100u, 0u, 0x20000u }) c &= !xifbMuxInternal(a);
       H h = fresh(); end("only an internal panel's address counts", h, c); }

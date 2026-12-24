@@ -29,6 +29,7 @@ struct XifbMux {
     bool moves = false, moved = false, told = false;                // away by moving the mux; it points there now; the other driver knows
     bool answers = false;                                           // and it says whether the panel is lit, or let go, when it returns
     int err = 0; uint32_t leaves = 0, backs = 0, letGoMs = 0, tries = 0;
+    uint32_t stuck = 0;                                             // times the panel was found stuck in self refresh
     bool away() const { return state == XIFB_MUX_AWAY || state == XIFB_MUX_BACK; }
     bool reach() const { return state != XIFB_MUX_AWAY; }           // the panel's AUX channel is ours to use
 };
@@ -127,6 +128,36 @@ template <class H> int xifbMuxReturn(H &h, XifbMux &m)
     }
     return xifbMuxBack(h, m);
 }
+
+// Self refresh after the way back. The panel then shows a frame it keeps itself, so it must not be allowed one before macOS has
+// drawn: up() leaves it off (late()), and it is turned on here, after the first frames. For the next seconds the panel is
+// asked whether it is stuck on its own frame while ours go by; once: off and on again, twice: it stays off, a picture that
+// moves is worth more than the power. H also has: late(); asked(): a new request waits; frames(ms): waits for macOS's first frames,
+// false if it had to stop; selfRefresh(on); selfOn(); selfStuck(); selfNever(): not again.
+static constexpr uint32_t XIFB_MUX_FRAMES_MS = 3000, XIFB_MUX_LOOK_MS = 500, XIFB_MUX_LOOKS = 6;
+template <class H> void xifbMuxSettle(H &h, XifbMux &m)
+{
+    if (m.state != XIFB_MUX_HERE || !h.late() || h.asked() || !h.frames(XIFB_MUX_FRAMES_MS)) return;
+    unsigned bad = 0;
+    for (unsigned i = 0; i <= XIFB_MUX_LOOKS && bad < 2; i++) {
+        if (i) h.wait(XIFB_MUX_LOOK_MS);
+        if (h.asked()) return;                                      // the panel is about to go: down() turns it off
+        h.lock();
+        const bool ours = m.state == XIFB_MUX_HERE && h.powered() && !h.panelOff();
+        if (ours && !i && h.late()) h.selfRefresh(true);
+        else if (ours && i && h.selfOn() && h.selfStuck()) {
+            m.stuck++; h.selfRefresh(false);
+            if (++bad < 2) h.selfRefresh(true); else h.selfNever();
+        }
+        h.unlock();
+        if (!ours) return;
+    }
+}
+// What the panel says in DPCD 0x2008 (state: 2 shows its own frame, 7 internal error) and 0x2006 (errors: link CRC, frame
+// storage, SDP), against the state of our side (PSR status bits 31:29, 0: frames go out). Both change on their own, so its own
+// frame counts only when it stays there with our side idle before and after, look after look.
+static inline bool xifbMuxSinkError(uint8_t state, uint8_t err) { return (state & 7) == 7 || (err & 7); }
+static inline bool xifbMuxSinkAlone(uint8_t state, uint32_t before, uint32_t after) { return (state & 7) == 2 && !(before >> 29) && !(after >> 29); }
 
 // Settings of the panel that another GPU may leave behind and that the way up does not write anyway: eDP configuration
 // (scrambler reset, framing), FEC, stream compression, and brightness over AUX instead of the PWM signal.
