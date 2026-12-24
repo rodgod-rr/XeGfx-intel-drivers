@@ -16,6 +16,9 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   leaves the link on. Coming back it trains the link again, puts back the panel settings the other GPU may have changed, and only then tells macOS.
   It survives display and system sleep in between, and stays away if the panel does not answer. Another driver can ask for it
   (`xgMuxSet`, `xgMuxState`); `debug.xefb_mux` tries it by hand.
+  `tools/xegfx-mux nvidia` moves the panel for good: it asks for a number shown on the screen, and without it the panel comes back by itself.
+  If the other GPU shows nothing for 20 seconds with the display on, the panel is taken back. Needs a NullMoth that can take the panel after
+  the start; the released 3.4.1 cannot.
   The mux moves through the ACPI methods NVIDIA defines (`MXDS`, `MXDM`), found by the kind of output and not by a fixed name. It moves only in hybrid mode,
   only with the Intel picture stopped, and comes back by itself unless the change is confirmed; before a shutdown it goes back to the Intel GPU.
   Older laptops where `MXDS` means the opposite are left alone, and the firmware's own GPU setting is only read, never changed.
