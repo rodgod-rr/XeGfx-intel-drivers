@@ -22,7 +22,8 @@ for i in $(seq 1 720); do
   dmesg > "$D/dmesg.n" 2>/dev/null && mv -f "$D/dmesg.n" "$D/dmesg.txt"
   if [ -n "$NAT" ]; then
     if [ -n "$ws" ] && [ "$ws" = "$ws0" ] && [ "${q:-0}" -ge 60 ] && [ "${ruim:-0}" = 0 ]; then bons=$((bons+1)); else bons=0; fi
-    [ "$bons" = 36 ] && { nvram -d xegfx-boot-starts 2>/dev/null; diz "CONFIRMADO: area de trabalho no XeGfx por 3 min"
+    # zero e -s, nunca -d: apagar nao chega a NVRAM sem um desligamento limpo (N-283), e depois de um corte seco o boot seguinte subiria sem Metal
+    [ "$bons" = 36 ] && { nvram xegfx-boot-starts=%00 2>/dev/null; nvram -s 2>/dev/null; diz "CONFIRMADO: area de trabalho no XeGfx por 3 min ($(nvram xegfx-boot-starts 2>/dev/null | tr '\t' '='))"
       # modo medida: sem as sondas a cada 5 s (dmesg, logs, sync) depois de confirmar o boot
       [ -f /Library/XeGfx-G15/sem-sonda ] && { diz "sem-sonda: a guarda sai depois da confirmacao"; chmod -R a+rX /Library/XeGfx-G15/logs; exit 0; }; }
   fi
