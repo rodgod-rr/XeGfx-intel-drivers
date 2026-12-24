@@ -14,7 +14,8 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   waits for the windows it is about to read, and only when they are not ready; the app goes on to its next frame. Only for layers CoreAnimation draws itself, whose last updates took under 6 ms,
   and while WindowServer says that it waits. An app that reads its own layer with the CPU (`renderInContext:`) still waits. On the bench (UHD, 16 EU): an app stays 0.5 to 0.8 ms in a submit
   instead of 3.2, and drawing a layer takes 1.0 ms instead of 3.5. Two processes, one drawing and one checking every pixel: no wrong frame in 400, against 57 in 60 without the wait.
-  Not yet measured on the desktop.
+  On the G15 at 120 Hz, a window full of text, on and off three times each in the same start: growing went from 51 to 58 frames/s, a steady resize from 79 to 87, shrinking from 79 to 82,
+  and in the steady resize 66 % of the frames stayed a single refresh instead of 49. No frame lost. At 60 Hz nothing changes: the display is the limit there.
 - **The GPU's clock can follow short loads; off by default** (512 of the second number in `xe-live` for WindowServer, 1024 for the apps; read when each starts).
   An animation at 120 Hz keeps the GPU about half busy at 700 MHz, and its firmware sees no reason to go faster. Mesa has a hint for that, which a mistake
   in Mesa kept from working with i915; it is fixed here. On a UHD (16 EU), a load that took 5.10 ms of every 8.33 takes 2.46, for about 0.4 W more; one of 3.43 ms takes 2.40.
