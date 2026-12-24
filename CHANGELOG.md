@@ -10,7 +10,7 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   An animation at 120 Hz keeps the GPU about half busy at 700 MHz, and its firmware sees no reason to go faster. Mesa has a hint for that, which a mistake
   in Mesa kept from working with i915; it is fixed here. On a UHD (16 EU), a load that took 5.10 ms of every 8.33 takes 2.46, for about 0.4 W more; one of 3.43 ms takes 2.40.
   Below about 30 % of load nothing changes. Bench only: not tried yet with WindowServer, with video or on battery.
-- **Faster copies, by a small compute program; off by default** (second number in `xe-live`, every process, read when it starts: 2048 for buffer to buffer, 4096 for
+- **Faster copies, by a small compute program; off by default** (second number in `xe-live`, every process, read when it starts, by WindowServer at any time: 2048 for buffer to buffer, 4096 for
   a tiled image to a window's memory or to a buffer). Mesa makes these copies by drawing into linear memory, which this GPU does slowly. On a UHD (16 EU) at 1450 MHz: 64 KB
   from 19.6 to 9.9 us, 16 MB and up from 11 to 23 GB/s; a full-screen window drawn once and shown, 1920x1080, from 2.55 to 1.72 ms, one of 1336x851 from 1.43 to 0.97.
   Below 4 KB or 200x150 the old way stays. Every byte compared with the old way in 50 windows, 11 buffer copies and 126 copies asked by an app. Bench only.

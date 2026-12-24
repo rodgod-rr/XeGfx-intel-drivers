@@ -3,9 +3,10 @@
 # e a tela volta para linhas sozinha.
 #   sudo bash g15/ab-tela-blocos.sh           primeiro teste: 8 segundos em blocos, com uma janela em movimento
 #   sudo bash g15/ab-tela-blocos.sh medir     compara a tela cheia ligada e desligada, ~2 minutos; nao mexa no Mac
+#   sudo BIT=6144 bash g15/ab-tela-blocos.sh medir   o mesmo com outra chave do segundo numero que o WindowServer releia (6144: as copias rapidas)
 set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "rode com sudo"; exit 1; }
-R=$(cd "$(dirname "$0")/.." && pwd); MODO=${1:-}; V=${2:-}; F=/Library/GPUBundles/nvmtl-xe/xe-live; U=${SUDO_USER:?}; T=$(mktemp -d /tmp/ab-tela.XXXXXX)
+R=$(cd "$(dirname "$0")/.." && pwd); MODO=${1:-}; V=${2:-}; BIT=${BIT:-8}; F=/Library/GPUBundles/nvmtl-xe/xe-live; U=${SUDO_USER:?}; T=$(mktemp -d /tmp/ab-tela.XXXXXX)
 grep -aq NVMTL_SCREEN_X /Library/GPUBundles/NVMTLDriverXe.bundle/Contents/MacOS/NVMTLDriverXe || { echo "o plugin instalado nao tem a novidade: instale o pacote e reinicie"; exit 1; }
 [ -f "$F" ] || { echo "falta o arquivo $F"; exit 1; }
 ANTES=$(cat "$F"); read -r N1 N2 <<<"$ANTES" || true; N2=${N2:-0}; INI=$(date '+%Y-%m-%d %H:%M:%S')
@@ -22,11 +23,11 @@ if [ "$MODO" != medir ]; then
   chown "$U" "$O"; echo "resultado: $O"; exit 0
 fi
 sysctl debug.xegfx_freq_min="$(sysctl -n debug.xegfx_freq | sed -E 's/.* RP0 ([0-9]+).*/\1/')" >/dev/null
-for m in "desligado 0" "ligado 8" "ligado 8" "desligado 0" "desligado 0" "ligado 8"; do set -- $m
-  poe "$N1 $(( (N2 & ~8) | $2 ))"; sleep 1.3   # o arquivo tem hora em segundos inteiros
+for m in "desligado 0" "ligado $BIT" "ligado $BIT" "desligado 0" "desligado 0" "ligado $BIT"; do set -- $m
+  poe "$N1 $(( (N2 & ~BIT) | $2 ))"; sleep 1.3   # o arquivo tem hora em segundos inteiros
   launchctl asuser "$(id -u "$U")" sudo -u "$U" "$T/tela-cheia" nativa 3 $V | sed -E "s/ \| (WS|[0-9]+ envios).*//; s/^/$(printf %-10s "$1") /"
 done | tee "$T/tudo"
-echo; python3 -I - "$T/tudo" <<'P' | tee "$R/out/ab-tela-blocos-$(date +%H%M%S).txt"
+echo; python3 -I - "$T/tudo" <<'P' | tee "$R/out/ab-tela-bit$BIT-$(date +%H%M%S).txt"
 import re, sys, collections as C
 D = C.defaultdict(list)
 for l in open(sys.argv[1]):
