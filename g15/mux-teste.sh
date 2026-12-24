@@ -54,8 +54,9 @@ log show --start "$INI" --style compact --predicate 'sender BEGINSWITH "XeGfx"' 
 case "$M" in 3|4) L=$(log show --start "$INI" --style compact --predicate 'process == "kernel" AND eventMessage CONTAINS "mux panel: picture"' 2>/dev/null | sed -n 's/^20[^ ]* \([0-9:.]*\).*mux panel: \(picture .*\)/\1 \2/p' | awk '{k=$0; sub(/^[^ ]* /,"",k)} k!=u{print} {u=k}')
   { echo "RTX, o que o painel recebeu (drawn: desenho do macOS; sent: o que saiu; picture 9: o preto da saida):"; echo "$L"; } >&3
   P=$(echo "$L" | sed -n 's/.*picture 9: .* sent \([0-9a-f]*\).*/\1/p' | tail -1)
+  D=$(echo "$L" | sed -n 's/.*picture 9: drawn \([0-9a-f]*\) .*/\1/p' | tail -1)   # o mesmo preto sai com outro numero a 60 Hz
   V=$(echo "$L" | grep -v 'picture 9:' | sed -n 's/.*drawn \([0-9a-f]*\) .* sent \([0-9a-f]*\).*/\1 \2/p')
-  V=$(echo "$V" | awk -v p="${P:-nada}" 'NF==2{n++; if($2==p){b++; if(b==n)c0=b} if(!($1 in a)){a[$1];d++} if(!($2 in c)){c[$2];s++}} END{
+  V=$(echo "$V" | awk -v p="${P:-nada}" -v q="${D:-nada}" 'NF==2{n++; if($2==p || $1==q){b++; if(b==n)c0=b} if(!($1 in a)){a[$1];d++} if(!($2 in c)){c[$2];s++}} END{
     if(!n) {print "RTX: nada lido"; exit}
     S=b?s-1:s; D=b?d-1:d   # sem contar o preto
     if(b==n) r="PRETA"; else if(b && !(b==c0 && b<=4)) r="PRETA EM PARTE"; else if(S>1) r="imagem andando" (b ? ", preta so na chegada" : ""); else if(D>1) r="PARADA"; else r="nada mudou no desenho"
