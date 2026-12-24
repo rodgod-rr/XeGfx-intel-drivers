@@ -55,9 +55,9 @@ case "$M" in 3|4) L=$(log show --start "$INI" --style compact --predicate 'proce
   { echo "RTX, o que o painel recebeu (drawn: desenho do macOS; sent: o que saiu; picture 9: o preto da saida):"; echo "$L"; } >&3
   P=$(echo "$L" | sed -n 's/.*picture 9: .* sent \([0-9a-f]*\).*/\1/p' | tail -1)
   V=$(echo "$L" | grep -v 'picture 9:' | sed -n 's/.*drawn \([0-9a-f]*\) .* sent \([0-9a-f]*\).*/\1 \2/p')
-  V=$(echo "$V" | awk -v p="${P:-nada}" 'NF==2{n++; if($2==p)b++; if(!($1 in a)){a[$1];d++} if(!($2 in c)){c[$2];s++}} END{
+  V=$(echo "$V" | awk -v p="${P:-nada}" 'NF==2{n++; if($2==p){b++; if(b==n)c0=b} if(!($1 in a)){a[$1];d++} if(!($2 in c)){c[$2];s++}} END{
     if(!n) {print "RTX: nada lido"; exit}
-    if(b==n) r="PRETA"; else if(b) r="PRETA EM PARTE"; else if(s>1) r="imagem andando"; else if(d>1) r="PARADA"; else r="nada mudou no desenho"
+    if(b==n) r="PRETA"; else if(b && !(b==c0 && b<=4)) r="PRETA EM PARTE"; else if(b && s>2) r="imagem andando, preta so na chegada"; else if(s>1) r="imagem andando"; else if(d>1) r="PARADA"; else r="nada mudou no desenho"
     printf("RTX: %d leituras, %d pretas, %d desenhos e %d imagens diferentes: %s\n", n, b, d, s, r)}')
   echo "$V" | tee /dev/fd/3; grep -q 'UHD .*PARADA' "$O" && echo "UHD: PARADA em $(grep -c 'UHD .*PARADA' "$O") de 3 leituras" || echo "UHD: trocando de quadro";; esac
 exec 3>&-; chown -R "${SUDO_USER:-root}" "$R/out/mux"
