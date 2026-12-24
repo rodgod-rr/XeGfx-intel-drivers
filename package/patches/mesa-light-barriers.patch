@@ -1,0 +1,73 @@
+Barriers that leave the instruction cache and the AUX table alone, after Mesa 1dd43964c70 (main, not in 26.2).
+
+A barrier with a generic memory access invalidated both, and the AUX table's part makes the command streamer wait on a register each
+time. They only change from the CPU, before a submit: i915 invalidates both ahead of every request, and every primary command buffer
+starts with the AUX table's own invalidation. Off unless XEGFX_LIGHT_BARRIERS=1, which the plugin sets when asked to.
+
+--- a/src/intel/vulkan/anv_physical_device.c
++++ b/src/intel/vulkan/anv_physical_device.c
+@@ -32,6 +32,8 @@
+ #endif
+ 
+ #include "vk_android.h"
++
++bool anv_xegfx_light_barriers;
+ 
+ static simple_mtx_t physical_budgets_mutex = SIMPLE_MTX_INITIALIZER;
+ static struct list_head physical_budgets = {&physical_budgets, &physical_budgets};
+@@ -3262,6 +3264,8 @@
+    {
+       const char *merge = os_get_option("XEGFX_CONST_TABLES");
+       device->compiler->merge_constant_tables = merge && merge[0] == '1';
++      const char *light = os_get_option("XEGFX_LIGHT_BARRIERS");
++      anv_xegfx_light_barriers = light && light[0] == '1';
+    }
+    device->compiler->limit_trig_input_range =
+       device->drirc.debug.limit_trig_input_range;
+--- a/src/intel/vulkan/anv_private.h
++++ b/src/intel/vulkan/anv_private.h
+@@ -4363,6 +4363,15 @@
+    ANV_PIPE_CS_STALL_BIT | \
+    ANV_PIPE_PSS_STALL_SYNC_BIT)
+ 
++/* XeGfx: what a barrier with a generic memory access invalidates (Mesa 1dd43964c70). The instruction cache and the AUX table only change
++ * from the CPU, before a submit: i915 invalidates both ahead of every request, and every primary starts with the AUX table's own
++ * invalidation. XEGFX_LIGHT_BARRIERS=1. */
++extern bool anv_xegfx_light_barriers;
++#define ANV_PIPE_BARRIER_INVALIDATE_BITS \
++   (anv_xegfx_light_barriers ? \
++    ANV_PIPE_INVALIDATE_BITS & ~(ANV_PIPE_INSTRUCTION_CACHE_INVALIDATE_BIT | ANV_PIPE_AUX_TABLE_INVALIDATE_BIT) : \
++    ANV_PIPE_INVALIDATE_BITS)
++
+ #define ANV_PIPE_INVALIDATE_BITS ( \
+    ANV_PIPE_STATE_CACHE_INVALIDATE_BIT | \
+    ANV_PIPE_CONSTANT_CACHE_INVALIDATE_BIT | \
+--- a/src/intel/vulkan/genX_cmd_buffer.c
++++ b/src/intel/vulkan/genX_cmd_buffer.c
+@@ -4841,7 +4841,7 @@
+           * we are forced to flush those as well.
+           */
+          pipe_bits |= ANV_PIPE_BARRIER_FLUSH_BITS;
+-         pipe_bits |= ANV_PIPE_INVALIDATE_BITS;
++         pipe_bits |= ANV_PIPE_BARRIER_INVALIDATE_BITS;
+          break;
+       case VK_ACCESS_2_TRANSFORM_FEEDBACK_WRITE_BIT_EXT:
+       case VK_ACCESS_2_TRANSFORM_FEEDBACK_COUNTER_WRITE_BIT_EXT:
+@@ -4853,7 +4853,7 @@
+           * visible to the destination, we need to invalidate the other
+           * caches.
+           */
+-         pipe_bits |= ANV_PIPE_CS_STALL_BIT | ANV_PIPE_INVALIDATE_BITS;
++         pipe_bits |= ANV_PIPE_CS_STALL_BIT | ANV_PIPE_BARRIER_INVALIDATE_BITS;
+          break;
+       case VK_ACCESS_2_COMMAND_PREPROCESS_WRITE_BIT_EXT:
+          /* Preprocess writes are all going through the data cache */
+@@ -4960,7 +4960,7 @@
+          /* Transitioning a buffer for generic read, invalidate all the
+           * caches.
+           */
+-         pipe_bits |= ANV_PIPE_INVALIDATE_BITS;
++         pipe_bits |= ANV_PIPE_BARRIER_INVALIDATE_BITS;
+          break;
+       case VK_ACCESS_2_MEMORY_WRITE_BIT:
+          /* Generic write, make sure all previously written things land in

@@ -10,6 +10,13 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   An animation at 120 Hz keeps the GPU about half busy at 700 MHz, and its firmware sees no reason to go faster. Mesa has a hint for that, which a mistake
   in Mesa kept from working with i915; it is fixed here. On a UHD (16 EU), a load that took 5.10 ms of every 8.33 takes 2.46, for about 0.4 W more; one of 3.43 ms takes 2.40.
   Below about 30 % of load nothing changes. Bench only: not tried yet with WindowServer, with video or on battery.
+- **Faster copies, by a small compute program; off by default** (second number in `xe-live`, every process, read when it starts: 2048 for buffer to buffer, 4096 for
+  a tiled image to a window's memory or to a buffer). Mesa makes these copies by drawing into linear memory, which this GPU does slowly. On a UHD (16 EU) at 1450 MHz: 64 KB
+  from 19.6 to 9.9 us, 16 MB and up from 11 to 23 GB/s; a full-screen window drawn once and shown, 1920x1080, from 2.55 to 1.72 ms, one of 1336x851 from 1.43 to 0.97.
+  Below 4 KB or 200x150 the old way stays. Every byte compared with the old way in 50 windows, 11 buffer copies and 126 copies asked by an app. Bench only.
+- **An app's own window drawn in tiles first, as WindowServer's already is; off by default** (8192 of the same number). It pays with 4096 on.
+- **Lighter barriers in Mesa; off by default** (16384 of the same number). A barrier no longer throws away the shaders' cache and the table of the colour compression, which only change
+  between submits. Mesa did the same after our version. 1 % less GPU time in a scene like the desktop's (6.70 to 6.63 ms).
 - **Four fixes in Mesa.** Three come from Mesa itself after our version: drawing to new targets with the same shader could keep the old map of outputs; shaders that need
   1 and 2 KB of scratch memory shared one buffer, too small for the second (a hang on Tiger Lake); the compiler could write past a block of its own.
   The fourth follows Intel's manual: a multisampled target of 8 or 16 bits per sample is no longer cleared the fast way, which can hang. The images of the test scenes are the same as before.

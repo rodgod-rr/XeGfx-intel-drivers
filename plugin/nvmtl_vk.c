@@ -1162,6 +1162,13 @@ static int nvmtl_vk_initialize(void)
         if (ll && *ll ? ll[0] == '1' : (nvmtl_xe_live_second() & (ws ? 512u : 1024u)) != 0) {
             setenv("force_guc_low_latency", "true", 1); if (ws || ll) nvlog_raw("vk: low latency hint asked for"); }
         else unsetenv("force_guc_low_latency");
+        // A barrier leaves out the instruction cache and the AUX table (Mesa 1dd43964c70, mesa-light-barriers.patch); the start of a submit
+        // still invalidates both. Off by default: bit 16384 of the second number, every process, read once at start;
+        // NVMTL_LIGHT_BARRIERS=0 or 1 with NVMTL_PROCESS_ENV=1.
+        const char *lb = getenv("NVMTL_LIGHT_BARRIERS");
+        if (lb && *lb ? lb[0] == '1' : (nvmtl_xe_live_second() & 16384u) != 0) {
+            setenv("XEGFX_LIGHT_BARRIERS", "1", 1); if (ws || lb) nvlog_raw("vk: light barriers"); }
+        else unsetenv("XEGFX_LIGHT_BARRIERS");
     }
     g_lib = dlopen(NVMTL_ICD_LIB, RTLD_NOW | RTLD_LOCAL);
     if (g_lib) {
