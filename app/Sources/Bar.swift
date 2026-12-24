@@ -243,8 +243,13 @@ final class BarPicture: NSImageView {
         }
         if let p = popover, p.isShown { p.close(); return }
         let p = NSPopover(); p.behavior = .transient; p.delegate = self
-        let h = NSHostingController(rootView: MonitorView(compact: true).frame(width: 430, height: 520)); h.view.frame.size = NSSize(width: 430, height: 520)
-        p.contentViewController = h; p.contentSize = NSSize(width: 430, height: 520)
+        if self.p === BarPrefs.rtx {   // the NVIDIA item opens the mux and nothing else
+            let mux = MuxSwitch.shared; mux.forget()
+            let h = NSHostingController(rootView: MuxCard(small: true).padding(16).frame(width: 430).fixedSize(horizontal: false, vertical: true).onAppear { mux.open() }.onDisappear { mux.close() })
+            h.sizingOptions = .preferredContentSize; p.contentViewController = h
+        } else {
+            let h = NSHostingController(rootView: MonitorView(compact: true).frame(width: 430, height: 520)); h.view.frame.size = NSSize(width: 430, height: 520)
+            p.contentViewController = h; p.contentSize = NSSize(width: 430, height: 520) }
         p.show(relativeTo: b.bounds, of: b, preferredEdge: .minY); NSApp.activate(ignoringOtherApps: true); popover = p
     }
     func popoverDidClose(_ n: Notification) { popover?.contentViewController = nil; popover = nil }

@@ -28,7 +28,7 @@ func muxNeeds(_ s: MuxState?, args: [String], tool: Bool) -> [MuxNeed] {
     let a = muxArgs.filter { !args.contains($0) }
     if !a.isEmpty { o.append(.bootArgs(a)) }
     if !tool { o.append(.oldTool) }
-    guard let s else { return o }
+    guard let s else { return o.isEmpty ? [.notReady] : o }   // nobody answers for the mux
     if s.place == .nvidia { return [] }
     if s.lit == nil { o.append(.kexts) } else if s.lit != 2 && a.isEmpty && s.place == .intel { o.append(.panelNotWaited) }
     if !s.hybrid && s.place == .intel { o.append(.notHybrid) }

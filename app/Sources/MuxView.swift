@@ -13,6 +13,7 @@ import SwiftUI
     private var viewers = 0, timer: Timer?, folder: URL?, moved: NSObjectProtocol?, asked = false
 
     func open() { viewers += 1; watch() }
+    func forget() { if !busy { note = Loc(""); failed = false } }
     func close() { viewers = max(0, viewers - 1); watch() }
     private func watch() {
         guard viewers > 0 || busy else { timer?.invalidate(); timer = nil; return }
@@ -40,7 +41,8 @@ import SwiftUI
             catch { note = (error as? EFIError)?.text ?? Loc(error.localizedDescription); failed = true }
             question?.close(); question = nil; if let m = moved { NotificationCenter.default.removeObserver(m); moved = nil }
             if let f = folder { try? FileManager.default.removeItem(at: f); folder = nil }
-            busy = false; watch() }
+            busy = false; watch()
+            if failed, viewers == 0, !note.e.hasPrefix("Cancelled") { (NSApp.delegate as? AppDelegate)?.showMux() } }   // started from the menu bar, whose window is closed by now
     }
     /// NullMoth's two kexts from the XeGfx zip in place of the ones installed, or back again. Both take effect at the next start.
     func kexts(_ put: Bool, signer: String) {
@@ -112,15 +114,7 @@ struct MuxView: View {
             VStack(alignment: .leading, spacing: 18) {
                 GroupBox {
                     VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 12) {
-                            Image(systemName: "laptopcomputer").font(.largeTitle).foregroundStyle(there ? .green : .blue)
-                            VStack(alignment: .leading) { Text(title).font(.title3.bold()); Text(sub).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
-                            Spacer()
-                            if m.busy { ProgressView().controlSize(.small) }
-                            else if there { Button(L("Desativar o mux", "Turn the mux off")) { m.move(.intel) }.controlSize(.large) }
-                            else { Button(L("Ativar o mux", "Turn the mux on")) { m.move(.nvidia) }.controlSize(.large).disabled(!needs.isEmpty) }
-                        }
-                        if !m.note.shown.isEmpty { Label(m.note.shown, systemImage: (m.failed ? Status.failure : .ok).icon).foregroundStyle((m.failed ? Status.failure : .ok).color).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+                        MuxCard()
                         Text(L("Beta: testado em um notebook só. A tela apaga por alguns segundos na troca, e um reinício sempre começa na Intel.",
                                "Beta: tested on one laptop only. The display goes dark for a few seconds, and a restart always begins on the Intel GPU.")).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }.padding(6)
@@ -137,11 +131,6 @@ struct MuxView: View {
                    "NVRM and NVRMFB are kept as a copy and ours take their place. This is a beta, tested on one laptop. It takes effect after a restart. Have a USB stick that starts this Mac.")) }
         .confirmationDialog(L("Repor as kexts do NullMoth?", "Put NullMoth's kexts back?"), isPresented: $askBack) { Button(L("Repor", "Put back")) { m.kexts(false, signer: signer) } }
     }
-    private var title: String { switch m.state?.place {
-        case .nvidia: L("Tela do notebook: na NVIDIA", "Built-in display: on NVIDIA"); case .trying, .changing: L("Trocando…", "Changing…")
-        default: L("Tela do notebook: na Intel", "Built-in display: on Intel") } }
-    private var sub: String { m.state?.place == .nvidia ? L("Mais desempenho em jogos, e mais consumo.", "More speed in games, and more power used.")
-        : L("Menos consumo: a NVIDIA pode dormir quando nada a usa.", "Less power used: the NVIDIA GPU can sleep when nothing uses it.") }
     @ViewBuilder private func need(_ n: MuxNeed) -> some View {
         switch n {
         case .bootArgs(let a):
@@ -163,4 +152,34 @@ struct MuxView: View {
         }
     }
     private func line(_ s: String) -> some View { HStack(alignment: .firstTextBaseline, spacing: 8) { Image(systemName: Status.warning.icon).foregroundStyle(.orange).frame(width: 18); Text(s).fixedSize(horizontal: false, vertical: true) } }
+}
+
+/// Where the built-in display is, and the button that moves it.
+struct MuxCard: View {
+    var small = false
+    @ObservedObject private var m = MuxSwitch.shared
+    @ObservedObject private var lang = BarPrefs.shared
+    private let args = currentArgs(), tool = muxToolReady()
+    var body: some View {
+        let needs = muxNeeds(m.state, args: args, tool: tool), there = m.state?.place == .nvidia
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                Image(systemName: "laptopcomputer").font(small ? .title : .largeTitle).foregroundStyle(there ? .green : .blue)
+                VStack(alignment: .leading) { Text(title).font(.title3.bold()); Text(sub).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                Spacer()
+                if m.busy { ProgressView().controlSize(.small) }
+                else if there { Button(L("Desativar o mux", "Turn the mux off")) { m.move(.intel) }.controlSize(small ? .regular : .large) }
+                else { Button(L("Ativar o mux", "Turn the mux on")) { m.move(.nvidia) }.controlSize(small ? .regular : .large).disabled(!needs.isEmpty) }
+            }
+            if !m.note.shown.isEmpty { Label(m.note.shown, systemImage: (m.failed ? Status.failure : .ok).icon).foregroundStyle((m.failed ? Status.failure : .ok).color).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+            if small && !needs.isEmpty && !there && !m.busy {
+                HStack { Label(L("Falta algo para ativar.", "Something is missing to turn it on."), systemImage: Status.warning.icon).foregroundStyle(.orange).font(.callout); Spacer()
+                    Button(L("Ver o que falta…", "See what is missing…")) { (NSApp.delegate as? AppDelegate)?.showMux() } } }
+        }
+    }
+    private var title: String { switch m.state?.place {
+        case .nvidia: L("Tela do notebook: na NVIDIA", "Built-in display: on NVIDIA"); case .trying, .changing: L("Trocando…", "Changing…")
+        default: L("Tela do notebook: na Intel", "Built-in display: on Intel") } }
+    private var sub: String { m.state?.place == .nvidia ? L("Mais desempenho em jogos, e mais consumo.", "More speed in games, and more power used.")
+        : L("Menos consumo: a NVIDIA pode dormir quando nada a usa.", "Less power used: the NVIDIA GPU can sleep when nothing uses it.") }
 }
