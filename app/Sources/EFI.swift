@@ -154,7 +154,7 @@ private func addKexts(_ add: NSMutableArray, _ chosen: [Dropped], _ present: [St
 // MARK: the folder
 
 private struct EFIRecord: Codable { var app = appVersion, date = "", written = "", original = "", addedCores = false, added: [String]?, replaced: [String]?, rescue: Bool?, toolsFolder: Bool? }   // rescue: the tool was copied; toolsFolder: OC/Tools was made for it
-private func sha(_ d: Data) -> String { SHA256.hash(data: d).map { String(format: "%02x", $0) }.joined() }
+func sha(_ d: Data) -> String { SHA256.hash(data: d).map { String(format: "%02x", $0) }.joined() }
 /// Only the contents: extended attributes would leave "._" files on a FAT stick.
 private func copyTree(_ a: URL, _ b: URL) throws {
     let f = FileManager.default; var dir: ObjCBool = false; _ = f.fileExists(atPath: a.path, isDirectory: &dir)

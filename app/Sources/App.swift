@@ -9,6 +9,7 @@ import SwiftUI
         if let i = a.firstIndex(of: "--monitor") { monitorText(i + 1 < a.count ? Int(a[i + 1]) ?? 3 : 3); return }
         if a.contains("--key") { exit(keyCommand(make: a.contains("--make"))) }
         if a.contains("--update") { exit(updateCommand()) }
+        if let i = a.firstIndex(of: "--install-script") { exit(installScriptCommand(Array(a[(i + 1)...]))) }
         if let i = a.firstIndex(of: "--stick") { exit(stickCommand(Array(a[(i + 1)...]))) }
         if let i = a.firstIndex(of: "--efi") { exit(efiCommand(Array(a[(i + 1)...]))) }
         if let i = a.firstIndex(of: "--bar-image"), i + 1 < a.count { MainActor.assumeIsolated { barPicture(a[i + 1]) }; return }

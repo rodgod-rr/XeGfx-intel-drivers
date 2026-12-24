@@ -97,7 +97,7 @@ mux() {
   for k in $NK; do tira "$EXT/$k.kext" && mv "$EXT/$k.kext.novo" "$EXT/$k.kext" || { mux_desfaz "troca do $k"; exit 1; }; done
   assina_itens "$EXT/NVRM.kext" "$EXT/NVRMFB.kext" || { mux_desfaz "assinatura"; exit 1; }
   monta "$EXT" com "$KC.g15-new" && mv -f "$KC.g15-new" "$KC" || { mux_desfaz "colecao"; exit 1; }
-  sync; echo "Kexts do mux instalados (BETA). Para ligar: boot-args xegfxmux=1 e nvfbmuxpanel=1. Reinicie; depois: sudo $BASE/xegfx-mux nvidia"
+  sync; echo "Kexts do mux instalados (BETA). Para ligar: boot-args xegfxmux=1 nvfbmuxpanel=1 nvrmmux=1 nvrmacpibl=1 (antes num pendrive). Reinicie; depois: sudo $BASE/xegfx-mux nvidia"
   echo "Voltar: sudo bash $BASE/instalar.sh mux-voltar (se o Mac nao subir, use antes o boot-arg -nvoff)"
 }
 mux_desfaz() { echo "$1: desfazendo"; mux_repoe && tira "$NG" && echo "ficaram os kexts do NullMoth de antes; a colecao em uso nao foi trocada" || echo "NAO consegui repor: rode mux-voltar antes de reiniciar"; }

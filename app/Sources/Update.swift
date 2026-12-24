@@ -125,6 +125,15 @@ func asRoot(_ script: String, prompt: String) throws -> String {
     return out
 }
 
+/// --install-script <XeGfx-version.zip> [--signer <script>] [--mux]: prints what the Install button would run as administrator, for a package that is not published yet.
+func installScriptCommand(_ a: [String]) -> Int32 {
+    guard let z = a.first, let d = FileManager.default.contents(atPath: z) else { print("--install-script <XeGfx-version.zip> [--signer <script>] [--mux]"); return 2 }
+    let u = URL(fileURLWithPath: z), v = u.deletingPathExtension().lastPathComponent.replacingOccurrences(of: "XeGfx-", with: "")
+    var s = a.firstIndex(of: "--signer").flatMap { $0 + 1 < a.count ? a[$0 + 1] : nil }; let how = readSigning()
+    if s == nil { switch how { case .adHoc: break; case .appKey: s = keyHome + "/sign.sh"; default: print("signing: \(how): choose with --signer"); return 1 } }
+    print("# signing: \(how), with \(s ?? "an ad hoc signature")\n" + installScript(zip: u.path, release: Release(version: v, url: u, size: d.count, sha: sha(d)), signer: s, action: a.contains("--mux") ? "mux" : "instalar")); return 0
+}
+
 /// --update: compares the versions and downloads the newest one. Installs nothing.
 func updateCommand() -> Int32 {
     let g = DispatchSemaphore(value: 0); var code: Int32 = 0
