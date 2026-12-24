@@ -18,7 +18,8 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   use the GPU before it was back; either way it was lost until a restart (issues 6 and 15). With this on, the driver waits for the GPU to finish, stops its firmware and
   interrupts, holds back whoever wants to use it, and on the way up waits for the GPU to answer, puts back the memory map if it was lost, resets it and loads the firmware again.
   `debug.xegfx_pm_test` does the whole way while awake (2: with the GPU reset in between), `debug.xegfx_pm_info` tells how it went.
-  Compiled, and its two gates tested outside the kernel. **Not run on a Mac yet.**
+  Run awake on the G15 (UHD, display 12) with a program checking its own sums on the GPU: six times down and up, three of them with the GPU reset in between, 19807 submissions,
+  no error and no wrong number or pixel; about 150 ms down (mostly the wait for i915's last reference) and 5 ms up. **Not tried in a real sleep yet**, nor on a machine whose sleep cuts the power.
 - **Display 13 (Alder Lake-P, Raptor Lake-P): the panel's linearization table is written whole.** It has 129 entries there and the driver wrote 33, as on display 12,
   so the rest of the curve was whatever the hardware held. Seen when macOS gives the pipe a linearization, that is, with a colour profile that needs one. Found by @rodrigosalesf (issue 14).
 - **The pipe can round and keep precision as Linux sets it; off by default** (`debug.xefb_pipe_misc=1`, or `xeintelfbpipemisc=1` in the boot arguments; display 12 and 13).
