@@ -12,6 +12,7 @@
 static void __iomem *xg_vbl_regs;
 static void (*xg_vbl_fn)(void *);
 static void *xg_vbl_arg;
+static int xg_vbl_on;
 
 void
 xg_vblank_attach(void __iomem *regs)
@@ -49,6 +50,7 @@ xg_vblank_set(void (*fn)(void *), void *arg, int on)
 		xg_vbl_arg = arg;
 		smp_store_release(&xg_vbl_fn, fn);
 	}
+	WRITE_ONCE(xg_vbl_on, on);
 	if (on) {
 		raw_reg_write(regs, GEN8_DE_PIPE_IIR(PIPE_A), GEN8_PIPE_VBLANK);
 		raw_reg_write(regs, GEN8_DE_PIPE_IER(PIPE_A), GEN8_PIPE_VBLANK);
@@ -58,4 +60,12 @@ xg_vblank_set(void (*fn)(void *), void *arg, int on)
 		raw_reg_write(regs, GEN8_DE_PIPE_IMR(PIPE_A), ~0u);
 	}
 	return (0);
+}
+
+/* after i915's interrupts have been off for a sleep: as the framebuffer had it */
+void
+xg_vblank_resume(void)
+{
+	if (READ_ONCE(xg_vbl_on))
+		(void)xg_vblank_set(NULL, NULL, 1);
 }

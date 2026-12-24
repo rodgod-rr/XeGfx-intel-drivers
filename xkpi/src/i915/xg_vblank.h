@@ -4,4 +4,5 @@
 void xg_vblank_attach(void __iomem *regs);
 void xg_vblank_irq(void __iomem *regs);
 int xg_vblank_set(void (*fn)(void *), void *arg, int on);
+void xg_vblank_resume(void);
 #endif

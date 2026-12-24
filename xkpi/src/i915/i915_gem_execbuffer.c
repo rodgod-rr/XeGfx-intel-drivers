@@ -32,6 +32,7 @@
 #include "i915_reg.h"
 #include "i915_trace.h"
 #include "i915_user_extensions.h"
+#include "xg_pm.h"
 #include "xg_ebtime.h"	/* <wtl> phase timers </wtl> */
 
 #ifdef __FreeBSD__
@@ -3641,7 +3642,14 @@ i915_gem_execbuffer2_ioctl(struct drm_device *dev, void *data,
 		return -EFAULT;
 	}
 
+	/* XeGfx: a submission waits here while the GPU is down for a sleep */
+	err = xg_exec_enter();
+	if (err) {
+		kvfree(exec2_list);
+		return err;
+	}
 	err = i915_gem_do_execbuffer(dev, file, args, exec2_list);
+	xg_exec_leave();
 
 	/*
 	 * Now that we have begun execution of the batchbuffer, we ignore

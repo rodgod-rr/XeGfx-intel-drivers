@@ -13,6 +13,12 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 - **Four fixes in Mesa.** Three come from Mesa itself after our version: drawing to new targets with the same shader could keep the old map of outputs; shaders that need
   1 and 2 KB of scratch memory shared one buffer, too small for the second (a hang on Tiger Lake); the compiler could write past a block of its own.
   The fourth follows Intel's manual: a multisampled target of 8 or 16 bits per sample is no longer cleared the fast way, which can hang. The images of the test scenes are the same as before.
+- **The GPU can be taken down before a sleep and brought up after it, as Linux does; off by default** (`xegfxpm=1`, or `debug.xegfx_pm=1` while awake).
+  Until now macOS never told the driver about a sleep. After one that cuts the GPU's power (S3) its firmware and settings were gone, and after a deep idle the desktop could
+  use the GPU before it was back; either way it was lost until a restart (issues 6 and 15). With this on, the driver waits for the GPU to finish, stops its firmware and
+  interrupts, holds back whoever wants to use it, and on the way up waits for the GPU to answer, puts back the memory map if it was lost, resets it and loads the firmware again.
+  `debug.xegfx_pm_test` does the whole way while awake (2: with the GPU reset in between), `debug.xegfx_pm_info` tells how it went.
+  Compiled, and its two gates tested outside the kernel. **Not run on a Mac yet.**
 - **Display 13 (Alder Lake-P, Raptor Lake-P): the panel's linearization table is written whole.** It has 129 entries there and the driver wrote 33, as on display 12,
   so the rest of the curve was whatever the hardware held. Seen when macOS gives the pipe a linearization, that is, with a colour profile that needs one. Found by @rodrigosalesf (issue 14).
 - **The pipe can round and keep precision as Linux sets it; off by default** (`debug.xefb_pipe_misc=1`, or `xeintelfbpipemisc=1` in the boot arguments; display 12 and 13).

@@ -451,6 +451,8 @@ xg_gt_check(void)
  * only an IOPCIDevice with nmxgpu-claimed, so nothing matched the live iGPU at boot; registerService re-runs matching
  * on the nub, which adds the accelerator in its own match category and leaves every existing client alone.
  */
+static bool xg_power_start(IOPCIDevice *gpu);
+static int gPmOn = -1;	/* xegfxpm=1 or debug.xegfx_pm=1; -1 until the boot-arg has been read */
 static int
 xg_accel_claim(void)
 {
@@ -461,8 +463,82 @@ xg_accel_claim(void)
 	gpu->setProperty("nmxgpu-claimed", kOSBooleanTrue);
 	gClaimed = true;	/* before matching runs again: XeGfxBoot then knows the stages are done */
 	gpu->registerService();
+	if (gPmOn < 0) {
+		int on = 0;
+		gPmOn = PE_parse_boot_argn("xegfxpm", &on, sizeof(on)) && on == 1;
+	}
+	if (gPmOn == 1 && !xg_power_start(gpu))
+		IOLog("XeGfx: sleep: could not join the power tree\n");
 	gpu->release();
 	return 1;
+}
+
+/*
+ * The GPU's place in macOS's power tree, below its PCI device: told to go down before the device does and to come up
+ * after it, in a full wake and in a dark one alike. Off unless xegfxpm=1 (or debug.xegfx_pm=1 while awake).
+ */
+class XeGfxPower : public IOService {
+	OSDeclareDefaultStructors(XeGfxPower)
+public:
+	bool start(IOService *provider) override;
+	IOReturn setPowerState(unsigned long state, IOService *device) override;
+};
+OSDefineMetaClassAndStructors(XeGfxPower, IOService)
+
+static XeGfxPower *gPower;
+
+bool
+XeGfxPower::start(IOService *provider)
+{
+	static IOPMPowerState st[2] = {
+	    { kIOPMPowerStateVersion1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+	    { kIOPMPowerStateVersion1, kIOPMDeviceUsable, kIOPMPowerOn, kIOPMPowerOn, 0, 0, 0, 0, 0, 0, 0, 0 } };
+
+	if (!IOService::start(provider))
+		return false;
+	PMinit();
+	provider->joinPMtree(this);
+	if (registerPowerDriver(this, st, 2) != IOPMNoErr) {
+		PMstop();
+		return false;
+	}
+	changePowerStateTo(1);
+	registerService();
+	return true;
+}
+
+/* on a thread of the power tree, which waits for the answer before it takes the PCI device down */
+IOReturn
+XeGfxPower::setPowerState(unsigned long state, IOService *)
+{
+	xg_td_in in(XG_TD_MUST);
+	if (state == 0) {
+		if (gPmOn == 1)
+			xg_i915_pm_suspend(0);
+	} else
+		xg_i915_pm_resume();	/* also when it has been turned off meanwhile */
+	return kIOPMAckImplied;
+}
+
+static bool
+xg_power_start(IOPCIDevice *gpu)
+{
+	if (gPower)
+		return true;
+	XeGfxPower *p = OSTypeAlloc(XeGfxPower);
+	if (!p)
+		return false;
+	if (!p->init() || !p->attach(gpu)) {
+		p->release();
+		return false;
+	}
+	if (!p->start(gpu)) {
+		p->detach(gpu);
+		p->release();
+		return false;
+	}
+	gPower = p;
+	return true;
 }
 
 /* stage 5: a kernel request per engine proves GuC submission, the MSI path and the breadcrumb wake together */
@@ -1216,6 +1292,63 @@ SYSCTL_PROC(_debug, OID_AUTO, xegfx_freq_max, CTLTYPE_INT | CTLFLAG_WR | CTLFLAG
     "write MHz: max_freq_mhz");
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_freq_boost, CTLTYPE_INT | CTLFLAG_WR | CTLFLAG_LOCKED, (void *)2, 0, xegfx_freq_set_sysctl, "I",
     "write MHz: boost_freq_mhz");
+static int
+xegfx_pm_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+	int v = gPmOn == 1, err = sysctl_handle_int(nullptr, &v, 0, req);
+
+	if (err || !req->newptr)
+		return err;
+	if (v < 0 || v > 1 || gRunning || gStage < 7)
+		return EINVAL;
+	if (v) {
+		IOPCIDevice *gpu = xg_find_igpu();
+		bool ok = gpu && xg_power_start(gpu);
+
+		OSSafeReleaseNULL(gpu);
+		if (!ok)
+			return EIO;
+	}
+	gPmOn = v;
+	return 0;
+}
+/* the whole way down and up while awake: 1 as in a sleep that keeps the GPU's state, 2 with the GPU reset in between, as
+ * in one that cuts its power. The desktop stands still for the time it takes. */
+static int
+xegfx_pm_test_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+	static int last;
+	int v = last, err = sysctl_handle_int(nullptr, &v, 0, req);
+
+	if (err || !req->newptr)
+		return err;
+	if (v < 1 || v > 2 || gRunning || gStage < 7)
+		return EINVAL;
+	xg_td_in in(XG_TD_MUST);
+	if (xg_i915_pm_down())
+		return EBUSY;
+	int rc = xg_i915_pm_suspend(v == 2);
+	if (rc == 0) {
+		IOSleep(100);
+		rc = xg_i915_pm_resume();
+	}
+	last = rc ? rc : v;
+	return rc ? EIO : 0;
+}
+static int
+xegfx_pm_info_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+	char b[384];
+
+	xg_i915_pm_info(b, sizeof(b));
+	return SYSCTL_OUT(req, b, strlen(b) + 1);
+}
+SYSCTL_PROC(_debug, OID_AUTO, xegfx_pm, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, xegfx_pm_sysctl, "I",
+    "1: the GPU is taken down before a sleep and brought up after it (default 0; boot-arg xegfxpm)");
+SYSCTL_PROC(_debug, OID_AUTO, xegfx_pm_test, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, xegfx_pm_test_sysctl, "I",
+    "test while awake: the GPU down and up, 1 with its state kept, 2 with a reset in between");
+SYSCTL_PROC(_debug, OID_AUTO, xegfx_pm_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, nullptr, 0, xegfx_pm_info_sysctl, "A",
+    "how the last way down and up went");
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_mem, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, xegfx_mem_sysctl, "A",
     "XeGfx M_NOWAIT reserve per size class and its misses");
 /* <wtl> execbuf phase timers (xkpi/src/i915/i915_gem_execbuffer.c) */
@@ -1327,6 +1460,7 @@ static struct sysctl_oid *const gOids[] = {
 	&sysctl__debug_xegfx_spin,
 	&sysctl__debug_xegfx_eb,
 	&sysctl__debug_xegfx_pages, &sysctl__debug_xegfx_threads, &sysctl__debug_xegfx_vm_chunk, &sysctl__debug_xegfx_vm_pool, &sysctl__debug_xegfx_vm_guard, &sysctl__debug_xegfx_hold_block,
+	&sysctl__debug_xegfx_pm, &sysctl__debug_xegfx_pm_test, &sysctl__debug_xegfx_pm_info,
 	&sysctl__debug_xegfx_busy, &sysctl__debug_xegfx_freq, &sysctl__debug_xegfx_freq_min, &sysctl__debug_xegfx_freq_max, &sysctl__debug_xegfx_freq_boost,
 };
 

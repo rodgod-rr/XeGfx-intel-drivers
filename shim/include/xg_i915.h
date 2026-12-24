@@ -68,6 +68,13 @@ struct xg_i915_stress {
 /* GPGPU walker load on the render engine for about 'seconds'; 0, or the negative errno of the first failure
  * (-ETIME hung, -EIO reset, -EILSEQ wrong data); sleeps */
 int xg_i915_stress(struct xg_i915_stress *st, int seconds);
+/* the GPU down before a system sleep and up after it, as Linux does it (xkpi/src/i915/xg_i915_pm.c). suspend: 0, or a
+ * negative errno with the GPU left running (still busy after 5 s); reset 1 also resets the whole GPU, for a test while
+ * awake. resume does nothing when the GPU is not down. Thread context, both sleep */
+int xg_i915_pm_suspend(int reset);
+int xg_i915_pm_resume(void);
+int xg_i915_pm_down(void);
+int xg_i915_pm_info(char *buf, unsigned long len);
 /* keep i915 off the GGTT range the boot surface scans out of (Hybrid, display disabled); 0 or a negative errno */
 int xg_i915_reserve_bootfb(unsigned long long offset, unsigned long long size);
 /* a GGTT range (256 KiB aligned) over these physical pages for the display plane, PAT index pat (0-3); *offset set.
