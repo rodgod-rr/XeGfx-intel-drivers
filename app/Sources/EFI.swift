@@ -33,8 +33,8 @@ func setArg(_ list: [String], _ a: String) -> [String] {
     return a.contains("=") ? list.filter { !$0.hasPrefix(name + "=") } + [a] : list.contains(a) ? list : list + [a]
 }
 
-/// `present`: the bundles already in OC/Kexts, by path.
-func planEFI(_ data: Data, _ o: EFIOptions, coresPresent: Bool, present: [String: Bundle1] = [:], rescuePresent: Bool = false) throws -> EFIPlan {
+/// `present`: the bundles already in OC/Kexts, by path. `ours`: the version of IntelHybridCores inside the app; an older one there is replaced.
+func planEFI(_ data: Data, _ o: EFIOptions, coresPresent: Bool, present: [String: Bundle1] = [:], rescuePresent: Bool = false, ours: String? = nil) throws -> EFIPlan {
     guard let root = try? PropertyListSerialization.propertyList(from: data, options: .mutableContainersAndLeaves, format: nil) as? NSMutableDictionary,
           let kernel = root["Kernel"] as? NSMutableDictionary, let add = kernel["Add"] as? NSMutableArray,
           let props = (root["DeviceProperties"] as? NSMutableDictionary)?["Add"] as? NSMutableDictionary,
@@ -90,6 +90,8 @@ func planEFI(_ data: Data, _ o: EFIOptions, coresPresent: Bool, present: [String
             log.append(Loc("Acrescentar o \(coresKext) depois do Lilu", "Add \(coresKext) after Lilu"))
         }
         if !coresPresent { copy = true; log.append(Loc("Copiar o \(coresKext) para OC/Kexts", "Copy \(coresKext) to OC/Kexts")) }
+        else if let ours, let v = present[coresKext]?.version, v.compare(ours, options: .numeric) == .orderedAscending { copy = true
+            log.append(Loc("Trocar o \(coresKext) \(v) pelo \(ours)", "Replace \(coresKext) \(v) with \(ours)")) }
         if !args.contains("ctrsmt=off") { for e in add where enabled(e) && bundle(e) == "CpuTopologyRebuild.kext" { disable(e, "CpuTopologyRebuild.kext") } }
     }
     if o.rescue {
@@ -168,6 +170,7 @@ struct EFIFolder {
     private var record: URL { oc.appendingPathComponent("xegfx-setup.json") }
     private var cores: URL { oc.appendingPathComponent("Kexts/" + coresKext) }
     private var kexts: URL { oc.appendingPathComponent("Kexts") }
+    var coresSource = Bundle.main.resourceURL?.appendingPathComponent(coresKext)
     private var oldKexts: URL { oc.appendingPathComponent("xegfx-setup-old-kexts") }
     private var tools: URL { oc.appendingPathComponent("Tools") }
     private var rescue: URL { tools.appendingPathComponent(rescueTool) }
@@ -208,7 +211,8 @@ struct EFIFolder {
                 throw EFIError("Ainda não tire o amfi_get_out_of_my_way: o AMFI recusaria um driver, e a tela poderia ficar preta.",
                                "Do not take amfi_get_out_of_my_way out yet: AMFI would refuse a driver, and the screen could stay black.") }
             o.kexts = try anchorKexts(present: here) + o.kexts.filter { ![engineKext, anchorKext].contains($0.name) } }
-        return try planEFI(try Data(contentsOf: config), o, coresPresent: FileManager.default.fileExists(atPath: cores.path), present: here, rescuePresent: FileManager.default.fileExists(atPath: rescue.path)) }
+        return try planEFI(try Data(contentsOf: config), o, coresPresent: FileManager.default.fileExists(atPath: cores.path), present: here, rescuePresent: FileManager.default.fileExists(atPath: rescue.path),
+                           ours: coresSource.flatMap { readBundle($0, path: coresKext)?.version }) }
 
     /// `expected`: the plan the person saw. If the file changed in between, nothing is written.
     func apply(_ o: EFIOptions, expected: EFIPlan) throws {
@@ -216,21 +220,21 @@ struct EFIFolder {
         let f = FileManager.default, old = try Data(contentsOf: config), p = try plan(o)
         guard p.config == expected.config, p.copyCores == expected.copyCores, p.kexts == expected.kexts, p.copyRescue == expected.copyRescue else { throw EFIError("A EFI mudou depois da prévia. Confira de novo.", "The EFI changed after the preview. Check it again.") }
         guard !p.changes.isEmpty else { return }
-        let source = Bundle.main.resourceURL?.appendingPathComponent(coresKext)
+        let source = coresSource, oldCores = p.copyCores && f.fileExists(atPath: cores.path)
         if p.copyCores, source.map({ f.fileExists(atPath: $0.path) }) != true { throw EFIError("Falta o \(coresKext) dentro do app.", "\(coresKext) is missing inside the app.") }
         let tool = Bundle.main.resourceURL.flatMap { try? Data(contentsOf: $0.appendingPathComponent(rescueTool)) }
         if p.copyRescue, tool == nil { throw EFIError("Falta o \(rescueTool) dentro do app.", "\(rescueTool) is missing inside the app.") }
         try old.write(to: backup)
         guard try Data(contentsOf: backup) == old else { throw EFIError("A cópia de segurança falhou. Nada mudou.", "The backup failed. Nothing changed.") }
-        let there = p.kexts.map(\.name).filter { f.fileExists(atPath: kexts.appendingPathComponent($0).path) }
-        let r = EFIRecord(date: ISO8601DateFormatter().string(from: Date()), written: sha(p.config), original: sha(old), addedCores: p.copyCores, added: p.kexts.map(\.name).filter { !there.contains($0) }, replaced: there,
+        let there = p.kexts.map(\.name).filter { f.fileExists(atPath: kexts.appendingPathComponent($0).path) } + (oldCores ? [coresKext] : [])
+        let r = EFIRecord(date: ISO8601DateFormatter().string(from: Date()), written: sha(p.config), original: sha(old), addedCores: p.copyCores && !oldCores, added: p.kexts.map(\.name).filter { !there.contains($0) }, replaced: there,
                           rescue: p.copyRescue, toolsFolder: p.copyRescue && !f.fileExists(atPath: tools.path))
         if f.fileExists(atPath: oldKexts.path) { try f.removeItem(at: oldKexts) }
         do { for n in there { try f.createDirectory(at: oldKexts, withIntermediateDirectories: true); try copyTree(kexts.appendingPathComponent(n), oldKexts.appendingPathComponent(n)) } }
         catch { try? f.removeItem(at: oldKexts); try? f.removeItem(at: backup); throw error }
         try JSONEncoder().encode(r).write(to: record)
         do {
-            if p.copyCores, let s = source { try copyTree(s, cores) }
+            if p.copyCores, let s = source { if oldCores { try f.removeItem(at: cores) }; try copyTree(s, cores) }
             for k in p.kexts { let u = kexts.appendingPathComponent(k.name); if f.fileExists(atPath: u.path) { try f.removeItem(at: u) }; try copyTree(k.url, u) }
             if p.copyRescue, let t = tool { try f.createDirectory(at: tools, withIntermediateDirectories: true); try t.write(to: rescue)
                 guard try Data(contentsOf: rescue) == t else { throw EFIError("O que foi gravado não confere.", "What was written does not match.") } }

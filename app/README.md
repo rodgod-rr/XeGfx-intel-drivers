@@ -11,7 +11,8 @@ administrator password.
 - Install: prepares a test EFI on a USB stick (or a copied folder) for XeGfx and IntelHybridCores, with boot options. It lists every
   change first, keeps the original `config.plist` and can undo. FAT volumes that are not USB, a memory card or a disk image are refused, so
   the internal disk's EFI is never touched. Boot arguments: the EFI's own stay, those in use on
-  this Mac can be brought over, and each can be turned on or off. IntelHybridCores 0.5.1 (MIT) is in `vendor/`.
+  this Mac can be brought over, and each can be turned on or off. IntelHybridCores 0.5.2 (MIT) is in `vendor/`; an older one on the stick
+  is replaced, and comes back with undo.
 - Rescue: two entries in the OpenCore menu, "XeGfx: turn off" and "XeGfx: turn on again", for a Mac that no longer starts. The tool (`rescue/`)
   writes only the NVRAM counts the driver's boot guards read, so it also works for an EFI on another disk. The app can turn the driver on again too.
 - Rescue USB stick: copies this Mac's EFI to a FAT32 stick and adds those entries. The password is used only to read the internal EFI partition,

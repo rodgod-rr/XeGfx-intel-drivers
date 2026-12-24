@@ -9,6 +9,7 @@ t("G15", lv(mac("a78b", "13th Gen Intel(R) Core(TM) i5-13450HX", hybrid: true)) 
 t("issue 7 laptop", lv(mac("46a8", "12th Gen Intel(R) Core(TM) i5-1235U", hybrid: true)) == [.recommended, .reported])
 t("Tiger Lake: no hybrid cores", lv(mac("9a49", "11th Gen Intel(R) Core(TM) i7-1165G7", hybrid: false)) == [.reported, .unsupported])
 t("issue 6 laptop", lv(mac("46a6", "12th Gen Intel(R) Core(TM) i7-12700H", hybrid: true)) == [.reported, .experimental])
+t("issue 14 laptop", lv(mac("46a3", "12th Gen Intel(R) Core(TM) i5-12450H", hybrid: true)) == [.reported, .reported])
 t("i7-12700H is not the i7-12700F", lv(mac("46a6", "x i7-12700F", hybrid: true))[1] == .reported)
 t("Comet Lake refused", lv(mac("9bc4", "Intel(R) Core(TM) i7-10750H CPU", hybrid: false)) == [.unsupported, .unsupported])
 t("no Intel GPU", lv(Machine()) == [.unsupported, .unsupported])
@@ -98,6 +99,19 @@ t("EFI: at the end the app takes the AMFI argument out by itself", a2.args == ["
 try! usb.apply(last, expected: a2)
 t("EFI: written", usb.bootArgs == ["keepsyms=1"] && fm.fileExists(atPath: oc + "/Kexts/\(engineKext)/Contents/MacOS/AMFIAnchor") && readKextFolder(URL(fileURLWithPath: oc + "/Kexts")).good.count == 3)
 try! usb.undo(); t("EFI: undone", usb.bootArgs.count == 2 && (try! fm.contentsOfDirectory(atPath: oc + "/Kexts")) == ["Lilu.kext"])
+// an older IntelHybridCores on the stick gives way to the one beside this test, and comes back
+let hc = oc + "/Kexts/" + coresKext, ours = readBundle(URL(fileURLWithPath: coresKext), path: coresKext)!.version
+func version(_ p: String) -> String { readBundle(URL(fileURLWithPath: p), path: coresKext)?.version ?? "none" }
+func stick(_ v: String) { try? fm.removeItem(atPath: hc); try! fm.createDirectory(atPath: hc + "/Contents/MacOS", withIntermediateDirectories: true); fm.createFile(atPath: hc + "/Contents/MacOS/IntelHybridCores", contents: Data("old".utf8))
+    try! (["CFBundleIdentifier": "io.github.rodgod-rr.IntelHybridCores", "CFBundleExecutable": "IntelHybridCores", "CFBundleShortVersionString": v] as NSDictionary).write(to: URL(fileURLWithPath: hc + "/Contents/Info.plist")) }
+try! efi(["Lilu.kext", coresKext], args: "").write(to: URL(fileURLWithPath: oc + "/config.plist"))
+stick("0.5.1"); let c1 = try! usb.plan(EFIOptions(cores: true)); t("cores: 0.5.2 in the app, 0.5.1 replaced", ours == "0.5.2" && c1.copyCores && c1.changes.count == 1)
+try! usb.apply(EFIOptions(cores: true), expected: c1); t("cores: written", version(hc) == ours && fm.contents(atPath: hc + "/Contents/MacOS/IntelHybridCores") == fm.contents(atPath: coresKext + "/Contents/MacOS/IntelHybridCores"))
+try! usb.undo(); t("cores: the old one is back", version(hc) == "0.5.1" && fm.contents(atPath: hc + "/Contents/MacOS/IntelHybridCores") == Data("old".utf8) && !fm.fileExists(atPath: oc + "/xegfx-setup-old-kexts"))
+for v in [ours, "0.5.10", "0.6.0"] { stick(v); t("cores: \(v) stays", (try! usb.plan(EFIOptions(cores: true))).changes.isEmpty) }
+try! fm.removeItem(atPath: hc); let c2 = try! usb.plan(EFIOptions(cores: true)); try! usb.apply(EFIOptions(cores: true), expected: c2); t("cores: copied when missing", version(hc) == ours); try! usb.undo(); t("cores: and taken out", !fm.fileExists(atPath: hc))
+let kinds = { (s: String?) in (0..<16).map(coreKinds(s)).joined(separator: ",") }
+t("cores: kinds", kinds("state 1 mode 2 auto P 0xff E 0xf00 LPE 0xf000 off tab") == "P,P,P,P,P,P,P,P,E,E,E,E,LP,LP,LP,LP" && kinds("mode 2 P 0xfff E 0xf000 bg E/P") == "P,P,P,P,P,P,P,P,P,P,P,P,E,E,E,E" && kinds(nil) == String(repeating: ",", count: 15))
 lilu("1.6.8"); t("EFI: an old Lilu is refused", (try? usb.plan(EFIOptions(anchor: true))) == nil)
 try! fm.createDirectory(atPath: tmp + "/gpu/a.bundle", withIntermediateDirectories: true); try! fm.copyItem(atPath: CommandLine.arguments[0], toPath: tmp + "/gpu/a.bundle/x"); try! fm.copyItem(atPath: tool, toPath: tmp + "/gpu/signed"); try! "x".write(toFile: tmp + "/gpu/text", atomically: true, encoding: .utf8)
 t("a driver without a certificate is named", unsignedDrivers([tmp + "/gpu"]) == ["a.bundle"])

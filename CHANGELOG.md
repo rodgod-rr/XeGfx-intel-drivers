@@ -88,6 +88,7 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   AMFIAnchor accepts the key and every installed driver has a certificate. On the G15, started from a USB stick with AMFI on, macOS trusted a program signed with the key. **Installing the driver signed with it, and taking the
   argument out on a real EFI, are not tested yet.**
   A Credits tab names the projects inside the app.
+- **App: IntelHybridCores 0.5.2** in place of 0.5.1. A stick that already has an older one gets the new one, and undo brings the old one back. The monitor names LP-E cores (Panther Lake, with `-hclpe`).
 - **CpuTopologyRebuild: the app and the guides now say to use IntelHybridCores in its place** ([#7](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/7)). After v0.2.2-beta.1.
 - **DC9 during system sleep on Alder/Raptor Lake-P, U, H and N (display 13), for testing; off by default** ([#9](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/9)).
   A Latitude 7430 (`46a8`) sleeps with the panel off but stops at PC8, as the test laptop did while its display had no DC state to enter. DC9 was limited

@@ -14,11 +14,13 @@ private let gpuKnown: [String: (Level, String, String)] = [
     "a78b": (.recommended, "testada todos os dias num Dell G15 5530", "in daily use on a Dell G15 5530"),
     "46a8": (.recommended, "confirmada na 0.1.6 num Vivobook 15", "confirmed with 0.1.6 on a Vivobook 15"),
     "9a49": (.reported, "um relato de uso, na 0.1.5", "one working report, with 0.1.5"),
-    "46a6": (.reported, "um relato de uso, na 0.2.2-beta.1", "one working report, with 0.2.2-beta.1")]
+    "46a6": (.reported, "dois relatos de uso, o último na 0.2.2-beta.1", "two working reports, the latest with 0.2.2-beta.1"),
+    "46a3": (.reported, "um relato de uso, numa 0.2.2-beta.1 modificada", "one working report, with a modified 0.2.2-beta.1")]
 private let cpuKnown: [(String, Level, String, String)] = [
     ("i5-13450HX", .recommended, "testado todos os dias", "in daily use"),
     ("i9-13900H", .reported, "há relato de uso", "reported by a user"), ("i7-12700F", .reported, "há relato de uso", "reported by a user"),
-    ("i5-1235U", .reported, "há relato de uso", "reported by a user"), ("i7-1265U", .reported, "há relato de uso", "reported by a user")]
+    ("i5-1235U", .reported, "há relato de uso", "reported by a user"), ("i7-1265U", .reported, "há relato de uso", "reported by a user"),
+    ("i5-12450H", .reported, "há relato de uso", "reported by a user")]
 let knownArgs = ["xegfx", "-xegfx", "xeintelfb", "-xeintelfb", "-xefb", "hc", "-hc", "nv", "-nvrm", "-nvoff", "-nvkms", "amfi", "ctrsmt", "-wegnoegpu", "ipc_control_port_options"]
 
 func modules(_ m: Machine, kexts: Set<String>) -> [Module] {
@@ -68,7 +70,7 @@ func diagnose() -> Diagnosis {
     // the computer
     add("gpu", Loc("GPU compatível", "Supported GPU"), video.level == .unsupported ? .failure : video.level == .caution || video.level == .experimental ? .warning : .ok, video.reason)
     let major = Int(m.macOS.split(separator: ".").first ?? "") ?? 0
-    add("macos", "macOS", major == 26 ? .ok : major == 15 ? .warning : .failure, "\(m.macOS) (\(m.build))" + (major == 26 ? "" : major == 15 ? Loc(": só um relato", ": one report only") : Loc(": nunca testado", ": never tested")))
+    add("macos", "macOS", major == 26 ? .ok : major == 15 ? .warning : .failure, "\(m.macOS) (\(m.build))" + (major == 26 ? "" : major == 15 ? Loc(": só dois relatos", ": two reports only") : Loc(": nunca testado", ": never tested")))
     add("opencore", "OpenCore", m.openCore == nil ? .warning : .ok, m.openCore.map { Loc($0) } ?? Loc("versão não informada (ExposeSensitiveData)", "version not exposed (ExposeSensitiveData)"))
     var csr: UInt32 = 0; _ = csr_get_active_config(&csr)
     add("sip", "SIP", csr & 1 == 1 ? .ok : .failure, Loc(String(format: "0x%x: ", csr)) + (csr & 1 == 1 ? Loc("permite kexts de terceiros", "third party kexts allowed") : Loc("não permite kexts de terceiros", "third party kexts not allowed")))

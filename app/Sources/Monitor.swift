@@ -5,7 +5,7 @@ import IOKit
 
 struct GPUReading: Identifiable { var id: String, name: String, use: Double? = nil, clock: Double? = nil, detail: [(String, Double)] = [], mhz: Int? = nil, temp: Double? = nil, vram: UInt64? = nil, note = "" }
 struct Reading {
-    var cores: [Double] = [], isE: [Bool] = [], cpu = 0.0, cpuTemp: Double?
+    var cores: [Double] = [], kinds: [String] = [], cpu = 0.0, cpuTemp: Double?
     var ramTotal: UInt64 = 0, ramUsed: UInt64 = 0, wired: UInt64 = 0, compressed: UInt64 = 0, swap: UInt64 = 0
     var gpus: [GPUReading] = []
     var ramPercent: Double { ramTotal > 0 ? 100 * Double(ramUsed) / Double(ramTotal) : 0 }
@@ -15,10 +15,7 @@ struct Reading {
 final class Sampler {
     private var ticks: [[UInt32]] = [], busy: [String: Double] = [:]
     private let machine: [GPU]
-    private lazy var eMask: UInt64 = {      // IntelHybridCores tells which CPUs are E cores; without it the types are not known
-        guard let s = sys("debug.hc_stat"), let r = s.range(of: " E 0x[0-9a-f]+", options: .regularExpression) else { return 0 }
-        return UInt64(s[r].dropFirst(5), radix: 16) ?? 0
-    }()
+    private lazy var kinds = coreKinds(sys("debug.hc_stat"))
     init(_ gpus: [GPU]) { machine = gpus }
 
     func read() -> Reading {
@@ -34,7 +31,7 @@ final class Sampler {
                     return all > 0 ? 100 * (all - d[Int(CPU_STATE_IDLE)]) / all : 0 }
             } else { r.cores = now.map { _ in 0 } }
             ticks = now
-            r.isE = r.cores.indices.map { $0 < 64 && eMask >> UInt64($0) & 1 == 1 }
+            r.kinds = r.cores.indices.map(kinds)
             r.cpu = r.cores.isEmpty ? 0 : r.cores.reduce(0, +) / Double(r.cores.count)
         }
         r.cpuTemp = (["TC0P", "TC0D", "TC0E", "TC0F", "TCXC"] as [String]).lazy.map { (k: String) in k.withCString { xs_smc_temp($0) } }.first { $0 > 5 && $0 < 125 }
@@ -156,7 +153,7 @@ struct MonitorView: View {
         VStack(alignment: .leading, spacing: 6) {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 8), spacing: 6) {
                 ForEach(Array(r.cores.enumerated()), id: \.offset) { i, v in
-                    VStack(spacing: 2) { Text(pct(v)).font(.caption).monospacedDigit(); Meter(value: v, color: heat(v)); Text(r.isE.contains(true) ? (r.isE[i] ? "E" : "P") : "\(i + 1)").font(.caption2).foregroundStyle(.secondary) }
+                    VStack(spacing: 2) { Text(pct(v)).font(.caption).monospacedDigit(); Meter(value: v, color: heat(v)); Text(r.kinds[i].isEmpty ? "\(i + 1)" : r.kinds[i]).font(.caption2).foregroundStyle(.secondary) }
                 }
             }
         }

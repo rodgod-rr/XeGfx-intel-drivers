@@ -19,6 +19,7 @@ private let argTexts: [(String, Loc)] = [
     ("-xegfxnovp9", Loc("Sem VP9 por hardware", "No hardware VP9")), ("-xeintelfboff", Loc("Painel no vídeo básico da Apple", "Panel on Apple's basic framebuffer")),
     ("xeintelfbpower=", Loc("Economia de energia da tela", "Screen power settings")), ("-xefbsleep", Loc("Registra o repouso da tela", "Logs display sleep")),
     ("hcmode=", Loc("Modo dos núcleos P e E", "P and E core mode")), ("hcpower=", Loc("Modo dos núcleos na bateria e na tomada", "Core mode on battery and on AC")),
+    ("-hclpe", Loc("Núcleos LP-E (Panther Lake) à parte dos E", "LP-E cores (Panther Lake) apart from the E ones")),
     ("hcpl1=", Loc("Limite de energia do processador, em watts", "CPU power limit, in watts")), ("ctrsmt=", Loc("Modo do CpuTopologyRebuild", "CpuTopologyRebuild mode")),
     ("-nvoff", Loc("Driver da NVIDIA desligado", "NVIDIA driver off")), ("nvfb=", Loc("Tela pelo driver da NVIDIA", "Display through the NVIDIA driver")),
     ("nvaccel=", Loc("Aceleração do driver da NVIDIA", "NVIDIA driver acceleration")), ("amfi", Loc("Conferência de assinaturas do macOS (AMFI)", "macOS signature checks (AMFI)")),
@@ -30,3 +31,11 @@ func argText(_ a: String) -> Loc? {
     if let b = bootOptions.first(where: { $0.id == a }) { return b.text }
     return argTexts.first { $0.0.hasSuffix("=") || $0.0 == "amfi" ? a.hasPrefix($0.0) : a == $0.0 }?.1 }
 func currentArgs() -> [String] { (sys("kern.bootargs") ?? "").split(separator: " ").map(String.init) }
+
+/// P, E or LP (low power, from 0.5.2 on) for each CPU, as IntelHybridCores tells it; empty without it or on a CPU with one kind only.
+func coreKinds(_ stat: String?) -> (Int) -> String {
+    func mask(_ n: String) -> UInt64 { guard let s = stat, let r = s.range(of: " \(n) 0x[0-9a-f]+", options: .regularExpression) else { return 0 }
+        return UInt64(s[r].dropFirst(n.count + 4), radix: 16) ?? 0 }
+    let e = mask("E"), l = mask("LPE")
+    return { i in e | l == 0 || i > 63 ? "" : l >> UInt64(i) & 1 == 1 ? "LP" : e >> UInt64(i) & 1 == 1 ? "E" : "P" }
+}
