@@ -1558,12 +1558,14 @@ static void nvmtl_surface_overwrite_recorded(NVMTLCommandBuffer *cb, NVMTLTextur
     [cb->_surfOverwrites addObject:r];
 }
 static BOOL nvmtl_surface_pending_write(NVMTLCommandBuffer *cb, NVMTLTexture *t);
+#include "xg_readerwait.h"   // <wtl/>
 static void nvmtl_surface_in_for_cb(NVMTLCommandBuffer *cb, NVMTLTexture *t) {
     if (!t) return;
     NVMTLTexture *r = t->_parent ? t->_parent : t;
     nvmtl_scr_touch(cb, r, 2);   // <wtl/>
     if (r->_surf && !cb->_c.scr_hold) nvmtl_surf_diag(r->_surf, (__bridge const void *)r, NVMTL_SD_READ);   // <wtl/>
     if (cb && r->_surf && [cb->_surfOverwrites containsObject:r]) return;
+    nvmtl_rw_note(cb, r);   // <wtl/>
     // A prior committed buffer defines this GPU backing's contents.
     // Importing the old CPU surface here would run ahead of this buffer and
     // overwrite that earlier GPU write. Queue order or the application's event supplies the dependency.
@@ -8369,7 +8371,8 @@ static void nvmtl_late_present(void) {
 // batch buffer again there (they have one per slab unless it is set); 64, everywhere: the old way for fences and reset statistics;
 // 128, for the other processes, read when each starts: small tables that grow, and system Metal libraries mapped (nvmtl_small_start, off by default);
 // 256, likewise: what a shader declares but cannot use costs nothing (nvmtl_live_reads, off by default); 512 for WindowServer and 1024 for the other
-// processes, read when each starts: the GuC low latency hint (nvmtl_vk.c, off by default). A file without it means 0; no file means 1.
+// processes, read when each starts: the GuC low latency hint (nvmtl_vk.c, off by default); 32768, re-read like the first number: WindowServer waits for
+// the windows it reads, not the apps that drew them (xg_readerwait.h, off by default). A file without it means 0; no file means 1.
 // 512 constant tables read as one block; read when the process starts, so it needs a restart to change (WindowServer survives a logout).
 // 2097152 surface textures kept 1.5 s for the next wrap (NVMTLDevice.m), 268435456 half constants read together, 536870912 shared blocks, 1073741824 list of the memory in use.
 #define NVMTL_XE_LIVE_DEFAULT (512u | 8192u | 16384u | 2097152u | 33554432u | 67108864u | 268435456u | 536870912u | 1073741824u)
@@ -8493,6 +8496,7 @@ static BOOL nvmtl_ws_read_back(NVMTLCommandBuffer *cb) {
     nvmtl_xe_race_watch(self);
     if (nvmtl_cbt_on() && !_cbtCommit) _cbtCommit = nvmtl_cbt_now();
     const BOOL readBack = nvmtl_ws_read_back(self);   // before the submit: completion clears the parts
+    nvmtl_rw_wait(self); const BOOL left = nvmtl_rw_leave(self);   // <wtl> WindowServer may wait for this app's window instead (xg_readerwait.h) </wtl>
     [self nvmtlSubmitWithEvents];
     if (readBack && !(nvmtl_xe_live_raw() & 65536)) {   // bit 65536 in xe-live: off, for an A/B
         // bounded like the kernel's own wait: a command buffer that waits for an event of a later commit must not hold
@@ -8503,7 +8507,7 @@ static BOOL nvmtl_ws_read_back(NVMTLCommandBuffer *cb) {
         [_completionCondition unlock];
     }
     { const unsigned m = nvmtl_xe_live_mask();
-      if ((m && ((m & 8) || (_xeKinds & m))) || (nvmtl_xe_app_wait() && !(nvmtl_xe_live_raw() & 64) && (surf || (_xeKinds & 4))))
+      if ((m && ((m & 8) || (_xeKinds & m))) || (nvmtl_xe_app_wait() && !left && !(nvmtl_xe_live_raw() & 64) && (surf || (_xeKinds & 4))))
           [self waitUntilCompleted]; }
     // NVMTL_DEBUG_WAIT_EACH=1: every command buffer is waited for and its completion traced, so a GPU hang is pinned to
     // the command buffer (and the debug groups traced before it) that never finished. A diagnostic: it serialises the app.
@@ -8588,6 +8592,7 @@ static BOOL nvmtl_ws_read_back(NVMTLCommandBuffer *cb) {
     if (cbt0) nvmtl_cbt_line("W %llu %llu %llu\n", (unsigned long long)_cbtSeq, (unsigned long long)cbt0, (unsigned long long)nvmtl_cbt_now());
 }
 - (void)waitUntilScheduled {
+    nvmtl_rw_asked(self);   // <wtl/>
     _nWait++; [_completionCondition lock];
     while (!_wasScheduled && !_executionDone) [_completionCondition wait];
     [_completionCondition unlock];

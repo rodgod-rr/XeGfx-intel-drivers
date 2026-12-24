@@ -9,6 +9,12 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 - **The first drawing of each app after a restart no longer stalls for half a second.** The driver keeps the checksum of each Metal library so as not to read it whole again, but the note held the
   disk's number, which macOS gives anew at each boot. Every app then summed QuartzCore's 160 MB again: 0.47 to 0.74 s in the first window animation, against 0.02 with the note. It now holds the
   volume's UUID. Tried on the bench with a volume that came back under another number: 474 ms before, 124 after. Each app still does it once after this update.
+- **An app no longer has to wait for the GPU at each update of its window; off by default** (32768 of the second number in `xe-live`, re-read while running).
+  Nothing in the kernel makes WindowServer wait for what an app is still drawing, so every app waited for its own drawing, twice, before handing the window over. With this, WindowServer
+  waits for the windows it is about to read, and only when they are not ready; the app goes on to its next frame. Only for layers CoreAnimation draws itself, whose last updates took under 6 ms,
+  and while WindowServer says that it waits. An app that reads its own layer with the CPU (`renderInContext:`) still waits. On the bench (UHD, 16 EU): an app stays 0.5 to 0.8 ms in a submit
+  instead of 3.2, and drawing a layer takes 1.0 ms instead of 3.5. Two processes, one drawing and one checking every pixel: no wrong frame in 400, against 57 in 60 without the wait.
+  Not yet measured on the desktop.
 - **The GPU's clock can follow short loads; off by default** (512 of the second number in `xe-live` for WindowServer, 1024 for the apps; read when each starts).
   An animation at 120 Hz keeps the GPU about half busy at 700 MHz, and its firmware sees no reason to go faster. Mesa has a hint for that, which a mistake
   in Mesa kept from working with i915; it is fixed here. On a UHD (16 EU), a load that took 5.10 ms of every 8.33 takes 2.46, for about 0.4 W more; one of 3.43 ms takes 2.40.

@@ -78,6 +78,20 @@ static BOOL nvmtl_surface_pending_write(NVMTLCommandBuffer *cb, NVMTLTexture *t)
         return NO;
     }
 }
+// <wtl> The command buffer of another queue of this process that writes r and has not finished (xg_readerwait.h).
+static NVMTLCommandBuffer *nvmtl_rw_other_queue(NVMTLCommandBuffer *cb, NVMTLTexture *r) {
+    @synchronized (nvmtl_writers_lock()) {
+        id key = nvmtl_surface_writer_key(r);
+        for (id queue in nvmtl_surface_writers.keyEnumerator) {
+            if (queue == (id)cb->_queue) continue;
+            NVMTLPendingSurfaceWrite *write = [nvmtl_surface_writers objectForKey:queue][key];
+            NVMTLCommandBuffer *__autoreleasing writer = write ? write->buffer : nil;
+            if (writer && writer != cb) return writer;
+        }
+        return nil;
+    }
+}
+// </wtl>
 static void nvmtl_surface_register_writes(NVMTLCommandBuffer *cb) {
     // The same lock as pending_write and finish_writes: the map is shared with the completion thread. The one caller
     // also holds the class lock, which keeps cb->_parts still.
@@ -417,7 +431,7 @@ static int nvmtl_skip_empty_on(void) {
     for (NVMTLTexture *s in part->surfaces) {
         if (s == drawable) continue;
         NVMTLTexture *r = s->_parent ? s->_parent : s;
-        if (afterGpu && r->_surf) _scheduleAfterPublish = YES;
+        if (afterGpu && r->_surf && !_rwLeaves) _scheduleAfterPublish = YES;   // <wtl/>
         if (!after) continue;
         if (after == 1 || (r->_surf && !r->_vramOn && (after != 3 || IOSurfaceGetPlaneCount(r->_surf) > 1))) _scheduleAfterPublish = YES;
     }
@@ -553,6 +567,7 @@ static int nvmtl_skip_empty_on(void) {
         (void)nvmtl_vk_interval_seconds(&_gpuTiming, &deviceStart, &deviceEnd);
     nvmtl_surface_finish_writes(self);
     nvmtl_busy_mark_done(self);
+    nvmtl_rw_landed(self);   // <wtl/>
     [_completionCondition lock];
     _gpuStart = deviceStart; _gpuEnd = deviceEnd;
     _legacyKernelEnd = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
