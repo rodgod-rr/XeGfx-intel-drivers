@@ -58,6 +58,7 @@ static inline void *nvmtl_buf_cpu(NVMTLBuffer *b) { nvmtl_buf_settle(b); if (b->
   nvk_buffer _hostBuf; int8_t _hostState;   // the surface's own pages imported (Intel/AMD); -1 refused
   void *_hostAlias;   // I-120: the kernel's writable mapping of those pages, when WindowServer's own is read-only
   BOOL _hostImg;   // the image itself lives in those pages: no copies in or out
+  uint32_t _farSeed; BOOL _farLooked, _farHeld;   // <wtl/> nvmtl_surface_fetch: the seed last looked at, and whether another GPU ever held it
   nvk_buffer _hostPages;   // this surface's pages imported for the host copies (nvmtl_host_pages), kept while they hold
   uint64_t _hkeepAt, _hkeepBytes;   // <wtl> host-import keep (xe-live 2097152): when last wrapped, and the surface's size </wtl>
   BOOL _stex;

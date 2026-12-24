@@ -925,6 +925,21 @@ static bool nvmtl_other_metal_gpu(void)
     IOObjectRelease(it);
     return found;
 }
+// <wtl/> The same question from this driver's side: an accelerator whose Metal plugin is not this one (NVMTLDriverXe).
+static bool nvmtl_far_metal_gpu(void)
+{
+    bool found = false;
+    io_iterator_t it = 0;
+    if (IOServiceGetMatchingServices(NVMTL_IO_MAIN_PORT, IOServiceMatching("IOAccelerator"), &it) != KERN_SUCCESS) return false;
+    io_service_t s;
+    while (!found && (s = IOIteratorNext(it))) {
+        CFTypeRef mp = IORegistryEntryCreateCFProperty(s, CFSTR("MetalPluginName"), kCFAllocatorDefault, 0);
+        if (mp) { found = CFGetTypeID(mp) == CFStringGetTypeID() && !CFStringHasSuffix((CFStringRef)mp, CFSTR("NVMTLDriverXe")); CFRelease(mp); }
+        IOObjectRelease(s);
+    }
+    IOObjectRelease(it);
+    return found;
+}
 // Per-process GPU choice on a hybrid laptop (nvmtl_gpu_policy.h). Inactive unless the hybrid switch is on.
 static bool nvmtl_gpu_policy_allows(const char *me)
 {
@@ -1838,6 +1853,7 @@ static void nvmtl_vram_tag_set(IOSurfaceRef surf, NSUInteger plane, uint32_t see
 }
 typedef struct { uint32_t magic, done; uint64_t stamp_ns, seq; int32_t pid; uint32_t pad; } nvmtl_busy_tag;
 #define NVMTL_BUSY_MAGIC 0x4255535au
+#define NVMTL_BUSY_THIS_GPU 0x8086u   // <wtl/> in pad: drawn by this driver; another GPU's driver leaves 0 there
 #define NVMTL_BUSY_WAIT_NS  (10ull * 1000 * 1000)
 #define NVMTL_BUSY_STALE_NS (100ull * 1000 * 1000)
 #define NVMTL_BUSY_POLL_US 100
@@ -1855,7 +1871,7 @@ static int nvmtl_busy_read(IOSurfaceRef surf, NSUInteger plane, nvmtl_busy_tag *
 }
 static void nvmtl_busy_write(IOSurfaceRef surf, NSUInteger plane, uint64_t seq, int done)
 {
-    nvmtl_busy_tag t = { NVMTL_BUSY_MAGIC, (uint32_t)done, clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW), seq, getpid(), 0 };
+    nvmtl_busy_tag t = { NVMTL_BUSY_MAGIC, (uint32_t)done, clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW), seq, getpid(), NVMTL_BUSY_THIS_GPU };
     CFDataRef d = CFDataCreate(NULL, (const UInt8 *)&t, sizeof t); CFStringRef k = nvmtl_busy_key(plane);
     IOSurfaceSetValue(surf, k, d); CFRelease(k); CFRelease(d);
 }

@@ -1371,10 +1371,12 @@ static void nvmtl_tile_turn(NVMTLTexture *r) {
                                                            (unsigned long long)((clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1000));
 }
 // </wtl>
+static void nvmtl_surface_fetch(NVMTLTexture *r);   // <wtl/>
 static void nvmtl_surf_dirty(NVMTLCommandBuffer *cb, NVMTLTexture *t) {
     if (!cb || !t) return;
     NVMTLTexture *r = t->_parent ? t->_parent : t;
     if (!r->_surf) return;
+    nvmtl_surface_fetch(r);   // <wtl/>
     nvmtl_scr_touch(cb, r, 1);   // <wtl/>
     if (!cb->_surfDirty) cb->_surfDirty = [NSMutableSet new];
     [cb->_surfDirty addObject:r];
@@ -1895,11 +1897,50 @@ static uint64_t nvmtl_host_pages_cookie(IOSurfaceRef s)
         if (base && row >= span && rows >= _i.h) { [self nvmtlY422Upload:0 rows:_i.h]; _y422Synced = YES; }
     }
 }
+// <wtl>
+// Another GPU's driver (a discrete GPU next to this one) keeps what it draws into an IOSurface in its own memory and only
+// marks the surface (nvmtl_vram_tag); the surface's own pages, which this GPU reads, get it when the CPU next locks the
+// surface. Read without that, they hold what was there before: a glass panel an app first drew on the discrete GPU came
+// out without its shape once the display was back on this one. The lock is taken before this GPU reads the surface, and
+// before it writes it (the older copy would otherwise be laid over the write by the next lock).
+// Only on a machine with another Metal GPU, once per seed, and only for a surface the other GPU has held.
+static BOOL nvmtl_far_gpu(void) {
+    static _Atomic int there; static _Atomic uint64_t next;
+    if (atomic_load_explicit(&there, memory_order_relaxed)) return YES;
+    const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (now < atomic_load_explicit(&next, memory_order_relaxed)) return NO;
+    atomic_store_explicit(&next, now + 10ull * NSEC_PER_SEC, memory_order_relaxed);   // its driver may start after this process
+    const BOOL on = nvmtl_far_metal_gpu();
+    if (on) { atomic_store_explicit(&there, 1, memory_order_relaxed); nvlog("surface fetch: another Metal GPU is here, what it draws is fetched"); }
+    return on;
+}
+static void nvmtl_surface_fetch(NVMTLTexture *r) {
+    if (!r->_surf || !r->_hostImg || !nvmtl_far_gpu()) return;
+    if (r->_farLooked && !r->_farHeld && IOSurfaceGetSeed(r->_surf) == r->_farSeed) return;
+    @synchronized (nvmtl_surface_sync(r)) {
+        nvmtl_busy_tag b;   // the other GPU may still be drawing it: its mark comes when it is done
+        if (nvmtl_busy_read(r->_surf, r->_plane, &b) && !b.done && b.pad != NVMTL_BUSY_THIS_GPU) {
+            nvmtl_busy_wait(r->_surf, r->_plane);
+            if (nvmtl_busy_read(r->_surf, r->_plane, &b) && !b.done) { r->_farHeld = YES; r->_farLooked = NO; return; }   // not in time (a GPU just woken): the next use looks again
+        }
+        const uint32_t seed = IOSurfaceGetSeed(r->_surf);
+        if (r->_farLooked && seed == r->_farSeed) return;
+        if (nvmtl_vram_gen(r->_surf, r->_plane)) {
+            r->_farHeld = YES;
+            if (IOSurfaceLock(r->_surf, kIOSurfaceLockReadOnly, NULL) != kIOReturnSuccess) { nvlog("surface fetch: surface %u could not be locked, tried again at the next use", (unsigned)IOSurfaceGetID(r->_surf)); return; }
+            IOSurfaceUnlock(r->_surf, kIOSurfaceLockReadOnly, NULL);
+            static _Atomic unsigned n; const unsigned k = atomic_fetch_add(&n, 1) + 1;
+            if (k <= 6 || k % 5000 == 0) nvlog("surface fetch #%u: %ux%u surface %u, drawn by another GPU, is in its pages (seed %u)", k, r->_i.w, r->_i.h, (unsigned)IOSurfaceGetID(r->_surf), seed);
+        }
+        r->_farSeed = seed; r->_farLooked = YES;
+    }
+}
+// </wtl>
 - (void)nvmtlSurfaceIn {
     if (_y422Surf) { [self nvmtlY422SurfaceIn]; return; }
     NVMTLTexture *r = _parent ? _parent : self;
     if (!r->_surf) return;
-    if (r->_hostImg) { r->_surfSeed = IOSurfaceGetSeed(r->_surf); r->_surfSynced = YES; return; }   // CPU writes are already in the image
+    if (r->_hostImg) { nvmtl_surface_fetch(r); r->_surfSeed = IOSurfaceGetSeed(r->_surf); r->_surfSynced = YES; return; }   // CPU writes are already in the image
     @synchronized (nvmtl_surface_sync(r)) {
     if (r->_clientWritten) nvmtl_busy_wait(r->_surf, r->_plane);
     const uint32_t vgen = r->_vramOn ? 0 : nvmtl_vram_gen(r->_surf, r->_plane);
