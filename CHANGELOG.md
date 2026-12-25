@@ -89,6 +89,9 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   Tested on a Dell G15 5530 with a NullMoth of our own: picture, brightness, 120 Hz, video, screen recording, a game, a TV next to the panel, display sleep, sleep with the lid
   closed (PC10 99 %), and a restart from the NVIDIA side. Not tested enough: sleep with an external monitor connected, and long use. Not tried: any other laptop.
   In early versions the picture sometimes froze on the way back to the Intel GPU, and changing the refresh rate freed it; not seen again since self refresh waits for macOS's first frames.
+- **Coming in 0.3.1: GC6 for the NVIDIA GPU, so that it powers down when no app uses it. It is in tests and not part of 0.3.0.** It works on the Dell G15 5530, with kexts
+  written for that laptop. The two NullMoth kexts of this release already carry the code, but it is off: please do not turn it on by hand yet. What is missing is to try it without those
+  laptop-specific kexts and on other laptops.
 - **With two GPUs, a window the other GPU drew is no longer shown as it was before.** Its driver keeps what it draws in its own memory, and XeGfx read the older copy: a glass panel
   could lose its shape once the display was back on the Intel GPU. Now that copy is brought up to date first. Always on, only with another Metal GPU; nothing changes with one.
 - **An app can ask for the Intel GPU by its ID when it opens a video session** (VideoToolbox's preferred and required GPU, for decoding and for encoding).
