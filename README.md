@@ -148,9 +148,10 @@ drives the panel and composites the desktop. An app that picks the NVIDIA GPU dr
 frames. Sleep and wake work with both drivers loaded, and none of this needs a change to NullMoth. The Intel device reports itself as the low-power one, as on Apple's dual-GPU Macs. The Intel
 video decoder ranks above NVIDIA's, so playing a video does not use the NVIDIA GPU.
 
-**The NVIDIA GPU does not power itself down (GC6) with the official NullMoth 3.4.1.** On the Dell G15 it does, with changed
-NullMoth kexts and extra kexts written for that laptop. The changed kexts are the ones this release brings for the display mux,
-but GC6 is off in them and has not been tried on any other laptop, so XeGfx Setup does not offer it yet.
+**By default the NVIDIA GPU does not power itself down when idle.** NullMoth 3.4.1 has no GC6. It has a power-off of its own,
+off unless you ask for it (`nvrtd3=1`, see its docs), which we have not tested with XeGfx. On the Dell G15 the GPU sleeps in
+GC6 with changed NullMoth kexts and extra kexts written for that laptop. The changed kexts are the ones this release brings
+for the display mux, but GC6 is off in them and has not been tried on any other laptop, so XeGfx Setup does not offer it yet.
 
 ## Which GPUs
 

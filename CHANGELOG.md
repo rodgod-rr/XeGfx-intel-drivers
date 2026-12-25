@@ -83,7 +83,7 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   values given in `nvregdwords` now take effect (3.4.1 reads them all as 0).
 - **XeGfx Setup: a Mux Switch tab**, for laptops with an Intel and an NVIDIA GPU. It says what is missing, installs the two kexts, and has a button that turns the mux on and off. After the change it asks,
   on the built-in display, whether to stay; without an answer in 30 seconds the display goes back to the Intel GPU. The same tab can show the NVIDIA GPU in the menu bar: core, memory and video
-  usage, or **GC6** while it is powered down (not with the official NullMoth 3.4.1, which never does that), with its own layout and colours. Reading them does not wake the GPU.
+  usage, or **GC6** while it sleeps in GC6 (the official NullMoth 3.4.1 does not have it), with its own layout and colours. Reading them does not wake the GPU.
   The mux moves through the ACPI methods NVIDIA defines (`MXDS`, `MXDM`), only in hybrid mode and only with the Intel picture stopped. The firmware's own GPU setting is only read,
   never changed, and older laptops where `MXDS` means the opposite are left alone.
   Tested on a Dell G15 5530 with a NullMoth of our own: picture, brightness, 120 Hz, video, screen recording, a game, a TV next to the panel, display sleep, sleep with the lid
