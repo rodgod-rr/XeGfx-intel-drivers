@@ -21,7 +21,7 @@ in [`g15/`](g15/). It continues [gupaixao/xegfx-g15-5530](https://github.com/gup
 
 | | |
 |---|---|
-| macOS | 26 Tahoe, x86_64 (built and tested on 26.7.3, 25G342; users also report 26.7.4, 25G429) |
+| macOS | 26 Tahoe, x86_64 (built and tested on 26.7.3, 25G342; users also report 26.7.4, 25G429, and 26.7.5, 25G450) |
 | GPUs | Intel Xe (gfx 12) iGPUs from Tiger Lake on; working on Raptor Lake-HX `a78b` and Alder Lake-U `46a8` |
 | Metal | through ANV (Mesa's Vulkan driver), with NullMoth's Metal plugin and translator |
 | Video | H.264, HEVC (Main, Main 10), VP9 and AV1 (Main, 8 and 10 bit) decoding on the Intel video engine, through VideoToolbox. H.264 and HEVC (8 and 10 bit) encoding on the same engine. AV1 film grain is not added: this GPU generation's video engine has no film grain synthesis. In Safari it needs XeGfxWebKit |
@@ -156,7 +156,7 @@ video decoder ranks above NVIDIA's, so playing a video does not wake the NVIDIA 
 | Raptor Lake-HX `a78b` | **works on one machine** (Dell G15 5530, macOS 26) |
 | Meteor Lake, Arrow Lake | not tested here; [WTLIntelGfx reports](docs/README-WTLIntelGfx.md) working desktops |
 | Alder Lake-U `46a8` | works on two machines (ASUS Vivobook 15, [issue 1](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/1); Dell Latitude 7430, [issue 9](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/9); macOS 26) |
-| Raptor Lake-P `a7a0` | works on one machine (Dell XPS 13 9320, macOS 26, [issue 15](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/15)); do not let it sleep in S3 yet: the picture does not come back |
+| Raptor Lake-P `a7a0` | works on two machines (Dell XPS 13 9320, [issue 15](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/15); Infinix ZeroBook 13, [issue 16](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/16); macOS 26); do not let it sleep in S3 yet: the picture does not come back |
 | Alder Lake-H `46a6` | works on two machines (ASUS ROG Zephyrus M16, macOS 26, [issue 6](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/6); ASUS VivoBook K3502ZA, macOS 15.8.4, [issue 13](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/13)) |
 | Alder Lake-H `46a3` | one report of a working desktop, with v0.2.2-beta.1 and the owner's own change to the framebuffer kext (Acer Aspire 5 A515-57, macOS 26, [issue 14](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/14)) |
 | Tiger Lake `9a49` | works on one machine since 0.1.5 (Lenovo IdeaPad 5 14ITL05, macOS 15.8.4, [issue 2](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/2)) |
