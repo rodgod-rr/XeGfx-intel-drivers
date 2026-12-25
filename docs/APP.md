@@ -127,7 +127,7 @@ This tab appears on laptops with an Intel and an NVIDIA GPU. It moves the built-
 3. A window on the built-in display asks if everything is right. Click **Stay on NVIDIA** within 30 seconds. Without an answer, the display goes back to the Intel GPU by itself. The window then says so, until you click **OK**.
 4. To go back, click **Turn the mux off**. A restart always begins on the Intel GPU.
 
-**Show the NVIDIA GPU in the menu bar** adds an item with core, memory and video usage. While the GPU is powered down it says **GC6**. The layout and the colours work as in the Menu bar tab. Click it to turn the mux on or off from there.
+**Show the NVIDIA GPU in the menu bar** adds an item with core, memory and video usage. While the GPU is powered down it says **GC6**; the official NullMoth 3.4.1 never powers it down, so there you always see the numbers. The layout and the colours work as in the Menu bar tab. Click it to turn the mux on or off from there.
 
 It has been tested on one laptop only. Save your work before the first try, and tell us in an issue how it went.
 

@@ -79,11 +79,11 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   the panel comes back by itself. `intel` brings it back, `status` says where it is, and a restart always begins on the Intel GPU.
   **The NVIDIA side needs NullMoth kexts that can take the panel after the start.** The official 3.4.1 cannot, so this release brings two of them, `NVRM` and `NVRMFB`, changed by us from 3.4.1
   (folder `nullmoth-mux`, with their licence). `instalar.sh mux` puts them in place of the official ones and keeps a copy; `instalar.sh mux-voltar` brings that back. They are not made or
-  supported by NullMoth. Boot arguments: `nvfbmuxpanel=1 nvrmmux=1 nvrmacpibl=1`. Without them these kexts did the same as 3.4.1 in our reading of the code, with one difference:
+  supported by NullMoth. Boot arguments: `nvfbmuxpanel=1 nvrmmux=1 nvrmacpibl=1`. Without them these kexts should act as 3.4.1 does: that is our reading of the code, and one start on the G15 without them had Metal on both GPUs and no new error. One difference:
   values given in `nvregdwords` now take effect (3.4.1 reads them all as 0).
 - **XeGfx Setup: a Mux Switch tab**, for laptops with an Intel and an NVIDIA GPU. It says what is missing, installs the two kexts, and has a button that turns the mux on and off. After the change it asks,
   on the built-in display, whether to stay; without an answer in 30 seconds the display goes back to the Intel GPU. The same tab can show the NVIDIA GPU in the menu bar: core, memory and video
-  usage, or **GC6** while it is powered down, with its own layout and colours. Reading them does not wake the GPU.
+  usage, or **GC6** while it is powered down (not with the official NullMoth 3.4.1, which never does that), with its own layout and colours. Reading them does not wake the GPU.
   The mux moves through the ACPI methods NVIDIA defines (`MXDS`, `MXDM`), only in hybrid mode and only with the Intel picture stopped. The firmware's own GPU setting is only read,
   never changed, and older laptops where `MXDS` means the opposite are left alone.
   Tested on a Dell G15 5530 with a NullMoth of our own: picture, brightness, 120 Hz, video, screen recording, a game, a TV next to the panel, display sleep, sleep with the lid

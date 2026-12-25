@@ -145,9 +145,12 @@ More in [docs/INSTALL.md](docs/INSTALL.md).
 
 On a laptop with an Intel iGPU and an NVIDIA GPU, XeGfx runs next to NullMoth's NVIDIA driver, as on Windows. The Intel GPU
 drives the panel and composites the desktop. An app that picks the NVIDIA GPU draws there, and the Intel GPU shows its
-frames. The NVIDIA GPU sleeps (GC6) when no app uses it, and sleep and wake work with both drivers loaded. This needs
-no change to NullMoth. The Intel device reports itself as the low-power one, as on Apple's dual-GPU Macs. The Intel
-video decoder ranks above NVIDIA's, so playing a video does not wake the NVIDIA GPU.
+frames. Sleep and wake work with both drivers loaded, and none of this needs a change to NullMoth. The Intel device reports itself as the low-power one, as on Apple's dual-GPU Macs. The Intel
+video decoder ranks above NVIDIA's, so playing a video does not use the NVIDIA GPU.
+
+**The NVIDIA GPU does not power itself down (GC6) with the official NullMoth 3.4.1.** On the Dell G15 it does, with changed
+NullMoth kexts and extra kexts written for that laptop. The changed kexts are the ones this release brings for the display mux,
+but GC6 is off in them and has not been tried on any other laptop, so XeGfx Setup does not offer it yet.
 
 ## Which GPUs
 
