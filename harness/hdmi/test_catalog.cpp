@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: BSD-2-Clause
+// EDID fixtures: serials and manufacture dates redacted; checksums recomputed.
+#include "xefb_hdmi_mode_catalog.h"
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+static constexpr char samsung[]="00ffffffffffff004c2d3c0c00000000001e0103804627780aee91a3544c99260f5054bdee0081c00101010101010101010101010101662150b051001b3040703600615b2100001e011d007251d01e206e285500615b2100001e000000fd00184b0f4417000a202020202020000000fc0053414d53554e470a20202020200154020325f14d841305140312101f20212207162309070783010000e2000f67030c001000b82d011d80d0721c1620102c2580615b2100009e011d8018711c1620582c2500615b2100009e011d00bc52d01e20b8285540615b2100001e662156aa51001e30468f3300615b2100001e662150b051001b3040703600615b2100001e08";
+static constexpr char lg[]="00ffffffffffff001e6d010000000000001e010380a05a780aee91a3544c99260f5054a1080031404540614071400101010101010101662150b051001b304070360040846300001e641900404100263018883600408463000018000000fd003a3e1e5310000a202020202020000000fc004c472054560a202020202020200174020322f14e101f0493051403021220212215012615075009570767030c001000801e011d8018711c1620582c2500a05a0000009e011d007251d01e206e28550020c23100001e8c0ad08a20e02d10103e9600a05a00000018023a801871382d40582c4500a05a0000001e0000000000000000000000000000000000000000005b";
+static constexpr char odyssey[]="00ffffffffffff004c2d047300000000001e010380351e782a25d4a6554f9b260e494825cf00714f810081c081809500a9c0b3000101023a801871382d40582c45000f282100001e000000fd0030901eaa22000a202020202020000000fc004f64797373657920473330420a000000ff0052454441435445442020202020013a020328f144903f0403230907078301000068030c0010008044006d1a0000020130900000000000000474801871382d40582c45000f282100001e377f808870381440182035000f282100001e00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000073";
+static constexpr char home[]="00ffffffffffff004c2d7a0600000000001e0103801009780aee91a3544c99260f5054bdee0001010101010101010101010101010101662150b051001b3040703600a05a0000001e011d007251d01e206e285500a05a0000001e000000fd00184b1a4417000a202020202020000000fc0053414d53554e470a2020202020016a020323f14b841305140312101f2021222309070783010000e2000f67030c001000b82d011d00bc52d01e20b8285540a05a0000001e011d8018711c1620582c2500a05a0000009e011d80d0721c1620102c2580a05a0000009e8c0ad08a20e02d10103e9600a05a000000180000000000000000000000000000000000000000dc";
+using namespace XeModeCatalog;
+static uint64_t check(const char *hex,const char *label){
+ assert(strlen(hex)==512);
+ uint8_t b[256];for(unsigned i=0;i<256;++i)b[i]=uint8_t(16*XeModes::hex(hex[2*i])+XeModes::hex(hex[2*i+1]));
+ assert(XeModes::supports(b,256));
+ const auto mask=caps(true,b,256);
+ printf("%s:",label);
+ for(unsigned id=1;id<=XeTiming::Count;++id)if(allowed(mask,id)){const auto &m=XeTiming::get(id);printf(" %ux%u@%u",m.h,m.v,m.millihz);}
+ printf("; preferred=%u\n",defaultMode(b,256,mask));
+ assert(caps(false,b,256)==(mask&1));
+ // The sanitized real sink with a hypothetical second extension should
+ // keep its original modes even if the existing DDC probe reads only CTA.
+ b[126]=2;unsigned total=0;for(unsigned i=0;i<127;++i)total+=b[i];
+ b[127]=uint8_t(0u-total);assert(caps(true,b,256)==mask);
+ b[127]^=1;assert(caps(true,b,256)==0);
+ return mask;
+}
+int main(){
+ assert(count(true)==XeTiming::Count&&count(false)==1&&XeTiming::Count==38);
+ assert(known(true,2)&&!known(false,2)&&known(true,38)&&!known(true,39));
+ assert(caps(true,nullptr,0)==0&&allowed(0,1)&&!allowed(0,2));
+ const auto h=check(home,"Samsung-A"),s=check(samsung,"Samsung-B"),l=check(lg,"LG"),o=check(odyssey,"Odyssey");
+ assert((h&15)==15&&(s&15)==15&&(l&15)==15&&(o&1)&&!(o&2)&&!(o&8)&&(o&4));
+ // Verified EDID with only a native CTA 720p60, no 1080p.
+ uint8_t b[256]={0,255,255,255,255,255,255,0};
+ b[18]=1;b[19]=4;b[20]=0x80;b[126]=1;
+ b[128]=2;b[129]=3;b[130]=6;b[132]=0x41;b[133]=0x84;
+ auto checksum=[](uint8_t *p){unsigned sum=0;for(unsigned i=0;i<127;++i)sum+=p[i];p[127]=uint8_t(0u-sum);};
+ checksum(b);checksum(b+128);
+ auto only=caps(true,b,256);assert(only==4&&defaultMode(b,256,only)==3&&!allowed(only,1));
+ b[132]=0x5f;checksum(b+128);assert(!caps(true,b,256)); // malformed VDB
+ puts("HDMI EDID: standard/established and CTA modes, exact DTD, preferred and no-1080 fallback, malformed rejection passed.");
+}
