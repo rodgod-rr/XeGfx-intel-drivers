@@ -75,6 +75,10 @@ voltar() {
   [ -z "$RAIZ" ] && { nvram -d xegfx-boot-starts; nvram -d 7C436110-AB2A-4BBB-A880-FE41995C9F82:xeintelfb-starts; } 2>/dev/null
   echo "pronto: reinicie. Com a EFI do XeGfx a UHD fica sem aceleracao; reinstale um pacote ou use uma EFI sem o id falso"
 }
+# Le o "nvram -p" e recebe os segundos ligado. Um boot sozinho no contador, com menos de 5 min, e o de agora, que ainda vai ser confirmado.
+aviso_boots() { awk -v up="$1" '($1=="xegfx-boot-starts" || $1=="xeintelfb-starts") && $2!="%00" && $2!="%80" {l=l " -d " $1; if ($2!="%01") v=1}
+  END { if (l=="") exit; if (!v && up<300) print "Este boot ainda nao foi confirmado: espere ate 5 minutos ligado antes de reiniciar."
+        else print "AVISO: ha boots contados como travados; sem isto o proximo pode subir sem Metal:\n  sudo nvram" l }'; }
 # BETA, mux: so o binario dos dois kexts do NullMoth muda; o Info.plist, o NVAccel, o NVRMAGDC e o plugin oficiais ficam.
 NK="NVRM NVRMFB"; NG=$BASE/nullmoth-antes; NMV=$RAIZ/Library/NullMoth/driver-version
 uuid() { otool -l "$1" 2>/dev/null | awk '/^ *uuid /{print $2; exit}'; }   # nao muda ao assinar
@@ -160,8 +164,7 @@ case "$ACAO" in
     install -m 644 -o root -g wheel "$A/g15.xegfx.plist" "$LD" || falha "servico"
     monta "$EXT" com "$KC.g15-new" || falha "colecao"
     mv -f "$KC.g15-new" "$KC" || falha "troca da colecao"; sync; estado
-    presas=$(nvram -p 2>/dev/null | awk '($1=="xegfx-boot-starts" || $1=="xeintelfb-starts") && $2!="%00" && $2!="%80" {printf " -d %s", $1}')
-    [ -z "$RAIZ" ] && [ -n "$presas" ] && printf 'AVISO: ha boots contados como travados; sem isto o proximo pode subir sem Metal:\n  sudo nvram%s\n' "$presas"
+    [ -z "$RAIZ" ] && nvram -p 2>/dev/null | aviso_boots $(( $(date +%s) - $(sysctl -n kern.boottime | sed "s/.*{ sec = \([0-9]*\).*/\1/") ))
     if [ -n "$NOPD" ]; then echo; echo "Instalado. Reinicie para usar a versao nova."
     else echo; echo "Instalado e desligado: so entra com a EFI do XeGfx. Reinicie com a EFI de agora e confira o uso normal antes de testar."; fi;;
   plugin)
