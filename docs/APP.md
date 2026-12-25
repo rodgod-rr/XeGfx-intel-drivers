@@ -59,7 +59,7 @@ The app compares the download with the checksum on GitHub and rehearses the inst
 AMFI is the macOS protection that checks signatures. Many hackintoshes turn it off with `amfi_get_out_of_my_way=1`. The app can sign the driver with a key made on
 this Mac instead, and [AMFIAnchor](https://github.com/b00t0x/AMFIAnchor), by b00t0x, makes AMFI accept that key. This is optional. The EFI needs Lilu 1.7.2 or newer.
 
-**Steps 1 and 2 worked on the test laptop, where AMFI accepted the key. Steps 3 and 4 were not done on a real Mac yet, so use a USB stick and keep your working EFI as it is.** The box **Driver signature, with AMFI on** marks each step only after it checked it on this Mac:
+**All four steps worked on the test laptop, from a USB stick, and so did an update of the driver after them. No other Mac has done them yet, so use a stick and keep your working EFI as it is.** The box **Driver signature, with AMFI on** marks each step only after it checked it on this Mac:
 
 1. **Make the key…** and type your password. The key stays in `/Library/Application Support/XeGfx Setup Signing`. Only the administrator can read it, and it never leaves the Mac.
 2. In the [test EFI](#test-efi), turn on **Signature with AMFI on**, prepare the stick, and start from it. AMFI is still off at this point.
@@ -157,7 +157,7 @@ If the message says **FAILED**, the computer did not accept the change. Nothing 
 It never writes to the internal disk's EFI, never turns off SIP or AMFI, and never uploads anything. The **Credits** tab names the projects inside the app and shows their licences.
 
 **Tested so far, on one Mac (Dell G15 5530):** the diagnosis, the monitor, the menu bar, the preparation and undo of an EFI folder, both rescue entries in the OpenCore
-menu, installing and updating the driver (0.2.0, 0.2.1 and 0.2.1-2), and making a rescue stick, whose files were checked, and the signing key: with AMFI on, macOS trusted a program signed with it. **Not confirmed yet:** starting a Mac from a
-rescue stick made entirely by the app, installing the driver signed with the app's key, and a first installation on a Mac that never had XeGfx.
+menu, installing and updating the driver, making a rescue stick, whose files were checked, moving the display with Mux Switch, and the driver signed with the app's key and started with AMFI on. **Not confirmed yet:** starting a Mac from a
+rescue stick made entirely by the app, and a first installation on a Mac that never had XeGfx.
 
 Problems: [open an issue](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues) and paste the text of **Send report…**.

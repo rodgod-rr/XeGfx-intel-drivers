@@ -12,7 +12,7 @@ sed -E -e 's/^(#define CALLERS).*/\1 80/' -e 's/^(#define TABLE).*/\1 64/' -e 's
 $CC -Wall -Wno-unused-function -I"$T" "$T/xgthreads_test.c" -lpthread -o "$T/t" 2>&1 < /dev/null | head -8
 [ -x "$T/t" ] || { echo "FAIL: build"; exit 1; }
 try() {      # <what> <exit status> <a line of the output>, with the stub's numbers in the environment
-  local out e; out=$(timeout 30 "$T/t" 2>&1); e=$?
+  local out e; out=$(perl -e 'alarm shift; exec @ARGV or die' 30 "$T/t" 2>&1); e=$?
   if [ $e = "$2" ] && printf '%s\n' "$out" | grep -q -- "$3"; then echo "ok: $1"; return; fi
   echo "FAIL: $1: exit status $e"; printf '%s\n' "$out" | sed 's/^/      /'; bad=1
 }

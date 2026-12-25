@@ -2,13 +2,195 @@
 
 Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the test laptop (Legion 5 15IAX10, Arrow Lake iGPU `8086:7D67`); "built" means it compiled and has not been run. Prereleases with a binary: v0.0.27, v0.0.35, v0.0.36, v0.0.38, v0.0.45, v0.0.46 and v0.0.47.
 
-## Unreleased (test version: v0.2.2-beta.1)
+## rodgod-rr 0.3.0 (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
 
 **After updating:** the shaders are compiled again, so the first start and the first use of each app can be slow. This is normal.
 
+Compared with 0.2.1-2. In short: AMFI can stay on, a beta moves the built-in display to the NVIDIA GPU and back without a restart, memory no longer grows with every GPU submission, XeGfx starts by itself where it used
+to give up after a minute, and the desktop and the apps use less CPU. **If you run v0.2.2-beta.1, update:** it can lose what a compute kernel writes to a shared surface.
+A new `xe-live` file is not needed. If you already have one, its numbers stay in charge: delete it to get the defaults.
+
+### New
+
+- **AMFI can stay on: XeGfx Setup signs the driver with a key made on your Mac** ([#10](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/10)).
+  It uses AMFIAnchor by b00t0x and rcodesign, both inside the app, and works on a test EFI. The app takes `amfi_get_out_of_my_way` out by itself, once AMFIAnchor accepts the key
+  and every installed driver has a certificate. **Done from start to end on the G15, from a USB stick**: installed with the key, argument taken out, started with AMFI on, updated (the app
+  chose the key by itself) and started again, with Metal and no refusal from AMFI. Not tested: other Macs, and an internal disk's EFI. A Credits tab names the projects inside the app.
+- **Beta: on a laptop with a display mux, the built-in panel can be moved to the NVIDIA GPU and back while macOS runs; off by default** (`xegfxmux=1`).
+  It works on the one laptop it was written on and **needs more testing**, on other laptops above all; 0.3.1 is meant to bring the tests that are missing.
+  `sudo /Library/XeGfx-G15/xegfx-mux nvidia` moves the panel and asks for a number shown on the screen: without it, or if the NVIDIA GPU shows nothing for 20 seconds,
+  the panel comes back by itself. `intel` brings it back, `status` says where it is, and a restart always begins on the Intel GPU.
+  **The NVIDIA side needs NullMoth kexts that can take the panel after the start.** The official 3.4.1 cannot, so this release brings two of them, `NVRM` and `NVRMFB`, changed by us from 3.4.1
+  (folder `nullmoth-mux`, with their licence). `instalar.sh mux` puts them in place of the official ones and keeps a copy; `instalar.sh mux-voltar` brings that back. They are not made or
+  supported by NullMoth. Boot arguments: `nvfbmuxpanel=1 nvrmmux=1 nvrmacpibl=1`. Without them these kexts should act as 3.4.1 does: that is our reading of the code, and one start on the G15 without them had Metal on both GPUs and no new error. One difference:
+  values given in `nvregdwords` now take effect (3.4.1 reads them all as 0).
+  The mux moves through the ACPI methods NVIDIA defines (`MXDS`, `MXDM`), only in hybrid mode and only with the Intel picture stopped. The firmware's own GPU setting is only read,
+  never changed, and older laptops where `MXDS` means the opposite are left alone.
+  Tested on a Dell G15 5530 with a NullMoth of our own: picture, brightness, 120 Hz, video, screen recording, a game, a TV next to the panel, display sleep, sleep with the lid
+  closed (PC10 99 %), and a restart from the NVIDIA side. Not tested enough: sleep with an external monitor connected, and long use. Not tried: any other laptop.
+  In early versions the picture sometimes froze on the way back to the Intel GPU, and changing the refresh rate freed it; not seen again since self refresh waits for macOS's first frames.
+- **XeGfx Setup: a Mux Switch tab**, for laptops with an Intel and an NVIDIA GPU. It says what is missing, installs the two kexts, and has a button that turns the mux on and off. After the change it asks,
+  on the built-in display, whether to stay; without an answer in 30 seconds the display goes back to the Intel GPU. The same tab can show the NVIDIA GPU in the menu bar: core, memory and video
+  usage, or **GC6** while it sleeps in GC6 (the official NullMoth 3.4.1 does not have it), with its own layout and colours. Reading them does not wake the GPU.
+- **Coming in 0.3.1: GC6 for the NVIDIA GPU, so that it powers down when no app uses it. It is in tests and not part of 0.3.0.** It works on the Dell G15 5530, with kexts
+  written for that laptop. The two NullMoth kexts of this release already carry the code, but it is off: please do not turn it on by hand yet. What is missing is to try it without those
+  laptop-specific kexts and on other laptops.
+- **Brightness of OLED panels, over the display cable; off by default** (`xeintelfbaux=1`). A panel without a PWM signal had no brightness control and macOS took it for an external
+  display. The driver can now set its level over the AUX channel, in Intel's way (nits, up to what the panel's EDID gives for a full screen) or VESA's, whichever the panel has, and tells it
+  everything again after a sleep that cut its power. Worked out by @itspavankumar on an ASUS VivoBook with a Samsung OLED (issue 13), who sent the first version; rewritten here so that each write
+  finds the channel awake, nothing is written to a panel without power, and a test with a model of the panel covers it. **This version has not run on an OLED panel yet.**
+- **An app can ask for the Intel GPU by its ID when it opens a video session** (VideoToolbox's preferred and required GPU, for decoding and for encoding).
+  Before, asking for a GPU either failed or was ignored. On the G15 a decode session asked for by ID opened on the Intel GPU.
+- **App: IntelHybridCores 0.5.2** in place of 0.5.1. A stick that already has an older one gets the new one, and undo brings the old one back. The monitor names LP-E cores (Panther Lake, with `-hclpe`).
+- **CpuTopologyRebuild: the app and the guides now say to use IntelHybridCores in its place** ([#7](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/7)).
+
+### Sleep
+
+- **DC9 during system sleep on Alder/Raptor Lake-P, U, H and N (display 13), for testing; off by default** ([#9](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/9)).
+  A Latitude 7430 (`46a8`) sleeps with the panel off but stops at PC8, as the test laptop did while its display had no DC state to enter. DC9 was limited
+  to display 12; display 13 now has its own sequence, in i915's order: four DBUF slices, the CDCLK PLL, then the wells of pipes D to A, 2 and 1, and
+  back. It needs `debug.xefb_power` 229376 (panel off, reference clock, DC9). It does nothing in a sleep where another pipe runs. **It works on a Latitude 7430**
+  (`46a8`, on battery): in two sleeps of 10 minutes the package was in PC10 for 98 and 99 % of the time, the chipset reached SLP_S0 for almost all of it, and the picture came back both times. Not tried there: a whole night, AC power,
+  external screens. It also runs on an ASUS ROG with `46a6` ([#6](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/6), on AC): in two sleeps of 6 minutes the display wells were off and the picture came back, but something else keeps that
+  laptop's package at PC2. Display 12 is unchanged.
+- **The GPU can be taken down before a sleep and brought up after it, as Linux does; off by default** (`xegfxpm=1`, or `debug.xegfx_pm=1` while awake).
+  Until now macOS never told the driver about a sleep. After one that cuts the GPU's power (S3) its firmware and settings were gone, and after a deep idle the desktop could
+  use the GPU before it was back; either way it was lost until a restart (issues 6 and 15). With this on, the driver waits for the GPU to finish, stops its firmware and
+  interrupts, holds back whoever wants to use it, and on the way up waits for the GPU to answer, puts back the memory map if it was lost, resets it and loads the firmware again.
+  `debug.xegfx_pm_test` does the whole way while awake (2: with the GPU reset in between), `debug.xegfx_pm_info` tells how it went.
+  Run awake on the G15 (UHD, display 12) with a program checking its own sums on the GPU: six times down and up, three of them with the GPU reset in between, 19807 submissions,
+  no error and no wrong number or pixel; about 150 ms down (mostly the wait for i915's last reference) and 5 ms up. Then one real sleep (Deep Idle with S0ixStandby and DC9, 261 s): 7 ms down, 4 ms up,
+  PC10 99 %, picture and GPU fine. Later 15 and 6 minutes with macOS waking by itself for maintenance in between, the case that loses the GPU in issue 6: GPU fine, 56 of 56 test images right.
+  **Not tried on a machine whose sleep cuts the GPU's power (S3)**, nor with hibernation.
+- **`xegfxpm=2`: the same, and the GPU's PCI function goes to D3 for the sleep, as Linux leaves it; off by default** (or `debug.xegfx_pm=2` while awake).
+  Until now it stayed in D0 even with the GPU and the display core down. macOS is asked for it only once both have gone down without an error (needs `-xefbsleep`
+  and DC9 in `xeintelfbpower`), and has the device back in D0 before either comes up. It worked in two sleeps on the test laptop, with a maintenance wake in between,
+  but its chipset still does not reach SLP_S0, so the GPU is not what holds it back there; nothing gained is known yet.
+
+### Fixed
+
+- **Native start: no more giving up after 60 seconds.** The driver turned the display pipe on only if WindowServer opened the display within a minute.
+  When it came later, the pipe stayed off for the whole boot and every WindowServer aborted after 10 seconds ("Failed to create MetalDevice"), which
+  looked like a hang at the Apple logo ([#6](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/6)). It now waits up to 30 minutes. Booted on the G15, where
+  WindowServer comes in time anyway. On the laptop with the problem (`46a6`) the owner reports one clean start of v0.2.2-beta.1, the first one composed
+  by the GPU without starting it by hand, and no abort. Square window shadows and stepped edges on windows being minimized are gone there too.
+- **GPU hang after switching to the native size ([#6](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/6)).** The driver kept its own memory
+  clear of the screen image by the size of the current mode. Started by hand in a smaller size (1920x1200 on a 2560x1600 panel), it reserved 1200
+  lines only; the native size then drew over the memory after them. It now reserves the whole panel. Checked against simulated registers
+  and booted on the G15 in its native size; a start in a smaller size is not tested yet.
+- **A boot where XeGfx keeps itself off now shows a picture.** After a start that nobody confirmed, XeGfx declines the next one, but our display driver came up all the same, and on a
+  laptop with a second GPU WindowServer waited for a display pipe that never came: the Mac stayed at the Apple logo (seen twice on the G15). The display driver now declines too, and
+  Apple's basic framebuffer drives the panel for that boot, without brightness keys. The boot after it tries again, as before. Not seen in a boot yet.
+- **A confirmed native start is now written to NVRAM as zero, and at once**. It was deleted before, and a deletion only reaches the chip with a clean
+  shutdown: after a power cut the next boot could leave the driver off, without Metal.
+- **GarageBand and other apps that may open any file ([#8](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/8)).** The sandbox let GarageBand open
+  `/dev/dri/renderD128` and then refused every ioctl on it, so the driver found no Intel GPU: with no other GPU the app closed at launch. libdrm now
+  tests the descriptor and, if it is refused, opens the GPU through IOKit, as it already did for other sandboxed apps. GarageBand 10.4.15 now opens the
+  Intel GPU on macOS 26.7.3; not yet run on macOS 15 or on a Mac with no second GPU.
+- **GPU submissions no longer leave kernel memory behind** (from [WTLIntelGfx #59](https://github.com/watchthelight-labs/WTLIntelGfx/pull/59)).
+  Every request made an XNU thread call for its watchdog timer and nothing freed it: 8,000 submissions left 8,300 to 9,900 blocks of 128 bytes on the
+  test laptop (`g15/medir/vazamento.sh`). All timers now share one sorted queue and one thread call. On the
+  same laptop 8,000 submissions now leave 140 to 360 blocks, about what the idle system changes by itself.
+- **The thread table empties itself** (from [WTLIntelGfx #60](https://github.com/watchthelight-labs/WTLIntelGfx/pull/60)). It had 4,096 entries that were
+  never given back, and a full table was a panic. A thread now has an entry only while it is inside the driver; this fork's own ways in (sandboxed apps,
+  the zero-copy screen, clock and usage) do the same. `debug.xegfx_threads` shows how many are in use: 54 on the test laptop
+  before and after 24,000 submissions; the old table had grown to 612 in 28 minutes.
+- **A shader function could stay missing for good.** The first time a library is seen, its functions are listed in a record on disk. If one of them
+  could not be read at that moment, the incomplete record was kept, and in every later process that function did not exist: its draws came out with
+  no fragment shader, or an app could not find its kernel. Incomplete records are no longer stored, and the old ones are ignored. Found on the test bench; no
+  report is known to come from it.
+- **With two GPUs, a window the other GPU drew is no longer shown as it was before.** NullMoth keeps what the NVIDIA GPU draws into a shared surface in that GPU's memory and only marks the
+  surface; its pages get it when the CPU locks it. This driver took the pages as always up to date, so a glass panel could lose its shape once the display was back on the Intel GPU, and
+  an old copy could come back over a newer drawing. Now a surface the other GPU has held is brought up to date once per change before it is read or written, after waiting up to 10 ms
+  for the other GPU to finish. With two processes, one on each GPU, 400 wrong reads in 400 became 1 or 2, mostly the first one while the NVIDIA GPU was waking. Always on; nothing changes with one GPU.
+- **Command-line tools no longer get two different HEVC encoders.** A tool that does not use Metal got Apple's encoder in its first session and the Intel GPU's
+  from the second on (seen on the G15); ffmpeg takes the headers from one session and the pictures from another, so its file could be unreadable. Such a
+  tool now keeps Apple's encoders. Apps are not affected. On the G15 three sessions in a row all got Apple's encoder.
+- **A kernel's writes to a shared surface no longer get lost.** When an app read a surface first and a compute kernel wrote it through a new texture within
+  1.5 s (or at once, when the first texture was still alive), the write went nowhere. The texture kept for the next frame, new in v0.2.2-beta.1, made it
+  likely, so **v0.2.2-beta.1 has this fault**; `xe-live` without bit 2097152 avoids most of it there. Found by reading the code; `g15/medir/guardar.m` shows it (10 of 14 cases before, none now).
+- **Display 13 (Alder Lake-P, Raptor Lake-P): the panel's linearization table is written whole.** It has 129 entries there and the driver wrote 33, as on display 12,
+  so the rest of the curve was whatever the hardware held. Seen when macOS gives the pipe a linearization, that is, with a colour profile that needs one. Found by @rodrigosalesf (issue 14).
+- **A process that ends while it waits for the GPU can end**. The waits that look only at `signal_pending()` never saw a signal: the process slept on, or
+  kept a core busy, until the GPU answered. Not seen on the test laptop; the wait loop is tested outside the kernel (`shim/tests/t_signal_pending.c`).
+- **Four fixes in Mesa.** Three come from Mesa itself after our version: drawing to new targets with the same shader could keep the old map of outputs; shaders that need
+  1 and 2 KB of scratch memory shared one buffer, too small for the second (a hang on Tiger Lake); the compiler could write past a block of its own.
+  The fourth follows Intel's manual: a multisampled target of 8 or 16 bits per sample is no longer cleared the fast way, which can hang. The images of the test scenes are the same as before.
+- **Five small fixes from Linux in the kernel driver**: a buffer's record is freed only after nobody can still be reading it (a rare use after free under many binds);
+  two error paths of a submission; an answer from the GPU's firmware about a context that did not ask for one; and a leak when memory runs out while a buffer gets its pages.
+- **Smaller fixes from the same pull requests and #55**: destroying a GPU sync object twice no longer panics, a spinlock is free before its owner can be
+  switched out, a wakeup sent while another waiter times out is not lost, a wait that signals may interrupt uses XNU's value for it, and an ioctl
+  by number checks its owner under the lock that takes the file.
+- Smaller fixes: the `xe-live` file is read again when it is caught half written; the panel's tiled surfaces are followed through more than 16 display mode
+  changes; with the vblank wait turned off a tiled frame is copied as such.
+
+### Faster, on by default
+
+- **Constant tables read as one block (switch 512, on by default for WindowServer).** Metal shaders read their constants through a pointer, a field at a time and
+  often in different branches; on this GPU, which has no LSC, each field was a memory access per pixel. A new Mesa step (`intel_nir_merge_constant_tables`)
+  joins the reads that share a uniform pointer into block reads of up to 64 bytes. QuartzCore's video colour conversion goes from 41 accesses to 9 per
+  pixel and, in a bench, from 3.25 ms to 0.95 ms per pass, with identical pixels in nine colour combinations. Other CoreAnimation shaders change little.
+  On the G15, with a 1440p YouTube video playing, WindowServer's GPU work fell by about 13 % (342 to 297 million cycles per second); window and
+  fullscreen animations did not change.
+- **Window textures are kept for 1.5 s and used again (`xe-live` bit 2097152, now on by default).** During animations WindowServer wraps the same
+  window surfaces in new textures again and again, and each wrap was a new GPU object whose pages had to be held from scratch: about 340 MB per
+  opening of Mission Control on the G15, for some 41 MB of windows. The last 24 textures (256 MB at most, per process) now stay for 1.5 s after their last use. On the G15 with
+  Mission Control: 90 % fewer new objects, 93 % less memory held, 83 % less time finding the memory of a submission and 29 % less WindowServer CPU per submission; in full
+  screen the memory held falls by about 90 %, and frames per second are about the same. A test with three threads wrote, drew and replaced 90 surfaces
+  and read no old content. If a `xe-live` file already exists its number decides: delete the file to get the new defaults.
+- **App memory held in blocks (on by default).** Memory an app shares with the GPU was registered page
+  by page: on the G15, opening Mission Control, about 520 pages and 300 us of every GPU submission. Now contiguous pages are one
+  entry, and the rest is done in batches with one lock and no allocation per page. On the G15 a page costs 0.13 us
+  instead of 0.34, and finding the memory of a submission takes 45 % less CPU with Mission Control and 37 % less in full screen; frames per second
+  did not change there. No contiguous pages were found, so all of it comes from the batches. Tested outside the kernel with threads holding and releasing
+  overlapping ranges in both modes (address, undefined-behaviour and thread sanitizers). `debug.xegfx_pages` also counts the contiguous stretches (`hold_segs`). To turn it off: `sudo sysctl debug.xegfx_hold_block=0`, or the boot-arg `-xegfxnoholdblock`.
+- **Apps spend less CPU on every frame**. The memory of the command lists is mapped once and kept, as WindowServer already did, instead of being mapped and
+  unmapped for each list: 15 kernel calls less per frame and 13 % less CPU in the CoreAnimation test (4.3 -> 3.7 ms per frame), same images.
+- **Two kernel calls less for every submission**. The kernel now says with the wait itself that the work ended without an error, so Mesa
+  asks for the reset statistics only when it did not (and once a second), and the fences of finished submissions are used again, 16 reset at a time. A small
+  submission costs 12 % less CPU (90.9 -> 79.8 us); a simulated GPU failure is still reported by the wait that meets it. The second number of `xe-live`
+  with 64 goes back to the old way.
+- **One CPU mapping per memory slab (second number in `xe-live`, bit 1, on by default for WindowServer).** Mesa mapped and unmapped the memory of every batch buffer, in every frame. On
+  macOS each of those is a call into the kernel. The slab is now mapped once and its pieces point into it. In a CoreAnimation bench the CPU time per
+  frame fell from about 4.0 to 3.7 ms, with identical pixels. On the G15 with a video playing, WindowServer uses
+  about 5 % less CPU per composition (few samples).
+- **Faster shader pipeline creation.** A CoreAnimation pipeline whose code is already cached takes about 2.5 ms instead of 17: two scans of the
+  whole module are gone, and the lowered module is kept on disk (`NVMTL_LOWERCACHE_OFF=1` turns that off). Same images in every test.
 - **The first drawing of each app after a restart no longer stalls for half a second.** The driver keeps the checksum of each Metal library so as not to read it whole again, but the note held the
   disk's number, which macOS gives anew at each boot. Every app then summed QuartzCore's 160 MB again: 0.47 to 0.74 s in the first window animation, against 0.02 with the note. It now holds the
   volume's UUID. Tried on the bench with a volume that came back under another number: 474 ms before, 124 after. Each app still does it once after this update.
+
+### Faster, off by default
+
+The G15 has used most of these for one or two days, and they changed no image in our tests. They are off because no other laptop has run them. Most live in one file, `/Library/GPUBundles/nvmtl-xe/xe-live`: its second number is the
+sum of the values below. This turns on everything the G15 uses, except the tiled screen, which has only been tested on display 12. Restart after it:
+
+```
+echo "1981833728 64387" | sudo tee /Library/GPUBundles/nvmtl-xe/xe-live
+```
+
+`sudo rm /Library/GPUBundles/nvmtl-xe/xe-live` goes back to the defaults.
+
+| Value | What it does |
+|---|---|
+| 1 | One CPU mapping per memory slab in WindowServer. On without the file; keep it in the sum |
+| 2 | No generic CoreAnimation shaders |
+| 4 | The screen painted in a tiled image during animations. No net gain in WindowServer: leave it out |
+| 8 | The display's own surfaces in X tiles. Tested on display 12 only |
+| 128 | Small tables that grow, in apps: less memory and a faster first use |
+| 256 | App windows cost less GPU while they are resized |
+| 512, 1024 | The GPU's clock follows short loads: 512 in WindowServer, 1024 in apps. The G15 uses 512 |
+| 2048, 4096 | Faster copies by a compute program: buffers, tiled images |
+| 8192 | An app's own window drawn in tiles first |
+| 16384 | Lighter barriers in Mesa |
+| 32768 | An app does not wait for the GPU at each update of its window |
+| `xegfxboost=1` | A boot argument: keeps the GPU clock up during window animations |
+
+- **App windows cost the GPU about half as much while they are resized; off by default** (bit 256 of the second number in `xe-live`).
+  Core Animation's shaders declare the window they draw into as something they also read, and mostly never read it. The driver took the declaration
+  as a read: it copied the whole window, waited before each draw, and painted the background twice. Now it looks in the shader for what the result can
+  really depend on, copies the window only for a draw that samples it, and leaves out what a later fill hides. A shader it cannot follow is treated as before.
+  On a UHD (16 EU, 700 MHz), GPU time for each step of a resize: an empty window from 3.9-4.4 ms to 1.8-2.5, a window full of text from 4.4 to 2.8.
 - **An app no longer has to wait for the GPU at each update of its window; off by default** (32768 of the second number in `xe-live`, re-read while running).
   Nothing in the kernel makes WindowServer wait for what an app is still drawing, so every app waited for its own drawing, twice, before handing the window over. With this, WindowServer
   waits for the windows it is about to read, and only when they are not ready; the app goes on to its next frame. Only for layers CoreAnimation draws itself, whose last updates took under 6 ms,
@@ -16,6 +198,16 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   instead of 3.2, and drawing a layer takes 1.0 ms instead of 3.5. Two processes, one drawing and one checking every pixel: no wrong frame in 400, against 57 in 60 without the wait.
   On the G15 at 120 Hz, a window full of text, on and off three times each in the same start: growing went from 51 to 58 frames/s, a steady resize from 79 to 87, shrinking from 79 to 82,
   and in the steady resize 66 % of the frames stayed a single refresh instead of 49. No frame lost. At 60 Hz nothing changes: the display is the limit there.
+- **An app's first use of the GPU costs less than half as much; off by default** ( add 128 to the second number of `xe-live`).
+  Every app that drew with the Intel GPU made its tables at full size and wrote all of them, and read QuartzCore's whole 160 MB shader library into its own memory.
+  Now the tables start small and grow, and a library on the read-only system volume is mapped. On the G15 a small Metal program starts in 107-119 ms instead of
+  211-250 and holds 54 MB instead of 192. A CoreAnimation window holds 117 MB instead of 408, and its first zoom, which stopped for 0.82-0.85 s, now runs in 0.33-0.35 s.
+  Same images in the test programs, and in daily use on the G15 since December 23. Searching a shader's text for function tables is also faster, always.
+- **`xegfxboost=1` keeps the GPU clock up during window animations; off by default**. The GuC leaves the clock near 700 MHz for work that
+  comes in short bursts. The floor that `debug.xeaccel_boost` already had can now be turned on at boot, and can stop for a load that stays late, such as a
+  video. On the G15 (AC power, a text window changing size) the app made 68 to 70 steps a second instead of 50 to 51, the same as with the clock fixed at 1450 MHz,
+  and the display got 77 to 80 frames a second instead of 59. With a 30 fps video the
+  clock goes up two times a second for single late frames; the GPU itself used 0.4 to 0.5 W with it and 0.4 W without (AC power). The cost on battery is not measured yet.
 - **The GPU's clock can follow short loads; off by default** (512 of the second number in `xe-live` for WindowServer, 1024 for the apps; read when each starts).
   An animation at 120 Hz keeps the GPU about half busy at 700 MHz, and its firmware sees no reason to go faster. Mesa has a hint for that, which a mistake
   in Mesa kept from working with i915; it is fixed here. On a UHD (16 EU), a load that took 5.10 ms of every 8.33 takes 2.46, for about 0.4 W more; one of 3.43 ms takes 2.40.
@@ -30,135 +222,22 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   with both and the barriers below, a window of 1339x851 drawn once takes 0.84 ms of GPU instead of 1.61, one of 641x403 0.22 instead of 0.39.
 - **Lighter barriers in Mesa; off by default** (16384 of the same number). A barrier no longer throws away the shaders' cache and the table of the colour compression, which only change
   between submits. Mesa did the same after our version. 1 % less GPU time in a scene like the desktop's (6.70 to 6.63 ms).
-- **Four fixes in Mesa.** Three come from Mesa itself after our version: drawing to new targets with the same shader could keep the old map of outputs; shaders that need
-  1 and 2 KB of scratch memory shared one buffer, too small for the second (a hang on Tiger Lake); the compiler could write past a block of its own.
-  The fourth follows Intel's manual: a multisampled target of 8 or 16 bits per sample is no longer cleared the fast way, which can hang. The images of the test scenes are the same as before.
-- **The GPU can be taken down before a sleep and brought up after it, as Linux does; off by default** (`xegfxpm=1`, or `debug.xegfx_pm=1` while awake).
-  Until now macOS never told the driver about a sleep. After one that cuts the GPU's power (S3) its firmware and settings were gone, and after a deep idle the desktop could
-  use the GPU before it was back; either way it was lost until a restart (issues 6 and 15). With this on, the driver waits for the GPU to finish, stops its firmware and
-  interrupts, holds back whoever wants to use it, and on the way up waits for the GPU to answer, puts back the memory map if it was lost, resets it and loads the firmware again.
-  `debug.xegfx_pm_test` does the whole way while awake (2: with the GPU reset in between), `debug.xegfx_pm_info` tells how it went.
-  Run awake on the G15 (UHD, display 12) with a program checking its own sums on the GPU: six times down and up, three of them with the GPU reset in between, 19807 submissions,
-  no error and no wrong number or pixel; about 150 ms down (mostly the wait for i915's last reference) and 5 ms up. Then one real sleep (Deep Idle with S0ixStandby and DC9, 261 s): 7 ms down, 4 ms up,
-  PC10 99 %, picture and GPU fine. Later 15 and 6 minutes with macOS waking by itself for maintenance in between, the case that loses the GPU in issue 6: GPU fine, 56 of 56 test images right.
-  **Not tried on a machine whose sleep cuts the GPU's power (S3)**, nor with hibernation.
-- **`xegfxpm=2`: the same, and the GPU's PCI function goes to D3 for the sleep, as Linux leaves it; off by default** (or `debug.xegfx_pm=2` while awake).
-  Until now it stayed in D0 even with the GPU and the display core down. macOS is asked for it only once both have gone down without an error (needs `-xefbsleep`
-  and DC9 in `xeintelfbpower`), and has the device back in D0 before either comes up. It worked in two sleeps on the test laptop, with a maintenance wake in between,
-  but its chipset still does not reach SLP_S0, so the GPU is not what holds it back there; nothing gained is known yet.
-- **A boot where XeGfx keeps itself off now shows a picture.** After a start that nobody confirmed, XeGfx declines the next one, but our display driver came up all the same, and on a
-  laptop with a second GPU WindowServer waited for a display pipe that never came: the Mac stayed at the Apple logo (seen twice on the G15). The display driver now declines too, and
-  Apple's basic framebuffer drives the panel for that boot, without brightness keys. The boot after it tries again, as before. Not seen in a boot yet.
-- **Brightness of OLED panels, over the display cable; off by default** (`xeintelfbaux=1`). A panel without a PWM signal had no brightness control and macOS took it for an external
-  display. The driver can now set its level over the AUX channel, in Intel's way (nits, up to what the panel's EDID gives for a full screen) or VESA's, whichever the panel has, and tells it
-  everything again after a sleep that cut its power. Worked out by @itspavankumar on an ASUS VivoBook with a Samsung OLED (issue 13), who sent the first version; rewritten here so that each write
-  finds the channel awake, nothing is written to a panel without power, and a test with a model of the panel covers it. **This version has not run on an OLED panel yet.**
-- **Display 13 (Alder Lake-P, Raptor Lake-P): the panel's linearization table is written whole.** It has 129 entries there and the driver wrote 33, as on display 12,
-  so the rest of the curve was whatever the hardware held. Seen when macOS gives the pipe a linearization, that is, with a colour profile that needs one. Found by @rodrigosalesf (issue 14).
-- **The pipe can round and keep precision as Linux sets it; off by default** (`debug.xefb_pipe_misc=1`, or `xeintelfbpipemisc=1` in the boot arguments; display 12 and 13).
-  Firmware leaves truncation and the full precision of the pipe off, and Linux always turns them on for a desktop. The depth and the dither chosen for the panel are not touched.
-  For banding in gradients, mostly on panels of 6 bits; also from issue 14. Not compared on a panel yet.
-- **Five small fixes from Linux in the kernel driver**: a buffer's record is freed only after nobody can still be reading it (a rare use after free under many binds);
-  two error paths of a submission; an answer from the GPU's firmware about a context that did not ask for one; and a leak when memory runs out while a buffer gets its pages.
-- **With another Metal GPU in the machine, the Intel GPU no longer reads old content from a surface the other one drew** (after v0.2.2-beta.1).
-  NullMoth keeps what the NVIDIA GPU draws into a shared surface in that GPU's memory and only marks the surface; its pages get it when the CPU locks it.
-  This driver took the pages as always up to date, so a glass panel that an app first drew on the NVIDIA GPU came out without its shape after the display was back
-  on the Intel GPU, and an old copy could come back over a newer Intel drawing. Now a surface the other GPU has held is brought up to date once per change before it is
-  read or written, after waiting up to 10 ms for the other GPU to finish. With two processes, one on each GPU, 400 wrong reads in 400 became 1 or 2, mostly
-  the first one while the NVIDIA GPU was waking. Nothing changes with one GPU. Bench only: not checked yet with a real display switch.
-- **A confirmed native start is now written to NVRAM as zero, and at once** (after v0.2.2-beta.1). It was deleted before, and a deletion only reaches the chip with a clean
-  shutdown: after a power cut the next boot could leave the driver off, without Metal.
-- **App windows cost the GPU about half as much while they are resized; off by default** (bit 256 of the second number in `xe-live`).
-  Core Animation's shaders declare the window they draw into as something they also read, and mostly never read it. The driver took the declaration
-  as a read: it copied the whole window, waited before each draw, and painted the background twice. Now it looks in the shader for what the result can
-  really depend on, copies the window only for a draw that samples it, and leaves out what a later fill hides. A shader it cannot follow is treated as before.
-  On a UHD (16 EU, 700 MHz), GPU time for each step of a resize: an empty window from 3.9-4.4 ms to 1.8-2.5, a window full of text from 4.4 to 2.8.
-- **Beta: on a laptop with a display mux, the built-in panel can be moved to the NVIDIA GPU and back while macOS runs; off by default** (`xegfxmux=1`).
-  It works on the one laptop it was written on and **needs more testing**, on other laptops above all; 0.3.1 is meant to bring the tests that are missing.
-  `sudo /Library/XeGfx-G15/xegfx-mux nvidia` moves the panel and asks for a number shown on the screen: without it, or if the NVIDIA GPU shows nothing for 20 seconds,
-  the panel comes back by itself. `intel` brings it back, `status` says where it is, and a restart always begins on the Intel GPU.
-  **The NVIDIA side needs NullMoth kexts that can take the panel after the start.** The official 3.4.1 cannot, so this release brings two of them, `NVRM` and `NVRMFB`, changed by us from 3.4.1
-  (folder `nullmoth-mux`, with their licence). `instalar.sh mux` puts them in place of the official ones and keeps a copy; `instalar.sh mux-voltar` brings that back. They are not made or
-  supported by NullMoth. Boot arguments: `nvfbmuxpanel=1 nvrmmux=1 nvrmacpibl=1`. Without them these kexts should act as 3.4.1 does: that is our reading of the code, and one start on the G15 without them had Metal on both GPUs and no new error. One difference:
-  values given in `nvregdwords` now take effect (3.4.1 reads them all as 0).
-- **XeGfx Setup: a Mux Switch tab**, for laptops with an Intel and an NVIDIA GPU. It says what is missing, installs the two kexts, and has a button that turns the mux on and off. After the change it asks,
-  on the built-in display, whether to stay; without an answer in 30 seconds the display goes back to the Intel GPU. The same tab can show the NVIDIA GPU in the menu bar: core, memory and video
-  usage, or **GC6** while it sleeps in GC6 (the official NullMoth 3.4.1 does not have it), with its own layout and colours. Reading them does not wake the GPU.
-  The mux moves through the ACPI methods NVIDIA defines (`MXDS`, `MXDM`), only in hybrid mode and only with the Intel picture stopped. The firmware's own GPU setting is only read,
-  never changed, and older laptops where `MXDS` means the opposite are left alone.
-  Tested on a Dell G15 5530 with a NullMoth of our own: picture, brightness, 120 Hz, video, screen recording, a game, a TV next to the panel, display sleep, sleep with the lid
-  closed (PC10 99 %), and a restart from the NVIDIA side. Not tested enough: sleep with an external monitor connected, and long use. Not tried: any other laptop.
-  In early versions the picture sometimes froze on the way back to the Intel GPU, and changing the refresh rate freed it; not seen again since self refresh waits for macOS's first frames.
-- **Coming in 0.3.1: GC6 for the NVIDIA GPU, so that it powers down when no app uses it. It is in tests and not part of 0.3.0.** It works on the Dell G15 5530, with kexts
-  written for that laptop. The two NullMoth kexts of this release already carry the code, but it is off: please do not turn it on by hand yet. What is missing is to try it without those
-  laptop-specific kexts and on other laptops.
-- **With two GPUs, a window the other GPU drew is no longer shown as it was before.** Its driver keeps what it draws in its own memory, and XeGfx read the older copy: a glass panel
-  could lose its shape once the display was back on the Intel GPU. Now that copy is brought up to date first. Always on, only with another Metal GPU; nothing changes with one.
-- **An app can ask for the Intel GPU by its ID when it opens a video session** (VideoToolbox's preferred and required GPU, for decoding and for encoding).
-  Before, asking for a GPU either failed or was ignored. On the G15 a decode session asked for by ID opened on the Intel GPU.
-- **Command-line tools no longer get two different HEVC encoders.** A tool that does not use Metal got Apple's encoder in its first session and the Intel GPU's
-  from the second on (seen on the G15); ffmpeg takes the headers from one session and the pictures from another, so its file could be unreadable. Such a
-  tool now keeps Apple's encoders. Apps are not affected. On the G15 three sessions in a row all got Apple's encoder.
-- **XeGfx Setup can sign the driver with a key made on the Mac, for running with AMFI on** ([#10](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/10)).
-  It uses AMFIAnchor by b00t0x and rcodesign, both inside the app, and works only on a test EFI. `amfi_get_out_of_my_way` is taken out by the app, once
-  AMFIAnchor accepts the key and every installed driver has a certificate. On the G15, started from a USB stick with AMFI on, macOS trusted a program signed with the key. **Installing the driver signed with it, and taking the
-  argument out on a real EFI, are not tested yet.**
-  A Credits tab names the projects inside the app.
-- **App: IntelHybridCores 0.5.2** in place of 0.5.1. A stick that already has an older one gets the new one, and undo brings the old one back. The monitor names LP-E cores (Panther Lake, with `-hclpe`).
-- **CpuTopologyRebuild: the app and the guides now say to use IntelHybridCores in its place** ([#7](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/7)). After v0.2.2-beta.1.
-- **DC9 during system sleep on Alder/Raptor Lake-P, U, H and N (display 13), for testing; off by default** ([#9](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/9)).
-  A Latitude 7430 (`46a8`) sleeps with the panel off but stops at PC8, as the test laptop did while its display had no DC state to enter. DC9 was limited
-  to display 12; display 13 now has its own sequence, in i915's order: four DBUF slices, the CDCLK PLL, then the wells of pipes D to A, 2 and 1, and
-  back. It needs `debug.xefb_power` 229376 (panel off, reference clock, DC9). It does nothing in a sleep where another pipe runs. **It works on a Latitude 7430**
-  (`46a8`, on battery): in two sleeps of 10 minutes the package was in PC10 for 98 and 99 % of the time, the chipset reached SLP_S0 for almost all of it, and the picture came back both times. Not tried there: a whole night, AC power,
-  external screens. It also runs on an ASUS ROG with `46a6` ([#6](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/6), on AC): in two sleeps of 6 minutes the display wells were off and the picture came back, but something else keeps that
-  laptop's package at PC2. Display 12 is unchanged.
-- **A kernel's writes to a shared surface no longer get lost.** When an app read a surface first and a compute kernel wrote it through a new texture within
-  1.5 s (or at once, when the first texture was still alive), the write went nowhere. The texture kept for the next frame, new since v0.2.1-2, made it
-  likely, so **v0.2.2-beta.1 has this fault**; `xe-live` without bit 2097152 avoids most of it there. Found by reading the code; `g15/medir/guardar.m` shows it (10 of 14 cases before, none now).
-- **Apps spend less CPU on every frame** (after v0.2.2-beta.1). The memory of the command lists is mapped once and kept, as WindowServer already did, instead of being mapped and
-  unmapped for each list: 15 kernel calls less per frame and 13 % less CPU in the CoreAnimation test (4.3 -> 3.7 ms per frame), same images.
-- **An app's first use of the GPU costs less than half as much; off by default** (after v0.2.2-beta.1; add 128 to the second number of `xe-live`).
-  Every app that drew with the Intel GPU made its tables at full size and wrote all of them, and read QuartzCore's whole 160 MB shader library into its own memory.
-  Now the tables start small and grow, and a library on the read-only system volume is mapped. On the G15 a small Metal program starts in 107-119 ms instead of
-  211-250 and holds 54 MB instead of 192. A CoreAnimation window holds 117 MB instead of 408, and its first zoom, which stopped for 0.82-0.85 s, now runs in 0.33-0.35 s.
-  Same images in the test programs; not used on the desktop yet. Searching a shader's text for function tables is also faster, always.
-- **`xegfxboost=1` keeps the GPU clock up during window animations; off by default** (after v0.2.2-beta.1). The GuC leaves the clock near 700 MHz for work that
-  comes in short bursts. The floor that `debug.xeaccel_boost` already had can now be turned on at boot, and can stop for a load that stays late, such as a
-  video. On the G15 (AC power, a text window changing size) the app made 68 to 70 steps a second instead of 50 to 51, the same as with the clock fixed at 1450 MHz,
-  and the display got 77 to 80 frames a second instead of 59. With a 30 fps video the
-  clock goes up two times a second for single late frames; the GPU itself used 0.4 to 0.5 W with it and 0.4 W without (AC power). The cost on battery is not measured yet.
-- **Two kernel calls less for every submission** (after v0.2.2-beta.1). The kernel now says with the wait itself that the work ended without an error, so Mesa
-  asks for the reset statistics only when it did not (and once a second), and the fences of finished submissions are used again, 16 reset at a time. A small
-  submission costs 12 % less CPU (90.9 -> 79.8 us); a simulated GPU failure is still reported by the wait that meets it. The second number of `xe-live`
-  with 64 goes back to the old way.
-- **A process that ends while it waits for the GPU can end** (after v0.2.2-beta.1). The waits that look only at `signal_pending()` never saw a signal: the process slept on, or
-  kept a core busy, until the GPU answered. Not seen on the test laptop; the wait loop is tested outside the kernel (`shim/tests/t_signal_pending.c`).
-- Smaller fixes after v0.2.2-beta.1: the switch file is read again when it is caught half written; the panel's tiled surfaces are followed through more than 16 display mode
-  changes; with the vblank wait turned off a tiled frame is copied as such.
-- **GPU submissions no longer leave kernel memory behind** (from [WTLIntelGfx #59](https://github.com/watchthelight-labs/WTLIntelGfx/pull/59)).
-  Every request made an XNU thread call for its watchdog timer and nothing freed it: 8,000 submissions left 8,300 to 9,900 blocks of 128 bytes on the
-  test laptop (`g15/medir/vazamento.sh`). All timers now share one sorted queue and one thread call. On the
-  same laptop 8,000 submissions now leave 140 to 360 blocks, about what the idle system changes by itself.
-- **The thread table empties itself** (from [WTLIntelGfx #60](https://github.com/watchthelight-labs/WTLIntelGfx/pull/60)). It had 4,096 entries that were
-  never given back, and a full table was a panic. A thread now has an entry only while it is inside the driver; this fork's own ways in (sandboxed apps,
-  the zero-copy screen, clock and usage) do the same. `debug.xegfx_threads` shows how many are in use: 54 on the test laptop
-  before and after 24,000 submissions; the old table had grown to 612 in 28 minutes.
-- **Smaller fixes from the same pull requests and #55**: destroying a GPU sync object twice no longer panics, a spinlock is free before its owner can be
-  switched out, a wakeup sent while another waiter times out is not lost, a wait that signals may interrupt uses XNU's value for it, and an ioctl
-  by number checks its owner under the lock that takes the file.
-- **The display can scan out X-tiled frames** (off by default). The GPU writes a composited pixel into
-  X tiles in 0.20 to 0.37 ns, against 0.79 into the linear surface used today (bench, i5-13450HX). XeGfxIntelFB now switches plane 1 between the two
-  layouts frame by frame, XeGfxAccel keeps which panel surfaces are tiled and turns such a frame back into rows when it has to copy it.
-  `debug.xeaccel_flip_test=17` shows a tiled copy of one frame for 5 seconds (`g15/tela-blocos-teste.sh`). On the test laptop's
-  panel (i5-13450HX) that frame was shown and the display went back without an error.
 - **WindowServer can draw the display's own surfaces in X tiles** (off by default; bit 8 of the second number in `xe-live`, read again while it runs).
   WindowServer keeps one texture per panel surface, so each surface is put in the other layout once, in place, when nothing uses it, and the texture
   changes image; turning the bit off puts it back in rows. On the bench a composited pixel goes from 0.75-0.84 ns to 0.21-0.40 and every image is identical,
   also in 30 random sequences with 666 layout changes in the middle. In WindowServer (i5-13450HX, 1920x1080 at
   60 Hz, GPU clock held, 9 rounds each way, `g15/ab-tela-blocos.sh medir`) the GPU draws 25% less time per entry into full screen (287 ms to 214) and
   12% less leaving it (288 to 253); the frame rate stays the same (54 to 55 and 58). 2640 frames were scanned out tiled, none copied, none lost. One sleep of three minutes
-  with the switch on came back with a normal picture; long use has not been tested yet.
+  with the switch on came back with a normal picture. In daily use on the G15 since December 23.
+- **The display can scan out X-tiled frames** (off by default). The GPU writes a composited pixel into
+  X tiles in 0.20 to 0.37 ns, against 0.79 into the linear surface used today (bench, i5-13450HX). XeGfxIntelFB now switches plane 1 between the two
+  layouts frame by frame, XeGfxAccel keeps which panel surfaces are tiled and turns such a frame back into rows when it has to copy it.
+  `debug.xeaccel_flip_test=17` shows a tiled copy of one frame for 5 seconds (`g15/tela-blocos-teste.sh`). On the test laptop's
+  panel (i5-13450HX) that frame was shown and the display went back without an error.
+- **Generic CoreAnimation shaders can be turned off** (off by default; bit 2 of the second number in `xe-live`, read when WindowServer starts).
+  The first frames of a new effect use a very large generic shader: two passes of the first full-screen exit after a boot took 138 and 84 ms, and
+  1.7 ms once specialised. With the switch the specialised shader is made at once. After an update that empties the shader cache, the first use of an
+  effect can take longer.
 - **The screen painted in a tiled image during animations** (off by default; bit 4 of the second number in `xe-live`, read again while WindowServer
   runs). The display surface is linear, and a frame of a window animation paints it in 5 to 10 passes. With the switch, those passes and the blurs
   that read them share one tiled image, and only the area that changed is copied back. On the bench, frames of this kind take 40 to 60% less time and
@@ -167,51 +246,17 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
   screen inside the pass that paints it, and that read needed the surface itself. That read now uses the tiled image as well (a bench frame of this
   kind: 6 ms of GPU time down to 2, identical image). Run again in WindowServer: used in 534 of 1825 frames, no net gain
   (7% less GPU time entering full screen, 8% more leaving, the same frame rate), so it stays off.
-- **A shader function could stay missing for good.** The first time a library is seen, its functions are listed in a record on disk. If one of them
-  could not be read at that moment, the incomplete record was kept, and in every later process that function did not exist: its draws came out with
-  no fragment shader, or an app could not find its kernel. Incomplete records are no longer stored, and the old ones are ignored. Found on the test bench; no
-  report is known to come from it.
-- **Faster shader pipeline creation.** A CoreAnimation pipeline whose code is already cached takes about 2.5 ms instead of 17: two scans of the
-  whole module are gone, and the lowered module is kept on disk (`NVMTL_LOWERCACHE_OFF=1` turns that off). Same images in every test.
-- **Generic CoreAnimation shaders can be turned off** (off by default; bit 2 of the second number in `xe-live`, read when WindowServer starts).
-  The first frames of a new effect use a very large generic shader: two passes of the first full-screen exit after a boot took 138 and 84 ms, and
-  1.7 ms once specialised. With the switch the specialised shader is made at once. After an update that empties the shader cache, the first use of an
-  effect can take longer.
-- **App memory held in blocks (on by default).** Memory an app shares with the GPU was registered page
-  by page: on the G15, opening Mission Control, about 520 pages and 300 us of every GPU submission. Now contiguous pages are one
-  entry, and the rest is done in batches with one lock and no allocation per page. On the G15 a page costs 0.13 us
-  instead of 0.34, and finding the memory of a submission takes 45 % less CPU with Mission Control and 37 % less in full screen; frames per second
-  did not change there. No contiguous pages were found, so all of it comes from the batches. Tested outside the kernel with threads holding and releasing
-  overlapping ranges in both modes (address, undefined-behaviour and thread sanitizers). `debug.xegfx_pages` also counts the contiguous stretches (`hold_segs`). To turn it off: `sudo sysctl debug.xegfx_hold_block=0`, or the boot-arg `-xegfxnoholdblock`.
-- **Window textures are kept for 1.5 s and used again (`xe-live` bit 2097152, now on by default).** During animations WindowServer wraps the same
-  window surfaces in new textures again and again, and each wrap was a new GPU object whose pages had to be held from scratch: about 340 MB per
-  opening of Mission Control on the G15, for some 41 MB of windows. The last 24 textures (256 MB at most, per process) now stay for 1.5 s after their last use. On the G15 with
-  Mission Control: 90 % fewer new objects, 93 % less memory held, 83 % less time finding the memory of a submission and 29 % less WindowServer CPU per submission; in full
-  screen the memory held falls by about 90 %, and frames per second are about the same. A test with three threads wrote, drew and replaced 90 surfaces
-  and read no old content. If a `xe-live` file already exists its number decides: delete the file to get the new defaults.
-- **Native start: no more giving up after 60 seconds.** The driver turned the display pipe on only if WindowServer opened the display within a minute.
-  When it came later, the pipe stayed off for the whole boot and every WindowServer aborted after 10 seconds ("Failed to create MetalDevice"), which
-  looked like a hang at the Apple logo ([#6](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/6)). It now waits up to 30 minutes. Booted on the G15, where
-  WindowServer comes in time anyway. On the laptop with the problem (`46a6`) the owner reports one clean start of v0.2.2-beta.1, the first one composed
-  by the GPU without starting it by hand, and no abort. Square window shadows and stepped edges on windows being minimized are gone there too.
-- **GPU hang after switching to the native size ([#6](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/6)).** The driver kept its own memory
-  clear of the screen image by the size of the current mode. Started by hand in a smaller size (1920x1200 on a 2560x1600 panel), it reserved 1200
-  lines only; the native size then drew over the memory after them. It now reserves the whole panel. Checked against simulated registers
-  and booted on the G15 in its native size; a start in a smaller size is not tested yet.
-- **GarageBand and other apps that may open any file ([#8](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/8)).** The sandbox let GarageBand open
-  `/dev/dri/renderD128` and then refused every ioctl on it, so the driver found no Intel GPU: with no other GPU the app closed at launch. libdrm now
-  tests the descriptor and, if it is refused, opens the GPU through IOKit, as it already did for other sandboxed apps. GarageBand 10.4.15 now opens the
-  Intel GPU on macOS 26.7.3; not yet run on macOS 15 or on a Mac with no second GPU.
-- **Constant tables read as one block (switch 512, on by default for WindowServer).** Metal shaders read their constants through a pointer, a field at a time and
-  often in different branches; on this GPU, which has no LSC, each field was a memory access per pixel. A new Mesa step (`intel_nir_merge_constant_tables`)
-  joins the reads that share a uniform pointer into block reads of up to 64 bytes. QuartzCore's video colour conversion goes from 41 accesses to 9 per
-  pixel and, in a bench, from 3.25 ms to 0.95 ms per pass, with identical pixels in nine colour combinations. Other CoreAnimation shaders change little.
-  On the G15, with a 1440p YouTube video playing, WindowServer's GPU work fell by about 13 % (342 to 297 million cycles per second); window and
-  fullscreen animations did not change.
-- **One CPU mapping per memory slab (second number in `xe-live`, bit 1, on by default for WindowServer).** Mesa mapped and unmapped the memory of every batch buffer, in every frame. On
-  macOS each of those is a call into the kernel. The slab is now mapped once and its pieces point into it. In a CoreAnimation bench the CPU time per
-  frame fell from about 4.0 to 3.7 ms, with identical pixels. On the G15 with a video playing, WindowServer uses
-  about 5 % less CPU per composition (few samples).
+
+### Display quality, off by default
+
+- **The pipe can round and keep precision as Linux sets it; off by default** (`debug.xefb_pipe_misc=1`, or `xeintelfbpipemisc=1` in the boot arguments; display 12 and 13).
+  Firmware leaves truncation and the full precision of the pipe off, and Linux always turns them on for a desktop. The depth and the dither chosen for the panel are not touched.
+  For banding in gradients, mostly on panels of 6 bits; also from issue 14. Not compared on a panel yet.
+
+### Not tested
+
+- Everything above was measured on one laptop, a Dell G15 5530 (display 12, 16 EU), unless the entry names another. On other GPUs only what their owners reported is known.
+- macOS 15 has not been tried with this version.
 
 ## rodgod-rr 0.2.1-2, memoji fix (Dell G15 5530, `8086:a78b`, macOS 26.7.3)
 

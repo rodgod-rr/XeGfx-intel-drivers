@@ -10,7 +10,7 @@ The idea is to keep your daily drivers as they are. The kexts in the zip match o
 
 - macOS 26 (built and tested on 26.7.3, 25G342; users also report 26.7.4, 25G429, and 26.7.5, 25G450) and an Intel iGPU from Tiger Lake on. This build was tested on the Dell G15 5530 (`8086:a78b`); an earlier one also works on an Alder Lake laptop (`8086:46a8`).
 - Firmware: from 0.1.5 the kext carries the GuC of every family from Tiger Lake to Arrow Lake. Nothing to add.
-- A way for AMFI to accept the binaries. They are signed ad hoc, so with AMFI fully on the Metal plugin does not load and the screen may stay black. Loading third party kexts also has to be allowed in SIP. This guide does not change either for you.
+- A way for AMFI to accept the binaries. They are signed ad hoc, so with AMFI fully on the Metal plugin does not load and the screen may stay black. XeGfx Setup can sign them with a key made on your Mac, so that AMFI stays on: see [APP.md](APP.md#run-the-driver-with-amfi-on). Loading third party kexts also has to be allowed in SIP. This guide does not change either for you.
 - At least one third party kext already in `/Library/Extensions`: the installer compares with the existing auxiliary kernel collection and stops if there is none.
 - For brightness: a `PNLF` device in ACPI (the usual `SSDT-PNLF`).
 
