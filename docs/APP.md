@@ -124,7 +124,7 @@ This tab appears on laptops with an Intel and an NVIDIA GPU. It moves the built-
 
 1. Read **What is missing to turn it on**. It lists the boot arguments, and has an **Install…** button for the two kexts the NVIDIA GPU needs. Restart after both.
 2. Click **Turn the mux on** and type your password. The display goes dark for a few seconds.
-3. A window on the built-in display asks if everything is right. Click **Stay on NVIDIA** within 30 seconds. Without an answer, the display goes back to the Intel GPU by itself.
+3. A window on the built-in display asks if everything is right. Click **Stay on NVIDIA** within 30 seconds. Without an answer, the display goes back to the Intel GPU by itself. The window then says so, until you click **OK**.
 4. To go back, click **Turn the mux off**. A restart always begins on the Intel GPU.
 
 **Show the NVIDIA GPU in the menu bar** adds an item with core, memory and video usage. While the GPU is powered down it says **GC6**. The layout and the colours work as in the Menu bar tab. Click it to turn the mux on or off from there.

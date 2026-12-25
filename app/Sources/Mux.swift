@@ -44,6 +44,8 @@ func muxToolReady() -> Bool { (try? String(contentsOfFile: muxTool, encoding: .u
 /// The command itself keeps the way back: without "stay" in the file, or without this app, the panel returns by itself.
 func muxScript(_ to: MuxPlace, answer: String?, tool: String = muxTool) -> String {
     "export SUDO_USER=\(shq(NSUserName())) XEGFX_MUX_LANG=\(pt ? "pt" : "en")\(answer.map { " XEGFX_MUX_ANSWER=" + shq($0) } ?? "")\n/bin/bash \(shq(tool)) \(to == .nvidia ? "nvidia" : "intel") 2>&1; echo \"code $?\"" }
+/// Nobody answered (or the answer was to go back): the command brought the display home.
+func muxUnanswered(_ out: String) -> Bool { out.split(separator: "\n").last == "code 2" }
 /// The last line is the exit code: 0 done, 2 nobody answered, anything else failed for the reason in the line before.
 func muxResult(_ out: String, to: MuxPlace) -> (ok: Bool, text: Loc) {
     var l = out.split(separator: "\n").map(String.init); let code = l.popLast().flatMap { $0.hasPrefix("code ") ? Int($0.dropFirst(5)) : nil }

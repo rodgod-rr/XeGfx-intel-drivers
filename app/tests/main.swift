@@ -149,5 +149,6 @@ t("mux: the script", mo == "nvidia \(pt ? "pt" : "en") stay\ncode 0\n" && mi.has
 t("mux: the answer in words", muxResult(mo, to: .nvidia).ok && muxResult(mi, to: .nvidia).text.e.hasPrefix("Not confirmed") && !muxResult("why\ncode 1\n", to: .nvidia).ok && muxResult("why\ncode 1\n", to: .nvidia).text.e.hasSuffix("why") && !muxResult("", to: .intel).ok)
 let is1 = Release(version: "9.9.9", url: URL(string: "https://x")!, size: 1, sha: "0"), im = installScript(zip: "/x.zip", release: is1, signer: nil, action: "mux"), ii = installScript(zip: "/x.zip", release: is1, signer: nil)
 t("mux: the kexts' script", im.contains("instalar.sh mux 2>&1") && !im.contains("ensaio") && ii.contains("instalar.sh ensaio 2>&1; /bin/bash instalar.sh instalar 2>&1"))
+t("mux: nobody answered", muxUnanswered("x\n\nNo answer\ncode 2\n") && !muxUnanswered("x\ncode 0\n") && !muxUnanswered(""))
 for f in [mt, mt + ".a"] { try? fm.removeItem(atPath: f) }
 exit(bad == 0 ? 0 : 1)

@@ -10,6 +10,10 @@ import SwiftUI
     @Published private(set) var note = Loc("")
     @Published private(set) var failed = false
     private(set) var question: NSPanel?
+    /// What the question shows: the question, the wait for the change, or that the display went back because nobody answered.
+    enum Stage { case asking, going, unanswered }
+    @Published private(set) var stage = Stage.asking
+    private var said: Bool?
     private var viewers = 0, timer: Timer?, folder: URL?, moved: NSObjectProtocol?, asked = false
 
     func open() { viewers += 1; watch() }
@@ -26,7 +30,7 @@ import SwiftUI
 
     func move(_ to: MuxPlace) {
         guard !busy else { return }
-        busy = true; asked = false; note = Loc(""); failed = false
+        dismiss(); busy = true; asked = false; said = nil; note = Loc(""); failed = false
         var answer: String?
         if to == .nvidia {
             let d = FileManager.default.temporaryDirectory.appendingPathComponent("xegfx-mux-" + UUID().uuidString)
@@ -37,9 +41,11 @@ import SwiftUI
             : L("O XeGfx Setup vai trazer a tela do notebook para a Intel.", "XeGfx Setup will bring the built-in display back to the Intel GPU.")
         let root = Self.root
         Task { @MainActor in
-            do { let r = muxResult(try await Task.detached { try root(script, prompt) }.value, to: to); note = r.text; failed = !r.ok }
+            var late = false
+            do { let out = try await Task.detached { try root(script, prompt) }.value, r = muxResult(out, to: to); note = r.text; failed = !r.ok; late = said == nil && muxUnanswered(out) }
             catch { note = (error as? EFIError)?.text ?? Loc(error.localizedDescription); failed = true }
-            question?.close(); question = nil; if let m = moved { NotificationCenter.default.removeObserver(m); moved = nil }
+            if late, question != nil { stage = .unanswered; place(); question?.makeKeyAndOrderFront(nil) }   // who did not answer has to know why it changed
+            else if question != nil { stage = .going; try? await Task.sleep(nanoseconds: 1_500_000_000); dismiss() }   // not while the displays are changing: see dismiss
             if let f = folder { try? FileManager.default.removeItem(at: f); folder = nil }
             busy = false; watch()
             if failed, viewers == 0, !note.e.hasPrefix("Cancelled") { (NSApp.delegate as? AppDelegate)?.showMux() } }   // started from the menu bar, whose window is closed by now
@@ -65,13 +71,21 @@ import SwiftUI
             } catch { note = (error as? EFIError)?.text ?? Loc(error.localizedDescription); failed = true }
             busy = false; watch() }
     }
-    func answer(_ stay: Bool) { if let f = folder { try? (stay ? "stay\n" : "back\n").write(to: f.appendingPathComponent("answer"), atomically: true, encoding: .utf8) } }
+    /// A window closed in the same moment as the display changed stayed on the screen (25/12, macOS 26.7.3), so this looks again.
+    func dismiss() {
+        if let m = moved { NotificationCenter.default.removeObserver(m); moved = nil }
+        guard let p = question else { return }
+        question = nil; let n = CGWindowID(max(0, p.windowNumber)); p.close()
+        for s in [1.0, 3.0] { DispatchQueue.main.asyncAfter(deadline: .now() + s) { MainActor.assumeIsolated { if MuxSwitch.onScreen(n) { NSLog("Mux Switch: the question was still on the screen, closed again"); p.orderFrontRegardless(); p.orderOut(nil) } } } }
+    }
+    static func onScreen(_ n: CGWindowID) -> Bool { (CGWindowListCopyWindowInfo([.optionIncludingWindow], n) as? [[String: Any]])?.first?[kCGWindowIsOnscreen as String] as? Bool ?? false }
+    func answer(_ stay: Bool) { said = stay; stage = .going; if let f = folder { try? (stay ? "stay\n" : "back\n").write(to: f.appendingPathComponent("answer"), atomically: true, encoding: .utf8) } }
 
     /// On the built-in display: only who sees it there can press the button. Neither button answers to Return.
     private func ask() {
-        asked = true
+        asked = true; stage = .asking
         let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 420, height: 190), styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
-        p.title = "Mux Switch"; p.level = .floating; p.isReleasedWhenClosed = false; p.hidesOnDeactivate = false; p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        p.title = "Mux Switch"; p.level = .floating; p.isReleasedWhenClosed = false; p.hidesOnDeactivate = false; p.animationBehavior = .none; p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         let h = NSHostingController(rootView: MuxQuestion(until: Date().addingTimeInterval(28))); p.contentViewController = h; p.setContentSize(h.view.fittingSize); question = p; place()
         moved = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in MainActor.assumeIsolated { MuxSwitch.shared.place() } }
         NSApp.activate(ignoringOtherApps: true); p.makeKeyAndOrderFront(nil)
@@ -85,19 +99,26 @@ import SwiftUI
 
 struct MuxQuestion: View {
     let until: Date
-    @State private var said = Loc("")
+    @ObservedObject private var m = MuxSwitch.shared
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(L("A tela está na NVIDIA. Está tudo certo?", "The display is on the NVIDIA GPU. Is everything right?")).font(.title3.bold())
-            if said.shown.isEmpty {
-                TimelineView(.periodic(from: .now, by: 1)) { t in
-                    let s = max(0, Int(until.timeIntervalSince(t.date).rounded()))
-                    Text(L("Sem resposta em \(s) s, ela volta para a Intel sozinha.", "Without an answer in \(s) s, it goes back to the Intel GPU by itself.")).monospacedDigit().foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
-                HStack { Button(L("Voltar para a Intel", "Go back to Intel")) { said = Loc("Voltando…", "Going back…"); MuxSwitch.shared.answer(false) }
-                    Spacer(); Button(L("Ficar na NVIDIA", "Stay on NVIDIA")) { said = Loc("Ficando…", "Staying…"); MuxSwitch.shared.answer(true) } }.controlSize(.large)
-            } else { HStack { ProgressView().controlSize(.small); Text(said.shown) } }
-        }.padding(20).frame(width: 420)
+        TimelineView(.periodic(from: .now, by: 1)) { t in
+            let s = max(0, Int(until.timeIntervalSince(t.date).rounded()))
+            VStack(alignment: .leading, spacing: 12) {
+                if m.stage == .unanswered {
+                    Text(L("A tela voltou para a Intel", "The display went back to the Intel GPU")).font(.title3.bold())
+                    grey(L("Não houve resposta em 30 segundos. Para usar a NVIDIA, ative o mux de novo e clique em Ficar na NVIDIA.", "There was no answer in 30 seconds. To use the NVIDIA GPU, turn the mux on again and click Stay on NVIDIA."))
+                    Spacer(minLength: 0); HStack { Spacer(); Button("OK") { m.dismiss() }.keyboardShortcut(.defaultAction) }.controlSize(.large)
+                } else {
+                    Text(L("A tela está na NVIDIA. Está tudo certo?", "The display is on the NVIDIA GPU. Is everything right?")).font(.title3.bold()).fixedSize(horizontal: false, vertical: true)
+                    if m.stage == .asking && s > 0 {
+                        grey(L("Sem resposta em \(s) s, ela volta para a Intel sozinha.", "Without an answer in \(s) s, it goes back to the Intel GPU by itself."))
+                        Spacer(minLength: 0); HStack { Button(L("Voltar para a Intel", "Go back to Intel")) { m.answer(false) }; Spacer(); Button(L("Ficar na NVIDIA", "Stay on NVIDIA")) { m.answer(true) } }.controlSize(.large)
+                    } else { HStack { ProgressView().controlSize(.small); Text(L("Um instante…", "One moment…")) }; Spacer(minLength: 0) }   // too late to answer, or answered
+                }
+            }.padding(20).frame(width: 420, height: 170, alignment: .topLeading)
+        }
     }
+    private func grey(_ s: String) -> some View { Text(s).monospacedDigit().foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
 }
 
 struct MuxView: View {
