@@ -126,6 +126,7 @@ inline void IOSleep(unsigned ms) {
 inline uint64_t mach_absolute_time() { return sim().ns; }
 inline uint64_t mach_continuous_time() { return sim().ns + sim().slept; }
 inline void absolutetime_to_nanoseconds(uint64_t a, uint64_t *n) { *n = a; }
+inline void nanoseconds_to_absolutetime(uint64_t n, uint64_t *a) { *a = n; }
 inline void clock_interval_to_deadline(uint32_t n, uint64_t scale, uint64_t *d) { *d = sim().ns + n * scale; }
 inline thread_call_t thread_call_allocate(thread_call_func_t f, thread_call_param_t a) { auto *c = new SimCall { f, a, {} }; calls().push_back(c); return c; }
 inline bool thread_call_enter_delayed(thread_call_t c, uint64_t at) { const bool was = c->on; c->on = true; c->at = at; return was; }

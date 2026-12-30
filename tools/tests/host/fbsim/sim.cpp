@@ -2,12 +2,15 @@
 // functions that touch registers go to the model in hw.h, nothing else changes. This file is macOS: it starts the framebuffer, moves
 // the cursor, flips, changes modes, sleeps in each way, and after every step asks whether a picture is really on the panel.
 //   sim <machine> <scenario> [-v] [boot-arg=value ...]
+#include <cmath>
 #include "machines.h"
 #include "intelfb.sim.cpp"
 
 struct FakeXe : IOService {                                              // XeGfx: takes the vblank interrupt, maps nothing
-    IOReturn callPlatformFunction(const OSSymbol *f, bool, void *, void *, void *, void *) override {
-        mayBlock("a call into XeGfx"); return f->isEqualTo("xgVblank") || f->isEqualTo("xgDesktop") ? kIOReturnSuccess : kIOReturnUnsupported;
+    IOReturn callPlatformFunction(const OSSymbol *f, bool, void *a, void *b, void *c, void *) override {
+        mayBlock("a call into XeGfx");
+        if (f->isEqualTo("xgVblank")) { auto fn = (void (*)(void *))a; hw().vbl = [fn, b] { fn(b); }; hw().vblOn = c != nullptr; }
+        return f->isEqualTo("xgVblank") || f->isEqualTo("xgDesktop") ? kIOReturnSuccess : kIOReturnUnsupported;
     }
 };
 static const Machine *M; static XeGfxIntelFramebuffer *fb; static IOPCIDevice *pci; static std::map<std::string, int> opt;
@@ -109,6 +112,12 @@ static void same(const std::map<uint32_t, uint32_t> &a, const std::map<uint32_t,
 }
 
 // --- what macOS does ---
+// IOFramebuffer::handleVBL: it notes the time of the vblank and has the interrupt turned off, from its work loop
+static struct { void *ref = nullptr; uint64_t at = 0; unsigned n = 0; bool off = false; } gfx;
+static void handleVBL(OSObject *, void *) {
+    gfx.at = sim().ns; gfx.n++;
+    if (!gfx.off) { gfx.off = true; after(0, [] { gfx.off = false; if (gfx.ref) fb->setInterruptState(gfx.ref, 0); }); }
+}
 static void boot() {
     static std::vector<uint8_t> store(33u << 20); uint8_t *bar = (uint8_t *)(((uintptr_t)store.data() + 0xffffff) & ~(uintptr_t)0xffffff);
     hw().edid = makeEdid(*M); hw().boot(*M, bar);
@@ -127,13 +136,13 @@ static void boot() {
     step("open"); IODisplayModeID id = 0; IOIndex d = 0; IOPixelInformation pi; std::vector<IODisplayModeID> ids(fb->getDisplayModeCount()); fb->getDisplayModes(ids.data());
     fb->getCurrentDisplayMode(&id, &d); fb->getPixelInformation(id, d, kIOFBSystemAperture, &pi);
     uintptr_t hwCur = 0; fb->getAttribute(kIOHardwareCursorAttribute, &hwCur);
-    void *vbl = nullptr; fb->registerForInterruptType(kIOFBVBLInterruptType, [](OSObject *, void *) {}, fb, nullptr, &vbl); if (vbl) fb->setInterruptState(vbl, 1);
+    fb->registerForInterruptType(kIOFBVBLInterruptType, handleVBL, fb, nullptr, &gfx.ref); if (gfx.ref) fb->setInterruptState(gfx.ref, 1);
     if (hwCur) { fb->setCursorImage((void *)1); fb->setCursorState(100, 100, true); }
     fb->setAttribute(kIOWindowServerActiveAttribute, kIOWSAA_Accelerated); fb->setAttributeForConnection(0, XIFB_ATTR_BKLT, 40000); asked = 40000;
     idle(100); picture();
 }
-static bool flip(uint32_t off, uint32_t pitch, bool x = false) {
-    const OSSymbol *f = OSSymbol::withCStringNoCopy(x ? "xgScanoutFlipX" : "xgScanoutFlip"); const IOReturn r = fb->callPlatformFunction(f, false, (void *)(uintptr_t)off, (void *)(uintptr_t)pitch, nullptr, nullptr); f->release(); return r == kIOReturnSuccess;
+static bool flip(uint32_t off, uint32_t pitch, bool x = false, bool nowait = false) {
+    const OSSymbol *f = OSSymbol::withCStringNoCopy(x ? "xgScanoutFlipX" : "xgScanoutFlip"); const IOReturn r = fb->callPlatformFunction(f, false, (void *)(uintptr_t)off, (void *)(uintptr_t)pitch, (void *)(uintptr_t)nowait, nullptr); f->release(); return r == kIOReturnSuccess;
 }
 static void use() {                                                      // a few frames of a desktop
     IOPixelInformation pi; IODisplayModeID id; IOIndex d; fb->getCurrentDisplayMode(&id, &d); fb->getPixelInformation(id, d, kIOFBSystemAperture, &pi);
@@ -200,6 +209,38 @@ static void keeps() {
     for (auto &t : T) if (const int k = keptAfter(t.kept, t.asked); k != t.want) fault(str("kept %d with the slider at %d: %d, not %d (issue 41)", t.kept, t.asked, k, t.want));
 }
 
+// The time IOGraphics has for the vblank, against the frames the pipe really makes, while a picture moves after a rest
+static void fine(unsigned us) { for (; us; us -= std::min(us, 100u)) { pass(std::min(us, 100u) * 1000ull); runDue(); } }
+static double apart() {                                                  // ms, the nearest vblank worked out from gfx.at to the real one
+    const double f = hw().frameNs() / 1e6, d = std::fmod(std::fabs((double)hw().frameAt - (double)gfx.at) / 1e6, f); return std::min(d, f - d);
+}
+static unsigned turn = 0;
+static bool move() { return flip(0x10000000u + (turn++ & 1) * 0x4000000u, M->w * 4, false, true); }
+static void vblanks() {
+    Hw &k = hw(); const unsigned f = (unsigned)(k.frameNs() / 1000), idleN = k.r(0x60800) & 15; k.extraNs = 3000000; k.skewNs = 4100000;
+    for (int turnN = 1; turnN <= 5; turnN++) {
+        step(str("a picture moves after a rest, %d", turnN)); fine(400000 + turnN * 2300);
+        if (!k.psrOn) { fault("the panel does not rest"); return; }
+        if (turnN == 4) { fb->setCursorState(300, 300, true); fine(2 * f); }   // the pointer woke it, not the frame
+        const int given = XeGfxIntelFramebuffer::gVblRestGiven;
+        for (int i = 0; i < 40; i++) {
+            if (!move()) fault("a frame is refused");
+            fine(f);
+            if (i == 2 && apart() > 0.35) fault(str("the time of the vblank is %.1f ms off", apart()));
+            if (i == 4 && k.vblOn) fault("the interrupt stays on");
+        }
+        if (XeGfxIntelFramebuffer::gVblRestGiven - given > 2) fault(str("%d vblanks passed on for one rest", XeGfxIntelFramebuffer::gVblRestGiven - given));
+        const uint32_t at = k.frames; while (!k.psrOn && k.frames < at + 40) fine(1000);
+        if (k.frames - at > idleN + 2) fault(str("the panel rests only after %u frames", k.frames - at));
+    }
+    step("a film at 24 frames a second"); for (int i = 0; i < 4; i++) { move(); fine(41667); }
+    const int was = XeGfxIntelFramebuffer::gVblRestTimes; for (int i = 0; i < 48; i++) { move(); fine(41667); }
+    if (XeGfxIntelFramebuffer::gVblRestTimes != was) fault("a film counts as a rest, the interrupt never stops");
+    step("a clock that moves once a second"); const unsigned n = gfx.n; for (int i = 0; i < 5; i++) { fine(1000000); move(); } fine(5 * f);
+    if (gfx.n - n > 10) fault(str("%u vblanks for 5 frames", gfx.n - n)); if (k.vblOn) fault("the interrupt stays on");
+    step("the display sleeps right after a frame"); fine(400000); k.extraNs = k.skewNs = 0; sysctlSet("xefb_down_wait_ms", 0); move(); to(1, 0); idle(300); if (k.vblOn) fault("the interrupt stays on"); to(2); picture();
+}
+
 int main(int argc, char **argv) {
     std::string what = argc > 2 ? argv[2] : ""; for (auto &m : machines()) if (argc > 1 && !strcmp(argv[1], m.name)) M = &m;
     if (!M) { printf("sim <machine> <scenario> [-v] [boot-arg=value]\n"); return 2; }
@@ -229,6 +270,7 @@ int main(int argc, char **argv) {
         keeps(); step("shutdown"); fb->systemWillShutdown(0xe0000250); idle(100); picture(); to(1); to(0); idle(300);
         if (hw().glow() > 0) fault("the backlight stays on");
     }
+    else if (what == "vblank") vblanks();
     else if (what != "start") { printf("no scenario %s\n", what.c_str()); return 2; }
     for (uint32_t o : hw().odd) fault(str("register %05x is not in the model", o));
     for (auto &f : sim().faults) printf("  %s\n", f.c_str());

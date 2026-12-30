@@ -17,6 +17,7 @@
 #include <IOKit/IOLocks.h>
 
 #include "xefb_colour.h"
+#include "xifb_vblrest.h"
 #include "xifb_cdclk.h"
 #include "xifb_guard.h"
 #include "../../shim/src/xnu/xg_guard.h"
@@ -732,10 +733,30 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     static void vblIrq(void *me_) {
         XeGfxIntelFramebuffer *me = (XeGfxIntelFramebuffer *)me_;
         // XeGfx calls from its interrupt work loop; read the pointer once, a client may be unregistering
+        const bool rest = me->fVblRest.take();
         for (auto &v : me->fVbl) {
             IOFBInterruptProc proc = __atomic_load_n(&v.proc, __ATOMIC_ACQUIRE);
-            if (proc && v.on) proc(v.target, v.ref);
+            // after a rest IOGraphics (whose target is this framebuffer) is told although it has turned it off; nobody else is
+            if (proc && (v.on || (rest && v.target == me))) proc(v.target, v.ref);
         }
+        if (rest) gVblRestGiven++;
+    }
+    // --- the vblank's time after self refresh (xifb_vblrest.h) ---
+    XifbVblRest fVblRest;
+public:
+    static int gVblRest, gVblRestTimes, gVblRestGiven;
+private:
+    uint64_t frameAbs() const {                  // one frame of the mode on the panel now
+        uint64_t abs = 0;
+        const uint32_t vt = fSizes ? fRate[fMode & 15].vtot : fT[NVK5_T_VTOT];
+        if (fT[NVK5_T_PCLK]) nanoseconds_to_absolutetime((uint64_t)fT[NVK5_T_HTOT] * vt * 1000000000ull / fT[NVK5_T_PCLK], &abs);
+        return abs;
+    }
+    void vblRestFlip() {                         // a frame was handed over; thread context, no lock held
+        const uint32_t n = gVblRest > 0 && fTimingOk && fXe && fVblLock && (fPower & XIFB_PW_PSR) ? (uint32_t)gVblRest : 0;
+        if (!fVblRest.flip(mach_absolute_time(), n ? frameAbs() : 0, fPsrCtlSet & 0xfu, n)) return;
+        gVblRestTimes++;
+        IOLockLock(fVblLock); vblUpdate(); IOLockUnlock(fVblLock);
     }
     // XeGfx keeps pages ready for new windows by the size of the desktop: told when it is up and after a change
     void deskSay() {
@@ -748,7 +769,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     }
     // the interrupt runs while any client wants it; false until XeGfx is up. Called with fVblLock held.
     bool vblUpdate() {
-        bool on = false;
+        bool on = fVblRest.wanted();
         for (auto &v : fVbl) on |= v.proc && v.on;
         if (!fXe)
             if (OSDictionary *m = serviceMatching("XeGfxResident")) { fXe = copyMatchingService(m); m->release(); deskSay(); }
@@ -2632,6 +2653,7 @@ public:
         const IOReturn r = scanoutArm(off, pitch, x);
         const uint32_t surf = fArmedSurf;
         IOLockUnlock(l);
+        if (r == kIOReturnSuccess && pitch) vblRestFlip();
         if (r != kIOReturnSuccess || !wait || (!pitch && !was)) return r;
         for (int i = 0; i < 100; i++) {
             if ((rd(0x701ac) & ~0xfffu) == (surf & ~0xfffu)) {
@@ -2968,6 +2990,7 @@ OSDefineMetaClassAndStructors(XeGfxIntelFramebuffer, IONDRVFramebuffer)
 XeGfxIntelFramebuffer *XeGfxIntelFramebuffer::gFb;
 int XeGfxIntelFramebuffer::gDownWaitMs = 2000;
 int XeGfxIntelFramebuffer::gScalerFix = 7;
+int XeGfxIntelFramebuffer::gVblRest, XeGfxIntelFramebuffer::gVblRestTimes, XeGfxIntelFramebuffer::gVblRestGiven;
 XifbWhy XeGfxIntelFramebuffer::gWhyNow;
 int XeGfxIntelFramebuffer::gRestore = 47;
 bool XeGfxIntelFramebuffer::gHidpiNative = false;
@@ -2975,6 +2998,10 @@ int XeGfxIntelFramebuffer::gColSets, XeGfxIntelFramebuffer::gColFlags, XeGfxInte
 SYSCTL_INT(_debug, OID_AUTO, xefb_colour_sets, CTLFLAG_RD | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gColSets, 0, "times the pipe's colour stages were set");
 SYSCTL_INT(_debug, OID_AUTO, xefb_colour_flags, CTLFLAG_RD | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gColFlags, 0, "in use: 1 linearization, 2 gamma, 4 matrix");
 SYSCTL_INT(_debug, OID_AUTO, xefb_colour_us, CTLFLAG_RD | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gColUs, 0, "last write of the colour stages, us");
+SYSCTL_INT(_debug, OID_AUTO, xefb_vbl_rest, CTLFLAG_RW | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gVblRest, 0,
+           "vblanks IOGraphics is told of after the panel may have been in self refresh, to take their time again (0: none, 2 is enough)");
+SYSCTL_INT(_debug, OID_AUTO, xefb_vbl_rest_times, CTLFLAG_RD | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gVblRestTimes, 0, "frames that came after such a rest");
+SYSCTL_INT(_debug, OID_AUTO, xefb_vbl_rest_given, CTLFLAG_RD | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gVblRestGiven, 0, "vblanks passed on for it");
 SYSCTL_INT(_debug, OID_AUTO, xefb_scaler_fix, CTLFLAG_RW | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gScalerFix, 0,
            "display 13, at the next change of size: 1 underrun recovery off, 2 programmed pipe slots, 4 plane slots");
 SYSCTL_INT(_debug, OID_AUTO, xefb_restore, CTLFLAG_RW | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gRestore, 0,
@@ -3121,6 +3148,8 @@ void XeGfxIntelFramebuffer::powerStart()
     if (PE_parse_boot_argn("xeintelfbpipemisc", &misc, sizeof misc) && misc == 1 && miscCapable())
         if (IOLock *l = flipLock()) { IOLockLock(l); gPipeMisc = 1; miscWrite(); IOLockUnlock(l); }
     sysctl_register_oid(&sysctl__debug_xefb_down_wait_ms);
+    PE_parse_boot_argn("xeintelfbvblrest", &gVblRest, sizeof gVblRest); sysctl_register_oid(&sysctl__debug_xefb_vbl_rest);
+    sysctl_register_oid(&sysctl__debug_xefb_vbl_rest_times); sysctl_register_oid(&sysctl__debug_xefb_vbl_rest_given);
     sysctl_register_oid(&sysctl__debug_xefb_aux); sysctl_register_oid(&sysctl__debug_xefb_aux_info);
     PE_parse_boot_argn("xeintelfbrestore", &gRestore, sizeof gRestore); sysctl_register_oid(&sysctl__debug_xefb_restore);
     sysctl_register_oid(&sysctl__debug_xefb_colour_sets); sysctl_register_oid(&sysctl__debug_xefb_colour_flags); sysctl_register_oid(&sysctl__debug_xefb_colour_us);

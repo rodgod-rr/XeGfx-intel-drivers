@@ -24,6 +24,9 @@ struct Hw {
     bool cr = false, eq = false; unsigned long auxN = 0, trainings = 0;
     // scanning
     uint64_t frameAt = 0; uint32_t frames = 0; unsigned still = 0; uint32_t live = 0, curLive = 0; bool psrOn = false;
+    // the vblank interrupt, as XeGfx gives it. While it is on the panel does not enter self refresh (i915, intel_psr.c). Out of self
+    // refresh with the DC states on: one vblank extraNs after the picture is asked for, then a frame longer by skewNs, then even ones
+    bool vblOn = false, skew = false; std::function<void()> vbl; uint64_t extraNs = 0, skewNs = 0, hold = 0;
     static constexpr uint32_t REQ = 0xAAAAAAAAu;
 
     uint32_t &r(uint32_t o) { return R[o / 4]; }
@@ -95,17 +98,20 @@ struct Hw {
     void frame() {                                                       // the start of a frame: what was armed is now shown
         frames++; frameAt = sim().ns; r(0x70040) = frames;
         live = r(0x7019c); r(0x701ac) = live; curLive = r(0x70084); r(0x700ac) = curLive;
-        still++;
+        if (vblOn) still = 0; else still++;
         const bool can = (r(0x60800) >> 31) && (dpcd[0x170] & 1) && lit && dpcd[0x600] == 1;
         if (can && still > (r(0x60800) & 15) && !psrOn) { psrOn = true; r(0x60840) = 2u << 29; }
+        if (vblOn && vbl) vbl();
     }
-    void wake() { still = 0; if (psrOn) { psrOn = false; r(0x60840) = 0; frameAt = sim().ns; } }
+    void wake() { still = 0; if (psrOn) { psrOn = false; r(0x60840) = 0; frameAt = sim().ns; if (extraNs) { frameAt -= frameNs() - extraNs; skew = true; hold = 0; } } }
     void advance() {
         static bool busy = false; if (busy || !m) return; busy = true;
         for (size_t i = 0; i < evs.size();) if (evs[i].at <= sim().ns) { auto f = std::move(evs[i].f); evs.erase(evs.begin() + (long)i); f(); } else i++;
         if (scans() && !psrOn && well(v13() ? 5 : 0)) {
             const uint64_t f = frameNs(); if (sim().ns - frameAt > 40 * f) frameAt = sim().ns - f;
-            while (!psrOn && sim().ns - frameAt >= f) { const uint64_t at = frameAt + f; frame(); frameAt = at; }
+            while (!psrOn && sim().ns - frameAt >= f + hold) {
+                const uint64_t at = frameAt + f + hold; const bool was = skew; hold = 0; skew = false; frame(); frameAt = at; if (was) hold = skewNs;
+            }
             r(0x70000) = (uint32_t)((sim().ns - frameAt) * ((r(0x6000c) >> 16) + 1) / f);
         }
         busy = false;
