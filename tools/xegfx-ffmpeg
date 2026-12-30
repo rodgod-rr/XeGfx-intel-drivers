@@ -1,0 +1,18 @@
+#!/bin/sh
+# BSD-2-Clause; see LICENSE.
+# Load the XeGfx codecs before ffmpeg creates its first VideoToolbox session.
+set -eu
+
+library=${XEGFX_VT_LIB:-/Library/GPUBundles/nvmtl-xe/libnmxvt.dylib}
+if [ ! -r "$library" ]; then
+    printf 'xegfx-ffmpeg: XeGfx VideoToolbox library not found: %s\n' "$library" >&2
+    exit 1
+fi
+
+ffmpeg=${XEGFX_FFMPEG:-ffmpeg}
+if ! command -v "$ffmpeg" >/dev/null 2>&1; then
+    printf 'xegfx-ffmpeg: cannot find %s; install ffmpeg or set XEGFX_FFMPEG to its path\n' "$ffmpeg" >&2
+    exit 127
+fi
+
+DYLD_INSERT_LIBRARIES="${library}${DYLD_INSERT_LIBRARIES:+:$DYLD_INSERT_LIBRARIES}" exec "$ffmpeg" "$@"
