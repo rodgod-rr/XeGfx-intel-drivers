@@ -2999,8 +2999,8 @@ SYSCTL_INT(_debug, OID_AUTO, xefb_colour_sets, CTLFLAG_RD | CTLFLAG_LOCKED, &XeG
 SYSCTL_INT(_debug, OID_AUTO, xefb_colour_flags, CTLFLAG_RD | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gColFlags, 0, "in use: 1 linearization, 2 gamma, 4 matrix");
 SYSCTL_INT(_debug, OID_AUTO, xefb_colour_us, CTLFLAG_RD | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gColUs, 0, "last write of the colour stages, us");
 SYSCTL_INT(_debug, OID_AUTO, xefb_vbl_rest, CTLFLAG_RW | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gVblRest, 0,
-           "vblanks IOGraphics is told of after the panel may have been in self refresh, to take their time again (0: none, 2 is enough)");
-SYSCTL_INT(_debug, OID_AUTO, xefb_vbl_rest_times, CTLFLAG_RD | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gVblRestTimes, 0, "frames that came after such a rest");
+           "vblanks IOGraphics is told of when the picture moves after the panel may have been in self refresh, to take their time again (0: none, 1 is enough)");
+SYSCTL_INT(_debug, OID_AUTO, xefb_vbl_rest_times, CTLFLAG_RD | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gVblRestTimes, 0, "times the picture moved after such a rest");
 SYSCTL_INT(_debug, OID_AUTO, xefb_vbl_rest_given, CTLFLAG_RD | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gVblRestGiven, 0, "vblanks passed on for it");
 SYSCTL_INT(_debug, OID_AUTO, xefb_scaler_fix, CTLFLAG_RW | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gScalerFix, 0,
            "display 13, at the next change of size: 1 underrun recovery off, 2 programmed pipe slots, 4 plane slots");

@@ -4,8 +4,11 @@
 // 5 s WindowServer woke at the wrong moment of the frame. Linux keeps the interrupt on while somebody needs the vblank, and the
 // panel does not rest meanwhile. Here IOGraphics gets the next vblanks after a rest, which it takes as any other: it notes the
 // time and turns the interrupt off again.
-// Two are enough: with the DC states on, leaving self refresh makes one extra vblank right after the link training, still out of
-// step (i915, intel_psr.c), and the frames run evenly from the one after it.
+// Not at the first frame, but at the second: a frame that stands alone (a cursor that blinks, a clock) needs no right time, and the
+// interrupt would keep the panel from resting for longer (two blinks a second: 0.15 W on a Raptor Lake laptop). With a second one
+// the picture moves and the panel is awake anyway. By then one vblank is enough: with the DC states on, leaving self refresh makes
+// an extra one right after the link training, still out of step (i915, intel_psr.c), which is where the first frame is taken, and
+// the second is only accepted after that. The frames run evenly from there.
 // A rest needs `idle` whole frames without a change. So a gap half a frame shorter than that between two frames handed over may
 // hide one, whoever woke the panel meanwhile (the cursor does too), and a shorter gap cannot.
 #ifndef XIFB_VBLREST_H
@@ -17,12 +20,15 @@
 struct XifbVblRest {
     uint64_t last = 0;                                                // when a frame was last handed over
     volatile uint32_t left = 0;                                       // vblanks still to pass on
+    bool alone = false;                                               // the last frame came after a rest, and no other since
 
     // A frame was handed over now. frame: one frame, in the unit of now. True: the interrupt is needed, for n vblanks.
     bool flip(uint64_t now, uint64_t frame, uint32_t idle, uint32_t n) {
         const uint64_t was = last;
         last = now;
-        if (!n || !frame || !idle || (was && 2 * (now - was) < frame * (2 * idle - 1))) return false;
+        const bool rest = frame && idle && (!was || 2 * (now - was) >= frame * (2 * idle - 1)), second = alone && !rest;
+        alone = rest;
+        if (!second || !n) return false;
         __atomic_store_n(&left, n > XIFB_VBLREST_MAX ? XIFB_VBLREST_MAX : n, __ATOMIC_RELEASE);
         return true;
     }

@@ -229,15 +229,15 @@ static void vblanks() {
             if (i == 2 && apart() > 0.35) fault(str("the time of the vblank is %.1f ms off", apart()));
             if (i == 4 && k.vblOn) fault("the interrupt stays on");
         }
-        if (XeGfxIntelFramebuffer::gVblRestGiven - given > 2) fault(str("%d vblanks passed on for one rest", XeGfxIntelFramebuffer::gVblRestGiven - given));
+        if (XeGfxIntelFramebuffer::gVblRestGiven - given != XeGfxIntelFramebuffer::gVblRest) fault(str("%d vblanks passed on for one rest", XeGfxIntelFramebuffer::gVblRestGiven - given));
         const uint32_t at = k.frames; while (!k.psrOn && k.frames < at + 40) fine(1000);
-        if (k.frames - at > idleN + 2) fault(str("the panel rests only after %u frames", k.frames - at));
+        if (k.frames - at > idleN + 1) fault(str("the panel rests only after %u frames", k.frames - at));
     }
     step("a film at 24 frames a second"); for (int i = 0; i < 4; i++) { move(); fine(41667); }
     const int was = XeGfxIntelFramebuffer::gVblRestTimes; for (int i = 0; i < 48; i++) { move(); fine(41667); }
     if (XeGfxIntelFramebuffer::gVblRestTimes != was) fault("a film counts as a rest, the interrupt never stops");
     step("a clock that moves once a second"); const unsigned n = gfx.n; for (int i = 0; i < 5; i++) { fine(1000000); move(); } fine(5 * f);
-    if (gfx.n - n > 10) fault(str("%u vblanks for 5 frames", gfx.n - n)); if (k.vblOn) fault("the interrupt stays on");
+    if (gfx.n != n) fault(str("%u vblanks for frames that stand alone", gfx.n - n)); if (k.vblOn) fault("the interrupt stays on");
     step("the display sleeps right after a frame"); fine(400000); k.extraNs = k.skewNs = 0; sysctlSet("xefb_down_wait_ms", 0); move(); to(1, 0); idle(300); if (k.vblOn) fault("the interrupt stays on"); to(2); picture();
 }
 
