@@ -710,6 +710,7 @@ static void nvmtl_use_part(nvmtl_use_t *u, NVMTLSubmissionPart *part, NVMTLComma
     if (ok && u->cap && u->n) nvmtl_vk_use_list(u->m, u->how, u->n, u->cap);
 }
 // </wtl>
+static void nvmtl_src_part_wrote(NVMTLSubmissionPart *part) { if (part->surfaces.count && nvmtl_vk_src_on()) for (NVMTLTexture *t in part->surfaces) if (t->_surf) nvmtl_vk_src_wrote(t->_surf); }   // <wtl/> xg_srctile.h
 static void nvmtl_prepare_submission_copies(NVMTLSubmissionPart *part) {
     if (part->copyInputsPrepared) return;
     // A sealed part's membership and its buffers' backing modes do not change.
@@ -778,7 +779,9 @@ static BOOL nvmtl_ahead_no(int why, NVMTLSubmissionPart *part) {
         if (!_legacyKernelStart) _legacyKernelStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
         nvmtl_vk_next_submit_band([_queue nvmtlBand]);
         nvmtl_use_t use = { 0 }; nvmtl_use_part(&use, part, _queue);
+        nvmtl_src_part_wrote(part);   // <wtl/>
         const int r = nvmtl_vk_submit_begin(&part->commands, f);
+        nvmtl_src_part_wrote(part);   // <wtl/>
         free(use.m); free(use.how);
         _nextSubmit++;
         if (r) {
@@ -854,10 +857,12 @@ static void nvmtl_gsub_ahead_pass1(void) {
             // the ahead lane can issue later parts in the same queue.
             nvmtl_inflight *f = nvmtl_vk_inflight_new();
             nvmtl_vk_next_submit_band([_queue nvmtlBand]);
-            if (!f) result = nvmtl_vk_submit_wait(&part->commands);
+            if (!f) { nvmtl_src_part_wrote(part); result = nvmtl_vk_submit_wait(&part->commands); nvmtl_src_part_wrote(part); }   // <wtl/>
             else {
                 nvmtl_use_t use = { 0 }; nvmtl_use_part(&use, part, _queue);
+                nvmtl_src_part_wrote(part);   // <wtl/>
                 result = nvmtl_vk_submit_begin(&part->commands, f);
+                nvmtl_src_part_wrote(part);   // <wtl/>
                 free(use.m); free(use.how);
                 if (!result) {
                     @synchronized ([NVMTLCommandBuffer class]) {

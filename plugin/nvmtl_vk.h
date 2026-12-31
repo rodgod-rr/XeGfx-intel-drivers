@@ -138,6 +138,7 @@ typedef struct { void *cb; void *fb; void *pool; void *dset[2]; void *depth_view
                  /* the same for an app's window, judged by the pixels painted (xg_apptile.h): at_on the mode, at_use the stand-in was wanted, at_pool
                     counts them in at_n passes, at_clr pixels cleared, at_load the first pass kept what the window held, scr_ts the copy in wrote the start time */
                  void *at_pool; uint32_t at_fmt; uint64_t at_clr; uint8_t at_on, at_use, at_n, at_open, at_kern, at_load, scr_ts; /* </wtl> */
+                 struct { struct nvmtl_src_entry *e; nvk_image *from; } src[6]; unsigned nsrc; void *src_pre;   /* <wtl> windows read from a tiled copy, and the command buffer that makes the copies (xg_srctile.h) </wtl> */
                  struct nvmtl_cov *cov; uint8_t cov_lines;   /* <wtl> covered layers (nvmtl_cov_*) </wtl> */
                  void *bmem[192]; unsigned nbmem;   /* <wtl> use list, checking only: what the buffers and textures bound live in (nvmtl_vk_use_list) </wtl> */
                  /* passtime extras: draws, colour 0 (1 load, 2 linear memory), and a pipeline statistics pool for shaded pixels */
@@ -199,6 +200,8 @@ nvk_image *nvmtl_vk_scr_image(nvk_cmdbuf *c);   /* the stand-in, to be read whol
    nvmtl_cov_rect: the pixels it covers, x0 y0 x1 y1, rounded inward (cover) or outward; 0 when it is not an upright rectangle. */
 typedef struct { const uint8_t *idx, *vtx, *mtx; uint32_t is32, stride; size_t vmax; int32_t base; float vp[6]; int32_t sc[4]; uint32_t w, h; uint8_t hide, cover; } nvmtl_cov_quad;
 int  nvmtl_vk_cov_on(void);
+/* <wtl/> xg_srctile.h */
+int  nvmtl_vk_src_on(void), nvmtl_vk_src_has(void *surf); nvk_image *nvmtl_vk_src_get(nvk_cmdbuf *c, nvk_image *i, void *surf, uint32_t plane); void nvmtl_vk_src_wrote(void *surf);
 int  nvmtl_cov_rect(const nvmtl_cov_quad *q, int cover, int32_t out[4]);
 int  nvmtl_live_reads(void);
 int  nvmtl_vk_cmd_draw_covered_edge(nvk_cmdbuf *c, nvk_buffer *idx, size_t offset, int is32, int32_t baseVertex, const nvmtl_cov_quad *q, int32_t ex, int32_t ey);

@@ -126,7 +126,7 @@ static int nvmtl_tile_born(IOSurfaceRef surf, uint32_t w, uint32_t h, uint32_t b
   NSData *_raw; id _appleTwin; BOOL _twinTried; NSString *_rawPath; } @end
 @interface NVMTLRenderPipelineState : NSObject <MTLRenderPipelineState> { @public nvk_pipeline _p;
   NSString *_vname, *_fname, *_blend, *_vdesc; MTLRenderPipelineDescriptor *_descriptor; NSMutableDictionary *_samplerVariants;
-  NVMTLFunction *_linkedVert, *_linkedFrag; uint32_t _a8mask; uint8_t _cov; } @end
+  NVMTLFunction *_linkedVert, *_linkedFrag; uint32_t _a8mask; uint8_t _cov; uint8_t _srcKind; } @end
 @interface NVMTLCommandQueue : NSObject <MTLCommandQueue> {
   // _resSets: the residency sets this queue was given. A set retains its allocations, so holding the
   // set is what keeps them alive; without this nobody did, and an app that handed its only reference
@@ -237,6 +237,7 @@ uint32_t nvmtl_geoms_from_descriptor(id desc, nvmtl_geom *out, uint32_t max, int
   @public NVMTLCommandBuffer *_cb; NVMTLTexture *_target; NVMTLTexture *_snap; float _clear[4]; BOOL _begun;
   uint64_t _snapSlots[NVMTL_SNAPSLOTS / 64];   // fragment indices bound to _snap instead of the target (nvmtlSnapToLive)
   uint64_t _scrSlots[NVMTL_SNAPSLOTS / 64]; BOOL _scrBound;   // <wtl/> fragment indices that read the pass's own target, and whether some hold its stand-in (nvmtlScreenRebind)
+  uint16_t _srcCand; __unsafe_unretained NVMTLTexture *_srcTex[16];   // <wtl/> fragment indices that hold a window drawn at another size may read from a copy (xg_srcdraw.h)
   __strong NVMTLTexture *_selfW[4]; uint8_t _selfWi[4], _selfN; BOOL _selfNow, _selfBar;   // <wtl/> its own target bound as a texture, not yet sampled by a draw (nvmtlSelfSettle)
   NVMTLTexture *_resolve; uint32_t _passSamples;
   int _cull; uint32_t _passFmt; int _passDepth;

@@ -1888,6 +1888,16 @@ static void nvmtl_busy_write(IOSurfaceRef surf, NSUInteger plane, uint64_t seq, 
     CFDataRef d = CFDataCreate(NULL, (const UInt8 *)&t, sizeof t); CFStringRef k = nvmtl_busy_key(plane);
     IOSurfaceSetValue(surf, k, d); CFRelease(k); CFRelease(d);
 }
+// <wtl> What tells one content of a surface from the next (xg_srctile.h); 0 while the last to draw it has not finished, or when that is not known.
+int nvmtl_src_stamp(IOSurfaceRef s, uint32_t plane, uint64_t out[4]);
+int nvmtl_src_stamp(IOSurfaceRef s, uint32_t plane, uint64_t out[4])
+{
+    nvmtl_busy_tag t; const int has = nvmtl_busy_read(s, plane, &t);
+    out[0] = IOSurfaceGetSeed(s) | (uint64_t)nvmtl_vram_gen(s, plane) << 32;
+    out[1] = has ? t.seq : 0; out[2] = has ? t.stamp_ns : 0; out[3] = has ? (uint32_t)t.pid | (uint64_t)t.pad << 32 : 0;
+    return has && t.done;   // without the mark nobody says when it changes: copied for every command buffer
+}
+// </wtl>
 static int nvmtl_busy_foreign(IOSurfaceRef surf, NSUInteger plane)
 {
     nvmtl_busy_tag t;

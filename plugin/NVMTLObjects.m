@@ -4168,6 +4168,7 @@ static nvk_cmdbuf *nvmtl_hz_blit_open(NVMTLCommandBuffer *cb, id src, id dst) {
     return c;
 }
 #define NVMTL_HZ_BLIT(src, dst) __attribute__((cleanup(nvmtl_hz_blit_close))) nvk_cmdbuf *hzblit_ = nvmtl_hz_blit_open(_cb, (id)(src), (id)(dst)); (void)hzblit_
+#include "xg_srcdraw.h"   // <wtl/>
 @implementation NVMTLRenderCommandEncoder
 // NVMTL_HAZARD: end the pass, take a full barrier and begin it again with every attachment loaded (as a pipeline with
 // fewer attachments does). forceFull: this encoder keeps render passes from here on.
@@ -4955,7 +4956,8 @@ static NVMTLBuffer *nvmtl_bytes_ring(NVMTLCommandBuffer *cb, NSUInteger len, siz
     _cb->_c.scr_hold = 1; nvmtl_surface_in_for_cb(_cb, nt); _cb->_c.scr_hold = 0;   // judged above
     if (i < NVMTL_SNAPSLOTS) _snapSlots[i >> 6] &= ~(1ull << (i & 63));
     for (unsigned k = _selfN; k-- > 0;) if (_selfWi[k] == i) { _selfN--; _selfW[k] = _selfW[_selfN]; _selfWi[k] = _selfWi[_selfN]; _selfW[_selfN] = nil; }   // <wtl/>
-    if (scr) { if (i < NVMTL_DUP_TEX) _dupTex[i] = nt; if (nvmtl_hz_bind_texture(&_cb->_c, scr, 1, NVMTL_SET_FRAGMENT, (uint32_t)i, scr->view)) nvlog("setFragmentTexture: bind FAILED"); return; }   // <wtl/>
+    if (scr) { if (i < 16) _srcCand &= (uint16_t)~(1u << i); if (i < NVMTL_DUP_TEX) _dupTex[i] = nt; if (nvmtl_hz_bind_texture(&_cb->_c, scr, 1, NVMTL_SET_FRAGMENT, (uint32_t)i, scr->view)) nvlog("setFragmentTexture: bind FAILED"); return; }   // <wtl/>
+    nvmtl_src_slot(self, nt, i);   // <wtl/>
     // the pass samples its own target: read the copy taken before the pass (nvmtl_self_snap), else put a barrier before
     // its draws (nvmtl_self_tex_barrier); xe-live bit 256 or NVMTL_NO_SELF_SNAP=1 turns both off
     if (_target && (nt->_parent ?: nt) == (_target->_parent ?: _target) && !nvmtl_self_snap_off()) {
@@ -5025,6 +5027,7 @@ bound:   // <wtl/>
          instanceCount:(NSUInteger)instances baseInstance:(NSUInteger)baseInstance { NVPROF(NVP2_DRAW);
     if (!_begun) { nvlog("encoder: draw with no pipeline set"); return; }
     if (nvmtl_dup_on()) [self nvmtlDupDraw:count start:start index:nil offset:0 is32:NO base:0 instances:instances];   // <wtl/>
+    if (_srcCand && instances == 1 && !baseInstance && type == MTLPrimitiveTypeTriangle) nvmtl_src_draw(self, nil, 0, count, NO, (NSInteger)start);   // <wtl/>
     if (![self nvmtlBindSamplerPipeline]) return;
     nvtrace("DRAW type %u | vs %s | fs %s | blend %s", (unsigned)type, _ps ? _ps->_vname.UTF8String : "-", _ps ? _ps->_fname.UTF8String : "-", _ps ? _ps->_blend.UTF8String : "-");
     if (nvmtl_trace_on()) { char bufs_[600]; nvmtl_vk_trace_buffers(&_cb->_c, bufs_, sizeof bufs_); nvtrace("  BUFS%s", bufs_); }
@@ -5483,6 +5486,7 @@ static uint8_t nvmtl_cov_pipeline(NVMTLRenderPipelineState *p) {
     if (nvmtl_dup_on()) [self nvmtlDupDraw:count start:0 index:b offset:off is32:it == MTLIndexTypeUInt32 base:baseVertex instances:instances];   // <wtl/>
     nvmtl_retain_resource(_cb, b);
     if (nvmtl_hz_mode() && !nvmtl_hz_untracked_buf(b)) nvmtl_hz_declare_buffer(&_cb->_c, &b->_b, 0, 1);
+    if (_srcCand && instances == 1 && !baseInstance && type == MTLPrimitiveTypeTriangle) nvmtl_src_draw(self, b, off, count, it == MTLIndexTypeUInt32, baseVertex);   // <wtl/>
     if (![self nvmtlBindSamplerPipeline]) return;
     nvtrace("DRAW type %u | vs %s | fs %s | blend %s", (unsigned)type, _ps ? _ps->_vname.UTF8String : "-", _ps ? _ps->_fname.UTF8String : "-", _ps ? _ps->_blend.UTF8String : "-");
     if (nvmtl_trace_on()) { char bufs_[600]; nvmtl_vk_trace_buffers(&_cb->_c, bufs_, sizeof bufs_); nvtrace("  BUFS%s", bufs_); }

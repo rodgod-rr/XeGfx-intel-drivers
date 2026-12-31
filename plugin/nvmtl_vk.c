@@ -8546,6 +8546,7 @@ static VkCommandBuffer nvmtl_scr_submit(nvk_cmdbuf *c)
     return cb;
 }
 // </wtl>
+#include "xg_srctile.h"   // <wtl/>
 static void nvmtl_private_depth_layout(nvk_cmdbuf *, nvk_image *, VkImageLayout);
 int nvmtl_vk_cmd_begin_pass(nvk_cmdbuf *c, const nvk_pass *ps, nvk_pipeline *p)
 {
@@ -9584,7 +9585,7 @@ void nvmtl_vk_cmd_end_render(nvk_cmdbuf *c) {
 
 static void nvmtl_cmd_retire(nvk_cmdbuf *c)
 {
-    nvmtl_fcopy_release(c); nvmtl_lsh_release(c); nvmtl_cov_release(c); nvmtl_dup_release(c);
+    nvmtl_fcopy_release(c); nvmtl_lsh_release(c); nvmtl_src_release(c); nvmtl_cov_release(c); nvmtl_dup_release(c);
     nvmtl_counter_retire(c);
     nvmtl_vk_cmd_retire_occlusion(c);
     nvmtl_at_release(c);   // <wtl/>
@@ -9643,6 +9644,7 @@ static void nvmtl_cmd_retire(nvk_cmdbuf *c)
         pvkFreeCommandBuffers(g_dev, (VkCommandPool)c->pool, 1, &cb);
         if (c->scr_pre) { cb = (VkCommandBuffer)c->scr_pre; pvkFreeCommandBuffers(g_dev, (VkCommandPool)c->pool, 1, &cb); }   // <wtl/>
         c->scr_pre = c->scr_e = c->scr = c->scr_dst = NULL;
+        if (c->src_pre) { cb = (VkCommandBuffer)c->src_pre; pvkFreeCommandBuffers(g_dev, (VkCommandPool)c->pool, 1, &cb); c->src_pre = NULL; }   // <wtl/>
         if (keep == 0 && nvmtl_keep_on()) { pthread_mutex_lock(&g_keep_lock); g_keep_pool_unproven++; pthread_mutex_unlock(&g_keep_lock); }
         if (keep >= 0 && !(keep > 0 && nvmtl_keep_pool_push((VkCommandPool)c->pool))) pvkDestroyCommandPool(g_dev, (VkCommandPool)c->pool, NULL);
         c->cb = NULL; c->pool = NULL;
@@ -9899,7 +9901,7 @@ int nvmtl_vk_submit_begin_at(nvk_cmdbuf *c, nvmtl_inflight *f, const char *who)
         g_pre_cur = up;
     }
     const uint64_t sD = nvmtl_perf_now();
-    VkCommandBuffer cbs[4]; uint32_t ncb = 0;
+    VkCommandBuffer cbs[5]; uint32_t ncb = 0; const VkCommandBuffer src_in = nvmtl_src_submit(c);   // <wtl/> under the lock: which copies are still good depends on the order of the submissions
     if (counter_reset) cbs[ncb++] = counter_reset;
     if (pre->begun) {
         VkResult pr = VK_SUCCESS;
@@ -9914,6 +9916,7 @@ int nvmtl_vk_submit_begin_at(nvk_cmdbuf *c, nvmtl_inflight *f, const char *who)
             nvmtl_cmd_retire(&pre->cb); nvmtl_pre_drop(pre); pre->begun = 0;
         }
     }
+    if (src_in) cbs[ncb++] = src_in;   // <wtl/>
     if (scr_in) cbs[ncb++] = scr_in;   // <wtl/>
     cbs[ncb++] = c->cb;
     VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 0, NULL, NULL, ncb, cbs, 0, NULL };
