@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 
+#include <crt_externs.h>
 #include <syslog.h>
 #include "xg_env.h"
 #include "nvmtl_game_priority.h"
@@ -1181,13 +1182,19 @@ static int nvmtl_vk_initialize(void)
        which is what keeps ACO from compiling half arithmetic it cannot lower there. A value the user set wins. */
     if (nvmtl_vk_vendor() == 0x1002) xg_setenv("radv_enable_float16_gfx8", "true", 0);
     // Constant tables read as one block (Mesa, intel_nir_merge_constant_tables). For
-    // WindowServer unless xe-live says 0, read once at start, or NVMTL_CONST_TABLES=1. Mesa keys its shader cache on it. An inherited value is dropped.
+    // WindowServer, and the GPU process of Chromium and Electron, unless xe-live says 0, read once at start, or NVMTL_CONST_TABLES=1. Mesa keys its shader cache on it. An inherited value is dropped.
     if (nvmtl_vk_vendor() == 0x8086) {
         const int xeOn = nvmtl_xe_on_start();   // xe-live, once for all below
         const char *e = getenv("NVMTL_CONST_TABLES"), *pn = getprogname();
-        const int on = e && *e ? e[0] == '1' : pn && !strcmp(pn, "WindowServer") && xeOn;
+        int page = 0; for (int i = 1; i < *_NSGetArgc() && !page; i++) page = (*_NSGetArgv())[i] && !strcmp((*_NSGetArgv())[i], "--type=gpu-process");   // Chromium's
+        const int on = e && *e ? e[0] == '1' : xeOn && (page || (pn && !strcmp(pn, "WindowServer")));
         if (on) { xg_setenv("XEGFX_CONST_TABLES", "1", 1); nvlog_raw("vk: constant tables read as blocks"); }
         else xg_unsetenv("XEGFX_CONST_TABLES");
+        // A flat input counted as one value for the whole pixel shader thread, which it is on this hardware: a table read with it is one
+        // block read, not a read per pixel (Mesa, single_polygon_threads). Chromium's GPU process only: the shadows and glyphs of a page take
+        // their colours that way, a fifth less GPU time. NVMTL_FLAT_UNIFORM=0 or 1 for one process.
+        const char *fu = getenv("NVMTL_FLAT_UNIFORM");
+        if (fu && *fu ? fu[0] == '1' : page && on) xg_setenv("XEGFX_FLAT_UNIFORM", "1", 1); else xg_unsetenv("XEGFX_FLAT_UNIFORM");
         // One CPU mapping per Mesa slab instead of one per batch buffer: on in every process, read once at start; WindowServer
         // follows xe-live. NVMTL_SLAB_MAP=0 or 1 with NVMTL_PROCESS_ENV=1.
         const char *sm = getenv("NVMTL_SLAB_MAP"); const int ws = pn && !strcmp(pn, "WindowServer");
@@ -2476,13 +2483,18 @@ static int nvmtl_ccs_format_ok(uint32_t fmt, VkImageUsageFlags usage)
     const VkFormatFeatureFlags need = nvmtl_vk_usage_features(usage);
     return (pp.optimalTilingFeatures & need) == need;
 }
+// ANV keeps six view formats an image; given more it treats the list as unknown and then clears fast only to zero. An image that is only
+// ever seen in its own format says so: an opaque black, white or coloured clear of 3840x512 goes from 365 us to 11 us.
+// NVMTL_ONE_FORMAT=0 for one process: the whole list, as before.
+static _Thread_local int t_img_one_fmt;
+static int nvmtl_one_fmt_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("NVMTL_ONE_FORMAT"); on = !(e && e[0] == '0'); } return on; }
 static void nvmtl_ccs_formats(VkImageCreateInfo *ici, nvk_image *out)   // the list lives until this thread's next image
 {
     static _Thread_local VkFormat list[32]; static _Thread_local VkImageFormatListCreateInfo fl;
     const VkFormat *t = NULL; uint32_t n = 0; int self = 0;
     if (ici->pNext || ici->samples != VK_SAMPLE_COUNT_1_BIT || (ici->usage & VK_IMAGE_USAGE_STORAGE_BIT) || out->bpp > 4 || out->bw > 1 || !nvmtl_ccs_on()) return;
     const uint32_t tn = nvmtl_vk_view_group(out->bpp, &t);
-    for (uint32_t i = 0; i < tn; i++) if (nvmtl_ccs_format_ok(t[i], ici->usage)) { self |= t[i] == ici->format; list[n++] = t[i]; }
+    for (uint32_t i = 0; i < tn; i++) if ((!t_img_one_fmt || t[i] == ici->format) && nvmtl_ccs_format_ok(t[i], ici->usage)) { self |= t[i] == ici->format; list[n++] = t[i]; }
     if (!self) return;
     fl = (VkImageFormatListCreateInfo){ VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO, NULL, n, list };
     ici->pNext = &fl; out->ccs = 1;
@@ -8124,7 +8136,7 @@ static void nvmtl_clear_colour(VkClearColorValue *cv, uint32_t fmt, const float 
 // surface: 7 ms for one window. A pass that clears such a target draws into a pooled tiled image instead, copied into the
 // surface when the pass ends (8 blended layers of 1339x851: 7.8 ms straight, 2.95 ms this way; one layer: 1.6 and 1.27).
 // On in every process unless xe-live says 0 (WindowServer re-reads it, the others read it once). NVMTL_LINEAR_SHADOW=0 or 1 for one process.
-enum { NVMTL_LSH_MAX = 8, NVMTL_LSH_SEEN = 3 };
+enum { NVMTL_LSH_MAX = 12, NVMTL_LSH_SEEN = 3 };
 typedef struct { nvk_image img; uint32_t fmt, w, h; int busy; uint64_t used; } nvmtl_lsh_entry;
 static nvmtl_lsh_entry g_lsh[NVMTL_LSH_MAX];
 static pthread_mutex_t g_lsh_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -8174,16 +8186,25 @@ static void nvmtl_pclr_drawn(nvk_cmdbuf *c, nvk_image *i, uint32_t w, uint32_t h
     pthread_mutex_unlock(&g_pclr_lock);
 }
 // </wtl>
+// An idle image that is larger serves too, up to twice the pixels, and at once: a page whose side bar opens has pieces 64 pixels wider or
+// narrower every frame, and 1 in 5 of them was drawn straight (3.8 ms and not 1.8). NVMTL_LSH_LARGER=0 for one process: only the same size.
+static int nvmtl_lsh_larger(void) { static int on = -1; if (on < 0) { const char *e = getenv("NVMTL_LSH_LARGER"); on = !(e && e[0] == '0'); } return on; }
 static nvmtl_lsh_entry *nvmtl_lsh_get(uint32_t fmt, uint32_t bpp, uint32_t w, uint32_t h)
 {
     static struct { uint32_t fmt, w, h, n; } seen[16]; static unsigned at;
     const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     nvmtl_lsh_entry *e = NULL, *room = NULL; nvk_image old; memset(&old, 0, sizeof old);
     pthread_mutex_lock(&g_lsh_lock);
+    if (nvmtl_lsh_larger()) {   // the smallest that holds it
+        for (unsigned i = 0; i < NVMTL_LSH_MAX; i++) { nvmtl_lsh_entry *g = &g_lsh[i];
+            if (!g->busy && g->img.img && g->fmt == fmt && g->w >= w && g->h >= h && (uint64_t)g->w * g->h <= 2ull * w * h && (!e || (uint64_t)g->w * g->h < (uint64_t)e->w * e->h)) e = g; }
+        if (e) { e->busy = 1; e->used = now; pthread_mutex_unlock(&g_lsh_lock); return e; }
+    }
     // only a size already drawn a few times: a window being resized has a new one every frame, and an image made for each would cost more
+    if (nvmtl_lsh_larger() && w >= 1024) w = (w + 255) & ~255u;   // made a little wider, for the next sizes
     unsigned k = 0; while (k < 16 && !(seen[k].fmt == fmt && seen[k].w == w && seen[k].h == h)) k++;
     if (k == 16) { k = at++ % 16; seen[k].fmt = fmt; seen[k].w = w; seen[k].h = h; seen[k].n = 0; }
-    if (seen[k].n < NVMTL_LSH_SEEN) { seen[k].n++; pthread_mutex_unlock(&g_lsh_lock); return NULL; }
+        if (seen[k].n < NVMTL_LSH_SEEN) { seen[k].n++; pthread_mutex_unlock(&g_lsh_lock); return NULL; }
     for (unsigned i = 0; i < NVMTL_LSH_MAX && !e; i++)
         if (!g_lsh[i].busy && g_lsh[i].img.img && g_lsh[i].fmt == fmt && g_lsh[i].w == w && g_lsh[i].h == h) e = &g_lsh[i];
     // an empty place, or an idle image of another size nobody used for a second
@@ -8195,7 +8216,9 @@ static nvmtl_lsh_entry *nvmtl_lsh_get(uint32_t fmt, uint32_t bpp, uint32_t w, ui
     if (e || !room) return e;
     if (old.img) nvmtl_vk_image_destroy(&old);
     nvk_image img; memset(&img, 0, sizeof img);
+    t_img_one_fmt = nvmtl_one_fmt_on();   // drawn and read only in the target's own format (nvmtl_lsh_for)
     const int bad = nvmtl_vk_image_create_typed(w, h, fmt, bpp, 0, 1, 0, 2, 1, &img);
+    t_img_one_fmt = 0;
     pthread_mutex_lock(&g_lsh_lock); if (bad) room->busy = 0; else room->img = img; pthread_mutex_unlock(&g_lsh_lock);
     static int said; if (said++ < 16) nvlog("linear target: tiled stand-in %ux%u format %u %s", w, h, fmt, bad ? "FAILED" : "made");
     return bad ? NULL : room;
@@ -8240,6 +8263,20 @@ static void nvmtl_kernel_copy(nvk_cmdbuf *c, nvk_image *from, uint32_t was, nvk_
     xg_copy_image(c, from, xg_lin_image(to), r, 0, 0);
     pvkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &post, 0, NULL, 0, NULL);
     from->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; to->layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+}
+// A stand-in larger than the pass: all of it is cleared before, because ANV clears fast only a whole image. The pass then loads.
+static void nvmtl_lsh_clear(nvk_cmdbuf *c, nvk_image *i, const float col[4])
+{
+    const VkImageSubresourceRange r = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    const VkImageMemoryBarrier b0 = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+        (VkImageLayout)i->layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, (VkImage)i->img, r };
+    pvkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &b0);
+    VkClearColorValue cv; nvmtl_clear_colour(&cv, i->fmt, col);
+    nvmtl_hz_work(c->cb, 0); (pvkCmdClearColorImage)(c->cb, (VkImage)i->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &cv, 1, &r);
+    const VkImageMemoryBarrier b1 = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, (VkImage)i->img, r };
+    pvkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, NULL, 0, NULL, 1, &b1);
+    i->layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
 }
 // The pass has ended with the stand-in in TRANSFER_SRC: copy it whole into the surface, left as a pass would leave it.
 static void nvmtl_lsh_finish(nvk_cmdbuf *c)
@@ -8626,7 +8663,8 @@ int nvmtl_vk_cmd_begin_pass(nvk_cmdbuf *c, const nvk_pass *ps, nvk_pipeline *p)
     c->lsh = c->lsh_dst = NULL;
     nvmtl_lsh_entry *lsh = scr ? NULL : nvmtl_lsh_for(c, ps, p, ncol, cf); nvk_image *lsh_dst = ps->col[0];
     if (scr) { nvk_image *si = (nvk_image *)c->scr; if (ps != &full) full = *ps; full.col[0] = si; full.colview[0] = si->view; ps = &full; }   // <wtl/> img is the entry's first member
-    if (lsh) { c->lshs[c->nlshs++] = lsh; if (ps != &full) full = *ps; full.col[0] = &lsh->img; full.colview[0] = lsh->img.view; ps = &full; }
+    if (lsh) { c->lshs[c->nlshs++] = lsh; if (ps != &full) full = *ps; full.col[0] = &lsh->img; full.colview[0] = lsh->img.view; ps = &full;
+        if (lsh->w != ps->w || lsh->h != ps->h) { nvmtl_lsh_clear(c, &lsh->img, ps->clear[0]); full.load |= NVMTL_LOAD_COLOUR(0); } }
     VkImageView views[2 * NVMTL_NCOL + 2]; uint32_t nviews = 0, was = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL; int first = 1;
     uint32_t prm = 0;
     for (uint32_t i = 0; p->samples > 1 && i < ncol; i++) if (cf[i] && (rmask & (1u << i)) && ps->res[i] && ps->resview[i]) prm |= 1u << i;

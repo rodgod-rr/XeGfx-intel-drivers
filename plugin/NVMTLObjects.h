@@ -430,6 +430,12 @@ int nvmtl_y422_blit_refused(id tex, const char *what);
 // pipelines (the function rewritten for one tile size) are made on first use
 @interface NVMTLRenderPipelineState () { @public NVMTLFunction *_tileFn; NSMutableDictionary *_tileCps; uint32_t _tileSamples; } @end
 @interface NVMTLRenderCommandEncoder () { @public NVMTLRenderPipelineState *_tilePs; NVMTLTexture *_colTex[NVMTL_NCOL]; NSMutableDictionary *_tileBuf, *_tileByt, *_tileTex, *_tileTg; uint32_t _tileW, _tileH; NSMutableDictionary *_tileSmp, *_tileVft, *_tileIft, *_tileAs; } @end
+@class NVMTLOpaqueNote, NVMTLOpaquePlan;   // <wtl> xg_opaque.h: what a pass on a Chromium layer leaves of its opacity
+@interface NVMTLRenderPipelineState () { @public uint8_t _opKind; NVMTLOpaquePlan *_opPlan; } @end
+@interface NVMTLRenderCommandEncoder () { @public NVMTLOpaqueNote *_opNote; } @end
+@interface NVMTLCommandBuffer () { @public NSMutableArray *_opNotes; } @end
+@interface NVMTLBuffer () { @public BOOL _gpuWrote; NSMutableData *_opShadow; NSMutableIndexSet *_opKnown; } @end   // some GPU work may have written it: its bytes are not taken for the app's
+// </wtl>
 int nvmtl_tile_on(void);
 #define NVMTL_TILE_TEXTURE_BASE 120u   /* the translator's TILE_TEXTURE_BASE: attachment A is texture 120 + A */
 id nvmtl_tile_compute_pipeline(NVMTLRenderPipelineState *tp, uint32_t tw, uint32_t th, NSString **why);
