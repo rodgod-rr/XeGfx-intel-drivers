@@ -54,6 +54,10 @@ done
 G=$P=0x3d019
 for c in sleep light s3 panel "modes xeintelfbhidpi=1" "modes xeintelfbhidpi=1 +modesleep=2" "modes +modesleep=1" "sleep -xefbsleep xeintelfbhidpi=1" "sleep +flaky=1" "sleep +dsc=1"; do go g15 $c $G; done
 V="$G xeintelfbvblrest=1"; go g15 vblank $V; for c in sleep s3 "modes xeintelfbhidpi=1"; do go g15 $c $V; done   # the time of the vblank after self refresh
+# the length of a frame from the clock measured at the start: spread links, a display clock with a wrong divider, and what must leave the EDID's
+C=xeintelfbvblclock=1; for m in g15 xps9320 lat7430 legion46a6 aspire46a6 lat3450 yoga46a6; do for f in 0 123 -2400 2400; do go $m clock $C +fast=$f; done; go $m clock +fast=123; go $m start $C +fast=123; done
+go g15 clock $C +fast=123 +dispfast=41667; go g15 clock $C +fast=123 +dispfast=-3000; go g15 clock $C +fast=8000 +lost=1; go g15 clock $C +fast=123 +nostamp=1 +lost=1
+for c in sleep s3 "vblank xeintelfbvblrest=1" "modes xeintelfbhidpi=1"; do go g15 $c $G $C +fast=123; done
 # a panel that forgets who sets its brightness (issue 43), given it back, and the same one driven over AUX from the start
 for m in g15 xps9320 legion46a6; do for a in "" xeintelfbaux=9; do for c in "sleep $ALL" "light $P=0x8000" "s3 $ALL" panel; do go $m $c +forgets=1 $a; done; done; done
 go xps9320 sleep $ALL +remux=1; for m in g15 legion46a6; do go $m sleep $ALL +slow=700; done    # a mux chip that has to see the rates again; a panel slow to answer
@@ -105,6 +109,9 @@ slot; plant one-try 's/if \(!trained && !fMux\.foreign\)/if (false)/' g15 sleep 
 slot; plant rates-not-read 's/xifbDpcdGet\(0x010, rates, 16\);//;s/\(edp >= 3 \|\| own\) \&\&/edp >= 3 \&\&/' xps9320 sleep $ALL +remux=1 &
 slot; plant compressed-off 's/return !fDsc \&\& /return /' legion46a6 sleep $ALL +dsc=1 &
 slot; plant vblank-old 's/&gVblRest, sizeof gVblRest\);/\&gVblRest, sizeof gVblRest); gVblRest = 0;/' g15 vblank $V &
+slot; plant clock-not-held 's/ \* disp \/ mac;/;/' g15 clock $C +fast=123 +dispfast=41667 &
+slot; plant clock-not-given 's/d\.maxPixelClock = frameClock\(\)/d.maxPixelClock = fT[NVK5_T_PCLK]/' g15 clock $C +fast=123 &
+slot; plant clock-no-limit 's/return off > nominal \/ 200 \? nominal : /return /' g15 clock $C +fast=8000 +lost=1 &
 slot; plant vblank-first-frame 's/second = alone \&\& !rest/second = rest/' g15 vblank $V &
 slot; plant vblank-film 's/frame \* \(2 \* idle - 1\)/frame/' g15 vblank $V &
 slot; plant impatient 's/ \? 300 : 800;/ ? 300 : 300;/' g15 sleep $ALL +slow=700 &

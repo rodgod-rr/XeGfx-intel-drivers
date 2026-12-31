@@ -27,6 +27,9 @@ struct Hw {
     // the vblank interrupt, as XeGfx gives it. While it is on the panel does not enter self refresh (i915, intel_psr.c). Out of self
     // refresh with the DC states on: one vblank extraNs after the picture is asked for, then a frame longer by skewNs, then even ones
     bool vblOn = false, skew = false; std::function<void()> vbl; uint64_t extraNs = 0, skewNs = 0, hold = 0;
+    int fast = 0, dispFast = 0; bool noStamp = false;                    // ppm: the pixel clock against the EDID's, the display's clock against real time; a frame stamp that stands still
+    uint32_t dispUs(uint64_t ns) { return (uint32_t)((int64_t)(ns / 1000) + (int64_t)(ns / 1000) * dispFast / 1000000 + 0xfff00000); }   // wraps soon after the start
+    uint64_t pclk() { return (uint64_t)((int64_t)m->pclk + (int64_t)m->pclk * fast / 1000000); }
     static constexpr uint32_t REQ = 0xAAAAAAAAu;
 
     uint32_t &r(uint32_t o) { return R[o / 4]; }
@@ -93,10 +96,10 @@ struct Hw {
                (!(r(0x60404) & 8) || (r(0x6fa88) >> 31));
     }
     uint64_t frameNs() {
-        const uint64_t ht = (r(0x60000) >> 16) + 1, vt = (r(0x6000c) >> 16) + 1; return ht * vt * 1000000000ull / m->pclk;
+        const uint64_t ht = (r(0x60000) >> 16) + 1, vt = (r(0x6000c) >> 16) + 1; return ht * vt * 1000000000ull / pclk();
     }
     void frame() {                                                       // the start of a frame: what was armed is now shown
-        frames++; frameAt = sim().ns; r(0x70040) = frames;
+        frames++; frameAt = sim().ns; r(0x70040) = frames; if (!noStamp) r(0x70048) = dispUs(sim().ns);
         live = r(0x7019c); r(0x701ac) = live; curLive = r(0x70084); r(0x700ac) = curLive;
         if (vblOn) still = 0; else still++;
         const bool can = (r(0x60800) >> 31) && (dpcd[0x170] & 1) && lit && dpcd[0x600] == 1;
@@ -110,7 +113,7 @@ struct Hw {
         if (scans() && !psrOn && well(v13() ? 5 : 0)) {
             const uint64_t f = frameNs(); if (sim().ns - frameAt > 40 * f) frameAt = sim().ns - f;
             while (!psrOn && sim().ns - frameAt >= f + hold) {
-                const uint64_t at = frameAt + f + hold; const bool was = skew; hold = 0; skew = false; frame(); frameAt = at; if (was) hold = skewNs;
+                const uint64_t at = frameAt + f + hold; const bool was = skew; hold = 0; skew = false; frame(); frameAt = at; if (!noStamp) r(0x70048) = dispUs(at); if (was) hold = skewNs;
             }
             r(0x70000) = (uint32_t)((sim().ns - frameAt) * ((r(0x6000c) >> 16) + 1) / f);
         }
@@ -201,6 +204,7 @@ struct Hw {
         if (!well(w) && (o == 0x71008 || o == 0x72008 || o == 0x73008)) return 0;   // "does another pipe run?": with its well off it does not
         if (!well(w)) { fault(str("%05x is read with its power well (%d) off", o, w)); return 0; }
         if (r(0x45504) & 8 && w >= 0) fault(str("%05x is read in DC9", o));
+        if (o == 0x44070) return dispUs(sim().ns);
         look(o); return r(o);
     }
     void write(uint32_t o, uint32_t v) {
@@ -272,7 +276,7 @@ struct Hw {
             break;
         case 0x7019c: case 0x70084: wake(); if (!scans()) { r(o + 0x10 + (o == 0x70084 ? 0x18 : 0)) = v; (o == 0x7019c ? live : curLive) = v; } break;
         case 0x60800: if (clr) wake(); if (set && !eq) fault("self refresh is turned on with the link not trained"); break;
-        case 0x60840: case 0x70040: case 0x70000: case 0x701ac: case 0x700ac: r(o) = was; break;
+        case 0x60840: case 0x70040: case 0x70048: case 0x70000: case 0x701ac: case 0x700ac: r(o) = was; break;
         case 0x70058: r(o) = was & ~v; break;
         case 0xc7200: r(o) = was; break;
         case 0xc7204: pps(was); break;

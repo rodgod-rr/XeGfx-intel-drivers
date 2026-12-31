@@ -18,6 +18,7 @@
 
 #include "xefb_colour.h"
 #include "xifb_vblrest.h"
+#include "xifb_vblclock.h"
 #include "xifb_cdclk.h"
 #include "xifb_guard.h"
 #include "../../shim/src/xnu/xg_guard.h"
@@ -210,17 +211,28 @@ static const XifbDmcFw *xifbDmcFw(uint16_t dev) {
 #include "../XeGfxAGDC/nvrm-agdc-k5.h"   // the timing record XeGfxAGDC reads from this framebuffer ("NVRMTiming")
 
 // pipe A's frame counter over about half a second: the refresh rate the firmware's mode runs at, in 16.16
-static uint32_t xifbMeasureHz()
+// the frame pipe A is in and when it began, with both clocks at one moment (xifb_vblclock.h)
+static XifbStamp xifbStampNow()
+{
+    XifbStamp s; uint64_t a = 0, b = 0, best = ~0ull;
+    for (int i = 0; i < 8; i++) { s.frame = xr(0x70040); s.at = xr(0x70048); if (xr(0x70040) == s.frame) break; }
+    for (int i = 0; i < 8; i++) {                                          // the closest of a few: something may come between two reads
+        a = mach_absolute_time(); const uint32_t c = xr(0x44070); b = mach_absolute_time();
+        if (b - a < best) { best = b - a; s.clock = c; absolutetime_to_nanoseconds(a + (b - a) / 2, &s.ns); }
+    }
+    return s;
+}
+static uint32_t xifbMeasureHz(XifbStamp *from = nullptr, XifbStamp *to = nullptr)
 {
     const uint32_t fc = 0x70040;
     uint32_t a = xr(fc), b = a;
     for (int i = 0; i < 100 && (b = xr(fc)) == a; i++) IODelay(500);
     if (b == a) return 0;
-    uint64_t t0 = mach_absolute_time(); IOSleep(500);
+    uint64_t t0 = mach_absolute_time(); if (from) *from = xifbStampNow(); IOSleep(500);
     // up to 50 ms for the next frame: 10 ms ended between two frames below 100 Hz and read up to 3 % low (issue #1: 58.48 on 60)
     uint32_t c = xr(fc); for (int i = 0; i < 500 && xr(fc) == c; i++) IODelay(100);
     uint64_t t1 = mach_absolute_time(), ns; absolutetime_to_nanoseconds(t1 - t0, &ns);
-    uint32_t frames = xr(fc) - b;
+    uint32_t frames = xr(fc) - b; if (to) *to = xifbStampNow();
     return ns ? (uint32_t)(((uint64_t)frames << 16) * 1000000000ull / ns) : 0;
 }
 // the chosen detailed timing as the record AGDC answers kAGDCLinkConfig from: what this panel says about itself
@@ -720,6 +732,8 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     }
     uint32_t fT[NVK5_TIMING_WORDS] = {};             // the panel's detailed timing from its EDID
     bool fTimingOk = false;
+    uint32_t fClock = 0;                             // the pixel clock it really runs at (xifb_vblclock.h)
+    uint32_t frameClock() const { return gVblClock && fClock ? fClock : fT[NVK5_T_PCLK]; }
     struct Vbl { IOFBInterruptProc proc; OSObject *target; void *ref; volatile bool on; };
     Vbl fVbl[XIFB_VBL_SLOTS] = {};
     IOService *fXe = nullptr;
@@ -744,12 +758,12 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     // --- the vblank's time after self refresh (xifb_vblrest.h) ---
     XifbVblRest fVblRest;
 public:
-    static int gVblRest, gVblRestTimes, gVblRestGiven;
+    static int gVblRest, gVblRestTimes, gVblRestGiven, gVblClock, gVblClockHz;
 private:
     uint64_t frameAbs() const {                  // one frame of the mode on the panel now
         uint64_t abs = 0;
         const uint32_t vt = fSizes ? fRate[fMode & 15].vtot : fT[NVK5_T_VTOT];
-        if (fT[NVK5_T_PCLK]) nanoseconds_to_absolutetime((uint64_t)fT[NVK5_T_HTOT] * vt * 1000000000ull / fT[NVK5_T_PCLK], &abs);
+        if (const uint32_t hz = frameClock()) nanoseconds_to_absolutetime((uint64_t)fT[NVK5_T_HTOT] * vt * 1000000000ull / hz, &abs);
         return abs;
     }
     void vblRestFlip() {                         // a frame was handed over; thread context, no lock held
@@ -2821,7 +2835,7 @@ public:
                                 fEdid[10], fMmW, fMmH);
                     }
                     else { fEdidLen = 0; XIFBLOG("EDID: AUX A read failed, the display stays unnamed"); }
-                    uint32_t meas = xifbMeasureHz();
+                    XifbStamp s0, s1; uint32_t meas = xifbMeasureHz(&s0, &s1);
                     bool dtd = false;
                     uint32_t t[NVK5_TIMING_WORDS] = {};
                     fHz16 = fEdidLen ? xifbSnapHz(fEdid, fEdidLen, meas, t, &dtd) : meas;
@@ -2836,6 +2850,9 @@ public:
                         if (OSData *rec = OSData::withBytes(t, sizeof t)) { setProperty("NVRMTiming", rec); rec->release(); }
                         XIFBLOG("timing from %s: %ux%u total %ux%u pixel clock %u", dtd ? "EDID" : "transcoder A", t[NVK5_T_HVIS], t[NVK5_T_VVIS],
                                 t[NVK5_T_HTOT], t[NVK5_T_VTOT], t[NVK5_T_PCLK]);
+                        fClock = xifbRealClock(t[NVK5_T_PCLK], (uint64_t)t[NVK5_T_HTOT] * t[NVK5_T_VTOT], s0, s1); gVblClockHz = (int)fClock;
+                        XIFBLOG("pixel clock measured %u (%d ppm; %u frames in %u us, display clock %u us)%s", fClock, (int)(((int64_t)fClock - t[NVK5_T_PCLK]) * 1000000 / t[NVK5_T_PCLK]),
+                                s1.frame - s0.frame, s1.at - s0.at, s1.clock - s0.clock, gVblClock ? "" : ", not used (xeintelfbvblclock=1)");
                     }
                     XIFBLOG("refresh measured %u.%02u Hz, reported %u.%02u Hz", meas >> 16, ((meas & 0xffff) * 100) >> 16,
                             fHz16 >> 16, ((fHz16 & 0xffff) * 100) >> 16);
@@ -2938,7 +2955,7 @@ public:
         if (r != kIOReturnSuccess) info->appleTimingID = kIOTimingIDInvalid;
         IODetailedTimingInformationV2 &d = info->detailedInfo.v2;
         bzero(&d, sizeof d);
-        d.pixelClock = d.minPixelClock = d.maxPixelClock = fT[NVK5_T_PCLK];
+        d.pixelClock = d.minPixelClock = d.maxPixelClock = frameClock();
         d.horizontalActive = fT[NVK5_T_HVIS]; d.horizontalBlanking = fT[NVK5_T_HTOT] - fT[NVK5_T_HVIS];
         d.horizontalSyncOffset = fT[NVK5_T_HSS] - fT[NVK5_T_HVIS]; d.horizontalSyncPulseWidth = fT[NVK5_T_HSE] - fT[NVK5_T_HSS];
         d.verticalActive = fT[NVK5_T_VVIS]; d.verticalBlanking = (own ? fRate[m & 15].vtot : fT[NVK5_T_VTOT]) - fT[NVK5_T_VVIS];
@@ -2990,7 +3007,7 @@ OSDefineMetaClassAndStructors(XeGfxIntelFramebuffer, IONDRVFramebuffer)
 XeGfxIntelFramebuffer *XeGfxIntelFramebuffer::gFb;
 int XeGfxIntelFramebuffer::gDownWaitMs = 2000;
 int XeGfxIntelFramebuffer::gScalerFix = 7;
-int XeGfxIntelFramebuffer::gVblRest, XeGfxIntelFramebuffer::gVblRestTimes, XeGfxIntelFramebuffer::gVblRestGiven;
+int XeGfxIntelFramebuffer::gVblRest, XeGfxIntelFramebuffer::gVblRestTimes, XeGfxIntelFramebuffer::gVblRestGiven, XeGfxIntelFramebuffer::gVblClock, XeGfxIntelFramebuffer::gVblClockHz;
 XifbWhy XeGfxIntelFramebuffer::gWhyNow;
 int XeGfxIntelFramebuffer::gRestore = 47;
 bool XeGfxIntelFramebuffer::gHidpiNative = false;
@@ -3002,6 +3019,9 @@ SYSCTL_INT(_debug, OID_AUTO, xefb_vbl_rest, CTLFLAG_RW | CTLFLAG_LOCKED, &XeGfxI
            "vblanks IOGraphics is told of when the picture moves after the panel may have been in self refresh, to take their time again (0: none, 1 is enough)");
 SYSCTL_INT(_debug, OID_AUTO, xefb_vbl_rest_times, CTLFLAG_RD | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gVblRestTimes, 0, "times the picture moved after such a rest");
 SYSCTL_INT(_debug, OID_AUTO, xefb_vbl_rest_given, CTLFLAG_RD | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gVblRestGiven, 0, "vblanks passed on for it");
+SYSCTL_INT(_debug, OID_AUTO, xefb_vbl_clock, CTLFLAG_RW | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gVblClock, 0,
+           "1: the length of a frame IOGraphics gets comes from the pixel clock measured at the start, 0: from the panel's EDID; from the next change of mode");
+SYSCTL_INT(_debug, OID_AUTO, xefb_vbl_clock_hz, CTLFLAG_RD | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gVblClockHz, 0, "the pixel clock measured at the start, Hz (the EDID's when it could not be measured)");
 SYSCTL_INT(_debug, OID_AUTO, xefb_scaler_fix, CTLFLAG_RW | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gScalerFix, 0,
            "display 13, at the next change of size: 1 underrun recovery off, 2 programmed pipe slots, 4 plane slots");
 SYSCTL_INT(_debug, OID_AUTO, xefb_restore, CTLFLAG_RW | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gRestore, 0,
@@ -3150,6 +3170,7 @@ void XeGfxIntelFramebuffer::powerStart()
     sysctl_register_oid(&sysctl__debug_xefb_down_wait_ms);
     PE_parse_boot_argn("xeintelfbvblrest", &gVblRest, sizeof gVblRest); sysctl_register_oid(&sysctl__debug_xefb_vbl_rest);
     sysctl_register_oid(&sysctl__debug_xefb_vbl_rest_times); sysctl_register_oid(&sysctl__debug_xefb_vbl_rest_given);
+    PE_parse_boot_argn("xeintelfbvblclock", &gVblClock, sizeof gVblClock); sysctl_register_oid(&sysctl__debug_xefb_vbl_clock); sysctl_register_oid(&sysctl__debug_xefb_vbl_clock_hz);
     sysctl_register_oid(&sysctl__debug_xefb_aux); sysctl_register_oid(&sysctl__debug_xefb_aux_info);
     PE_parse_boot_argn("xeintelfbrestore", &gRestore, sizeof gRestore); sysctl_register_oid(&sysctl__debug_xefb_restore);
     sysctl_register_oid(&sysctl__debug_xefb_colour_sets); sysctl_register_oid(&sysctl__debug_xefb_colour_flags); sysctl_register_oid(&sysctl__debug_xefb_colour_us);

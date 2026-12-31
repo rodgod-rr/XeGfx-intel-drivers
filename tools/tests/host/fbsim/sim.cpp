@@ -85,7 +85,7 @@ static void picture(uint32_t w = 0, uint32_t h = 0, int hz = 0) {
 static std::map<uint32_t, uint32_t> settings() {
     std::map<uint32_t, uint32_t> v; Hw &k = hw();
     static const std::pair<uint32_t, uint32_t> no[] = { { 0x4421c, 0x44220 }, { 0x44408, 0x4440c }, { 0x45504, 0x45524 }, { 0x4a400, 0x4a480 }, { 0x4a484, 0x4a490 }, { 0x60840, 0x60870 }, { 0x64010, 0x64028 }, { 0x6fa88, 0x6fa8c },
-        { 0x70000, 0x70004 }, { 0x70040, 0x70048 }, { 0x70058, 0x7005c }, { 0x7019c, 0x701a0 }, { 0x701ac, 0x701b0 }, { 0x70084, 0x7008c }, { 0x700ac, 0x700b0 }, { 0x80000, 0x90000 }, { 0x101000, 0x101010 }, { 0x138124, 0x138130 } };
+        { 0x70000, 0x70004 }, { 0x70040, 0x7004c }, { 0x70058, 0x7005c }, { 0x7019c, 0x701a0 }, { 0x701ac, 0x701b0 }, { 0x70084, 0x7008c }, { 0x700ac, 0x700b0 }, { 0x80000, 0x90000 }, { 0x101000, 0x101010 }, { 0x138124, 0x138130 } };
     for (uint32_t o = 0x42000; o < 0x170000; o += 4) {
         bool skip = false; for (auto &n : no) skip |= Hw::in(o, n.first, n.second);
         if (!skip && k.r(o)) v[o] = k.r(o);
@@ -241,6 +241,24 @@ static void vblanks() {
     step("the display sleeps right after a frame"); fine(400000); k.extraNs = k.skewNs = 0; sysctlSet("xefb_down_wait_ms", 0); move(); to(1, 0); idle(300); if (k.vblOn) fault("the interrupt stays on"); to(2); picture();
 }
 
+// The length of a frame as IOGraphics works it out (setVBLTiming), against the pipe's, in every mode: with the measured clock and without
+static void clocks() {
+    Hw &k = hw(); std::vector<IODisplayModeID> ids(fb->getDisplayModeCount()); fb->getDisplayModes(ids.data()); const bool lost = opt["lost"];
+    for (int on : { sim().args.count("xeintelfbvblclock") ? 1 : 0, 0, 1 }) {
+        if (sysctlSet("xefb_vbl_clock", on)) fault("the switch is refused");
+        for (IODisplayModeID id : ids) {
+            step(str("mode %x, the measured clock %s", (unsigned)id, on ? "used" : "not used")); if (fb->setDisplayMode(id, 0)) { fault("the mode is refused"); continue; } idle(60);
+            IOTimingInformation t; memset(&t, 0, sizeof t); if (fb->getTimingInfoForDisplayMode(id, &t)) { fault("no timing"); continue; }
+            const auto &d = t.detailedInfo.v2; const uint64_t px = (uint64_t)(d.horizontalActive + d.horizontalBlanking) * (d.verticalActive + d.verticalBlanking);
+            if (d.minPixelClock != d.pixelClock || d.maxPixelClock != d.pixelClock) fault("a pixel clock with a range: IOGraphics works nothing out");
+            // a clock over 655.35 MHz has no room in an EDID timing: there the kext always gave its own measure of the refresh rate, a rough one
+            const bool rough = M->pclk / 10000 > 0xffff, good = on && !lost;
+            const double off = (px * 1e9 / d.pixelClock / (double)k.frameNs() - 1) * 1e6, want = good || rough ? 0 : k.fast;
+            if (std::fabs(off - want) > (good ? 12 : rough ? 1500 : 60)) fault(str("a frame is %.0f ppm off, %.0f expected", off, want));
+        }
+    }
+}
+
 int main(int argc, char **argv) {
     std::string what = argc > 2 ? argv[2] : ""; for (auto &m : machines()) if (argc > 1 && !strcmp(argv[1], m.name)) M = &m;
     if (!M) { printf("sim <machine> <scenario> [-v] [boot-arg=value]\n"); return 2; }
@@ -256,6 +274,7 @@ int main(int argc, char **argv) {
     hw().ownEntry = opt["entry"]; hw().wantPair = opt["pair"]; hw().wantTable = opt["table"]; hw().wantTps4 = opt["tps4"];   // what a panel may ask for once it was off (issue 60)
     hw().noLock = opt["nolock"];                                         // a panel that never gets symbol lock once it was off (issue 46)
     hw().flaky = opt["flaky"]; hw().remux = opt["remux"]; hw().dsc = opt["dsc"];   // hw.h says what each is
+    hw().fast = opt["fast"]; hw().dispFast = opt["dispfast"]; hw().noStamp = opt["nostamp"];   // the clocks, ppm (xifb_vblclock.h)
     if (opt["slow"]) hw().earMs = (unsigned)opt["slow"];
     if (opt["pwm2"]) hw().pwm = 0xc8350;
     boot(); mapped(0x10000000, 0x3000000); mapped(0x14000000, 0x3000000); step("in use"); use(); picture();
@@ -271,6 +290,7 @@ int main(int argc, char **argv) {
         if (hw().glow() > 0) fault("the backlight stays on");
     }
     else if (what == "vblank") vblanks();
+    else if (what == "clock") clocks();
     else if (what != "start") { printf("no scenario %s\n", what.c_str()); return 2; }
     for (uint32_t o : hw().odd) fault(str("register %05x is not in the model", o));
     for (auto &f : sim().faults) printf("  %s\n", f.c_str());
