@@ -2,6 +2,23 @@
 
 Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the test laptop (Legion 5 15IAX10, Arrow Lake iGPU `8086:7D67`); "built" means it compiled and has not been run. Prereleases with a binary: v0.0.27, v0.0.35, v0.0.36, v0.0.38, v0.0.45, v0.0.46 and v0.0.47.
 
+## rodgod-rr 0.3.3 (in preparation)
+
+Tested so far on one laptop (the G15, display 12) and in the simulated machines, with the data people sent. What is new is on by default; each has its switch.
+
+- **A monitor as the only display, on DisplayPort, USB-C or an HDMI port that is DisplayPort inside** ([#42](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/42), a NUC11, `9a49`). Not yet confirmed on that machine as a whole.
+  The driver asked the laptop panel's channel (AUX A) for the display's name, and nobody answers there. It now uses the channel of the port the picture leaves by; the owner of that NUC found the same on his own and read the name and the refresh rates that way.
+  And a monitor that is switched off and on again no longer has to stay black until a restart: the driver looks every two seconds, and when the monitor is back without its link it trains the link again, as Linux does. The log says `monitor:` each time. `xeintelfbext=0` leaves all of this out.
+  A USB-C monitor whose cable has to be negotiated again from the start may still stay black: that is not done by this driver.
+- **A built-in screen that stays black after it was off** ([#60](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/60), a ThinkBook 14 G6; 0.3.2 did not fix it). Likely causes only, not yet confirmed there. Three things still differed from Linux: a panel that comes back on another entry of its table of rates gets the old one back,
+  rate and lanes go in one message, and the second try sets the link up from what the panel says it can do, with training pattern 4 where it has it.
+- **The brightness that rose with each restart** ([#41](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/41)): the fix in 0.3.2 is confirmed by its reporter.
+- **Compute on display 12 graphics gets only the parameters it uses** (Mesa). Each thread was given up to 20 registers for about 20 useful bytes. Filling memory from a Vulkan app goes from 5 to 15 GB/s on the G15 (Novabench's two transfer tests).
+- **Up to 75 Hz, the screen's queue is emptied when it stays full.** One late frame used to leave it full, and everything on the screen came one frame later from then on: 33 ms from drawing to the panel at 60 Hz, now 17. `xegfxdrain=0` leaves it out.
+- **Safari no longer waits for the GPU at each piece of a page**; WindowServer waits instead, as it already does for windows. An update of eight pieces takes 15 ms instead of 25 in our test, with 0 wrong of 3,420. Pages scrolled by hand were not measured. `echo "1 2147483648" | sudo tee /Library/GPUBundles/nvmtl-xe/xe-live` turns it off.
+- **Chrome and Electron apps keep their compiled shaders** from one start to the next, until the Mac restarts. In a page with 20 new effects, 6 to 9 late frames became 1 or 2.
+- **macOS is told the right time of the vblank after the panel rested**, and the real length of a frame. Apps wake at the right moment (0.65 ms after the frame, instead of anywhere from 0.6 to 15.6), but no smoother picture was seen on the G15. `xeintelfbvblrest=0` and `xeintelfbvblclock=0` leave them out.
+
 ## rodgod-rr 0.3.2 (Dell G15 5530, `8086:a78b`, macOS 26.7.5)
 
 - **A panic when a program ends while another one still uses its GPU memory** (`pmap_recycle_page: page ... is referenced`, [#32](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/32)). New since 0.3.2-beta.2.

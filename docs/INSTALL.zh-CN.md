@@ -127,6 +127,9 @@ XeGfx 会在 NVRAM 中为每次启动计数，直到桌面运行满三分钟，�
 | `-xefbsleep` | **允许系统睡眠**：不加它时帧缓冲会禁止睡眠（日志里出现 `sleep forbidden`）。它还会记录睡眠路径和 IOGraphics 握手；`sysctl debug.xefb_sleep_info`。笔记本本身必须能睡眠：在缺少或损坏 S3 的机器上，测试机使用 [S0ixStandby](https://github.com/labrouss/S0ixStandby)（Deep Idle；`ioreg -rd1 -c IOPMrootDomain \| grep DeepIdle` 应显示 `Yes`）。与之配合时仍要保留 `-xefbsleep`，并保持其 `-s0ixgpureset` 关闭。**真正的 S3 睡眠仍在测试中**（`pmset -g log` 里是 `Wake from Normal Sleep`；Deep Idle 则是 `Wake from Deep Idle`）。它会切断 GPU 供电：自 0.3.1 起 XeGfx 会在之后重新启动 GPU；自 0.3.2 起，[#39](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/39) 中的 XPS 13 9320 能恢复画面，但在 0.3.2-beta.1 上仍有一次唤醒失败。休眠尚未试过 |
 | `xegfxdual=0\|1` | 双显卡模式（见 README）：不写 = 自动，0 = 关闭，1 = 开启；`debug.xeaccel_dual` |
 | `-xegfxnoflip` | 把每一帧合成结果拷贝到面板，而不是直接扫描输出（0.1.3）；`debug.xeaccel_iop_xe_flip` |
+| `xegfxdrain=0` | 刷新率不超过 75 Hz 时，某一帧迟到后不再清空屏幕队列，与 0.3.2 及更早版本相同（`debug.xeaccel_iop_xe_drain`） |
+| `xeintelfbvblrest=0`、`xeintelfbvblclock=0` | 面板休息之后不再重新告知 macOS vblank 的时刻；或按 EDID 给出一帧的长度，与 0.3.2 及更早版本相同 |
+| `xeintelfbext=0` | 仅用一台 DisplayPort 显示器时：不读取其名称，关闭再打开后也不恢复画面，与 0.3.2 及更早版本相同 |
 | `xegfxflippause=0` | 高刷新率面板设为较低刷新率时（120 Hz 设为 60 或 48），像 0.3.1 及更早版本那样轮询每一帧，而不是睡眠等待其显示；`debug.xeaccel_iop_xe_flip_pause` 在下次启动前有效 |
 | `xegfxagdc_scaled=0` | 在非面板原生分辨率下，macOS 每帧多复制一次整个屏幕，与 0.3.0 及更早版本相同；仅在这些分辨率下画面异常时可试此项 |
 | `xegfxrevive=<0-100>` | 驱动已放弃的 GPU 在十分钟内最多重新启动几次（默认 3；0 = 从不）；`debug.xegfx_revive` |
