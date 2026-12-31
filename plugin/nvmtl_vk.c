@@ -2485,6 +2485,8 @@ static int nvmtl_ccs_format_ok(uint32_t fmt, VkImageUsageFlags usage)
 }
 // ANV keeps six view formats an image; given more it treats the list as unknown and then clears fast only to zero. An image that is only
 // ever seen in its own format says so: an opaque black, white or coloured clear of 3840x512 goes from 365 us to 11 us.
+// A fast clear keeps the colour as it was given, and a drawing blended over it would mix with 0.1 where memory would have held 26/255: up to
+// 2 of 255 off. nvmtl_lsh_colour rounds it first, which is exact for the two plain 8-bit formats; the others keep the whole list.
 // NVMTL_ONE_FORMAT=0 for one process: the whole list, as before.
 static _Thread_local int t_img_one_fmt;
 static int nvmtl_one_fmt_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("NVMTL_ONE_FORMAT"); on = !(e && e[0] == '0'); } return on; }
@@ -8189,6 +8191,7 @@ static void nvmtl_pclr_drawn(nvk_cmdbuf *c, nvk_image *i, uint32_t w, uint32_t h
 // An idle image that is larger serves too, up to twice the pixels, and at once: a page whose side bar opens has pieces 64 pixels wider or
 // narrower every frame, and 1 in 5 of them was drawn straight (3.8 ms and not 1.8). NVMTL_LSH_LARGER=0 for one process: only the same size.
 static int nvmtl_lsh_larger(void) { static int on = -1; if (on < 0) { const char *e = getenv("NVMTL_LSH_LARGER"); on = !(e && e[0] == '0'); } return on; }
+static int nvmtl_plain8(uint32_t fmt);
 static nvmtl_lsh_entry *nvmtl_lsh_get(uint32_t fmt, uint32_t bpp, uint32_t w, uint32_t h)
 {
     static struct { uint32_t fmt, w, h, n; } seen[16]; static unsigned at;
@@ -8216,7 +8219,7 @@ static nvmtl_lsh_entry *nvmtl_lsh_get(uint32_t fmt, uint32_t bpp, uint32_t w, ui
     if (e || !room) return e;
     if (old.img) nvmtl_vk_image_destroy(&old);
     nvk_image img; memset(&img, 0, sizeof img);
-    t_img_one_fmt = nvmtl_one_fmt_on();   // drawn and read only in the target's own format (nvmtl_lsh_for)
+    t_img_one_fmt = nvmtl_one_fmt_on() && nvmtl_plain8(fmt);   // drawn and read only in the target's own format (nvmtl_lsh_for)
     const int bad = nvmtl_vk_image_create_typed(w, h, fmt, bpp, 0, 1, 0, 2, 1, &img);
     t_img_one_fmt = 0;
     pthread_mutex_lock(&g_lsh_lock); if (bad) room->busy = 0; else room->img = img; pthread_mutex_unlock(&g_lsh_lock);
@@ -8265,6 +8268,18 @@ static void nvmtl_kernel_copy(nvk_cmdbuf *c, nvk_image *from, uint32_t was, nvk_
     from->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; to->layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
 }
 // A stand-in larger than the pass: all of it is cleared before, because ANV clears fast only a whole image. The pass then loads.
+static int nvmtl_plain8(uint32_t fmt) { return fmt == VK_FORMAT_B8G8R8A8_UNORM || fmt == VK_FORMAT_R8G8B8A8_UNORM; }
+// As the surface itself would have kept it. Gen12 cuts the value to 14 bits of mantissa, none below 2^-18, before it rounds to 8 bits, so 0.1 (25.5)
+// becomes 25, not 26: measured on the UHD, 512,000 values around the halves, none different.
+static void nvmtl_lsh_colour(uint32_t fmt, float c[4])
+{
+    if (nvmtl_plain8(fmt)) for (int i = 0; i < 4; i++) {
+        if (!(c[i] > 0)) { c[i] = 0; continue; }
+        if (c[i] >= 1) { c[i] = 1; continue; }
+        int x; (void)frexpf(c[i], &x); const double u = ldexp(1, x - 15 > -18 ? x - 15 : -18);
+        c[i] = (float)(floor(floor(c[i] / u) * u * 255 + .5) / 255);
+    }
+}
 static void nvmtl_lsh_clear(nvk_cmdbuf *c, nvk_image *i, const float col[4])
 {
     const VkImageSubresourceRange r = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
@@ -8662,8 +8677,8 @@ int nvmtl_vk_cmd_begin_pass(nvk_cmdbuf *c, const nvk_pass *ps, nvk_pipeline *p)
         nvmtl_private_depth_layout(c, ps->ds, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
     c->lsh = c->lsh_dst = NULL;
     nvmtl_lsh_entry *lsh = scr ? NULL : nvmtl_lsh_for(c, ps, p, ncol, cf); nvk_image *lsh_dst = ps->col[0];
-    if (scr) { nvk_image *si = (nvk_image *)c->scr; if (ps != &full) full = *ps; full.col[0] = si; full.colview[0] = si->view; ps = &full; }   // <wtl/> img is the entry's first member
-    if (lsh) { c->lshs[c->nlshs++] = lsh; if (ps != &full) full = *ps; full.col[0] = &lsh->img; full.colview[0] = lsh->img.view; ps = &full;
+    if (scr) { nvk_image *si = (nvk_image *)c->scr; if (ps != &full) full = *ps; full.col[0] = si; full.colview[0] = si->view; ps = &full; nvmtl_lsh_colour(si->fmt, full.clear[0]); }   // <wtl/> img is the entry's first member
+    if (lsh) { c->lshs[c->nlshs++] = lsh; if (ps != &full) full = *ps; full.col[0] = &lsh->img; full.colview[0] = lsh->img.view; ps = &full; nvmtl_lsh_colour(lsh->fmt, full.clear[0]);
         if (lsh->w != ps->w || lsh->h != ps->h) { nvmtl_lsh_clear(c, &lsh->img, ps->clear[0]); full.load |= NVMTL_LOAD_COLOUR(0); } }
     VkImageView views[2 * NVMTL_NCOL + 2]; uint32_t nviews = 0, was = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL; int first = 1;
     uint32_t prm = 0;
