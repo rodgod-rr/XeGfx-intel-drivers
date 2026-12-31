@@ -153,11 +153,13 @@ static void nvmtl_fs_app_start(void) {
     });
 }
 static void nvmtl_rw_hook_contents(void);
+#include "xg_pitch.h"
 __attribute__((constructor)) static void nvmtl_fs_start(void) {
     if (nvmtl_rw_ws()) return;
+    if (nvmtl_rw_webkit()) nvmtl_pitch_start();
     for (int i = 1; i < *_NSGetArgc(); i++) {
         const char *a = (*_NSGetArgv())[i]; if (strncmp(a, "--type=", 7)) continue;   // one of Chromium's helpers: no window
-        if (!strcmp(a + 7, "gpu-process")) { nvmtl_fs_gpu_start(); nvmtl_rw_hook_contents(); }
+        if (!strcmp(a + 7, "gpu-process")) { nvmtl_fs_gpu_start(); nvmtl_rw_hook_contents(); nvmtl_pitch_start(); }
         return;
     }
     nvmtl_fs_app_start();
