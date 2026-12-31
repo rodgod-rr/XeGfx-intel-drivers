@@ -57,4 +57,6 @@ git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-large-batches.patch"
 git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-fixes-20261226.patch"
 # metade de 16 bits igual para todos os pixels gravada no registrador inteiro, para a copia sumir (video do WindowServer -18 %); XEGFX_FULL_SCALAR_HF=0 desliga
 git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-full-scalar-halves.patch"
+# um programa de calculo que so le poucos registradores recebe so esses (frente 2, 31/12: preenchimento e copia do MoltenVK em dobro)
+git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-compute-registers.patch"
 echo FIM
