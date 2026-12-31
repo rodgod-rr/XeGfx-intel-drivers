@@ -7,7 +7,7 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 Tested so far on one laptop (the G15, display 12) and in the simulated machines, with the data people sent. What is new is on by default; each has its switch.
 
 - **A monitor as the only display, on DisplayPort, USB-C or an HDMI port that is DisplayPort inside** ([#42](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/42), a NUC11, `9a49`). Not yet confirmed on that machine as a whole.
-  The driver asked the laptop panel's channel (AUX A) for the display's name, and nobody answers there. It now uses the channel of the port the picture leaves by; the owner of that NUC found the same on his own and read the name and the refresh rates that way.
+  The driver asked the laptop panel's channel (AUX A) for the display's name, and nobody answers there. It now uses the channel of the port the picture leaves by; the owner of that NUC found the same independently and read the name and the refresh rates that way.
   And a monitor that is switched off and on again no longer has to stay black until a restart: the driver looks every two seconds, and when the monitor is back without its link it trains the link again, as Linux does. The log says `monitor:` each time. `xeintelfbext=0` leaves all of this out.
   A USB-C monitor whose cable has to be negotiated again from the start may still stay black: that is not done by this driver.
 - **A built-in screen that stays black after it was off** ([#60](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/60), a ThinkBook 14 G6; 0.3.2 did not fix it). Likely causes only, not yet confirmed there. Three things still differed from Linux: a panel that comes back on another entry of its table of rates gets the old one back,
