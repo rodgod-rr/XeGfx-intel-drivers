@@ -101,7 +101,9 @@ int main(int c, char **v) {
     }
     if (!old) {
         { World w(60, "GPU slow for every picture"); w.gpuUs = 14500; w.slowDraw[60] = 22000; w.go(20000000); sane(w); R r = look(w, 4000000); say(w, r); check(w.tries <= 8, "kept trying where it cannot work", w.name); }
-        { World w(60, "the machine needs the full queue"); w.drawUs = 9000; w.gpuUs = 9000; w.slowDraw[60] = 26000; w.go(30000000); sane(w); R r = look(w, 4000000); say(w, r); check(w.drains <= 7, "skips too often", w.name); check(r.hitch <= w.drains + 1, "more late pictures than tries", w.name); }
+        { World w(60, "the machine needs the full queue"); w.drawUs = 9000; w.gpuUs = 9000; w.slowDraw[60] = 26000; w.go(30000000); sane(w); R r = look(w, 4000000); say(w, r); check(w.drains <= 10, "skips too often", w.name); check(r.hitch <= w.drains + 1, "more late pictures than tries", w.name); }
+        { World w(60, "filled again right after every skip"); w.slowDraw[60] = 22000; w.at(1000000, [&w] { static unsigned n; n = 0; std::function<void()> f; f = [&w] { if (w.drains != n && w.drains < 5) { n = w.drains; w.slowDraw[w.nextPic + 2] = 22000; } }; for (U t = 0; t < 15000000; t += 5000) w.at(1000000 + t, f); });
+          w.go(26000000); sane(w); R r = look(w, 20000000); say(w, r); check(w.drains == 5 && r.full == 0, "did not get over a queue filled five times", w.name); for (size_t i = 1; i < w.when.size(); i++) check(w.when[i] - w.when[i - 1] < 5000000, "left the queue full for more than 5 s", w.name); }
         unsigned lates = 0;
         for (U l : {500, 1500, 2900, 4000, 9000, 14000, 16000, 20000}) for (U g : {3000, 8000, 10000}) for (int k = 0; k < 8; k++) {   // the thread wakes late, at each wait of the try
             char n[60]; snprintf(n, sizeof n, "wakes %llu us late, GPU %llu us", (unsigned long long)l, (unsigned long long)g); World w(60, n); w.gpuUs = g; w.slowDraw[60] = 22000;

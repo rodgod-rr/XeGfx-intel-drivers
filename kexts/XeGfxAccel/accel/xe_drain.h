@@ -7,7 +7,7 @@
 #define XE_DRAIN_FULL   30u             // pictures in a row that found the next one waiting: half a second at 60 Hz
 #define XE_DRAIN_WAIT   3000000ull      // ns the next one must have waited to count, and the time kept free before the vblank
 #define XE_DRAIN_GAP    1000000000ull   // ns between two tries; doubles up to the next while the queue fills again soon after
-#define XE_DRAIN_GAPMAX 8000000000ull
+#define XE_DRAIN_GAPMAX 4000000000ull   // 8 s left a queue full for 6 s on the G15: a second heavy frame had filled it 0.06 s after it was emptied
 struct XeDrain { unsigned streak; uint64_t last, gap; };
 // a picture is on the panel; `waited`: ns since the one after it was queued, 0 = none is
 static inline void xe_drain_shown(XeDrain &d, uint64_t waited) { d.streak = waited >= XE_DRAIN_WAIT ? d.streak + 1 : 0; }
