@@ -46,7 +46,7 @@
 #endif
 #define NVMTL_RW_MAX_NS   (30ull * 1000 * 1000)    // the reader's bound per command buffer
 #define NVMTL_RW_SUM_NS   (28ull * 1000 * 1000)    // what one forgiven window and those behind it may add up to
-@interface NVMTLCommandBuffer () { @public NSMutableArray *_rwReads; uint64_t _rwLeftAt, _rwAt; uint32_t _rwId, _rwAsked; BOOL _rwLeaves, _rwPage; } @end
+@interface NVMTLCommandBuffer () { @public NSMutableArray *_rwReads; uint64_t _rwLeftAt, _rwAt; uint32_t _rwId, _rwAsked; BOOL _rwLeaves, _rwPage; } - (void)nvmtlWaitExecuted; @end
 @interface NVMTLTexture () { @public uint32_t _rwSeen; int8_t _rwLayer; } @end
 static _Atomic unsigned gRwOut, gRwLeft, gRwPieceUs; static _Atomic uint64_t gRwLateUntil, gRwLandAt;   // <wtl/> gRwPieceUs: GPU time of a piece of a page, on average
 static uint64_t nvmtl_rw_now(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
@@ -168,8 +168,37 @@ static BOOL nvmtl_rw_pages(void) {
     static int env = -2; if (env == -2) { const char *e = getenv("NVMTL_PAGE_LAYERS"); env = e && (*e == '0' || *e == '1') ? *e - '0' : -1; }
     return env >= 0 ? env : (nvmtl_xe_opt() & 2147483648u) == 0;
 }
+// Chromium and every Electron app. Their GPU process draws each piece of a page into a surface of its own and gives it to a CALayer; every
+// piece was waited for here (190 a second at 4K, 85 % of the thread's time). The same rules as Safari's pages, with these differences:
+//  - the surfaces have no name to go by. What says that one is for the compositor is the process itself: it has been a layer's contents. A
+//    surface's first drawing, before that, is waited for; so is one that never goes to a layer (a capture, a video being encoded), which somebody may read with the CPU.
+//  - a late piece does not send it back to waiting for each of its own: it then waits for the piece before, so one is on its way at most.
+// NVMTL_CHROMIUM_LAYERS=0 for one process; the switch for Safari's pages turns this off too.
+extern char ***_NSGetArgv(void); extern int *_NSGetArgc(void);
+static BOOL nvmtl_rw_chromium(void) {
+    static int on = -1;
+    if (on < 0) { int is = 0; for (int i = 1; i < *_NSGetArgc() && !is; i++) is = !strcmp((*_NSGetArgv())[i], "--type=gpu-process");
+        const char *v = getenv("NVMTL_CHROMIUM_LAYERS"); on = is && !(v && *v == '0'); }
+    return on;
+}
+static const void *const nvmtl_rw_shown_key = &nvmtl_rw_shown_key;
+static IMP gRwSetContents;
+static void nvmtl_rw_set_contents(id layer, SEL sel, id what) {
+    if (what && CFGetTypeID((__bridge CFTypeRef)what) == IOSurfaceGetTypeID() && !objc_getAssociatedObject(what, nvmtl_rw_shown_key)) objc_setAssociatedObject(what, nvmtl_rw_shown_key, @YES, OBJC_ASSOCIATION_RETAIN);
+    ((void (*)(id, SEL, id))gRwSetContents)(layer, sel, what);
+}
+static BOOL nvmtl_rw_shown(IOSurfaceRef s) {   // has this process given it to a layer?
+    static dispatch_once_t once; dispatch_once(&once, ^{
+        Method m = class_getInstanceMethod(objc_getClass("CALayer"), sel_registerName("setContents:"));
+        if (m) { gRwSetContents = method_getImplementation(m); method_setImplementation(m, (IMP)nvmtl_rw_set_contents); } });
+    return objc_getAssociatedObject((__bridge id)s, nvmtl_rw_shown_key) != nil;
+}
 static BOOL nvmtl_rw_layer(NVMTLTexture *r) {
     if (!r->_surf || !r->_hostImg) return NO;
+    if (nvmtl_rw_chromium() && r->_rwLayer != 3) {   // asked again until it has been shown
+        if (IOSurfaceGetPlaneCount(r->_surf) || !nvmtl_rw_shown(r->_surf)) return NO;
+        r->_rwLayer = 3; return YES;
+    }
     if (!r->_rwLayer) { CFTypeRef n = IOSurfaceCopyValue(r->_surf, kIOSurfaceName); const BOOL s = n && CFGetTypeID(n) == CFStringGetTypeID();
         r->_rwLayer = s && CFEqual(n, CFSTR("CA Whippet Drawable")) ? 1 : s && nvmtl_rw_webkit() && CFEqual(n, CFSTR("WebKit LayerBacking")) ? 3 : 2; if (n) CFRelease(n); }
     return r->_rwLayer == 1 || (r->_rwLayer == 3 && nvmtl_rw_pages());
@@ -180,6 +209,16 @@ static unsigned nvmtl_rw_room(uint64_t limit, unsigned piece_us) {
     const uint64_t l = (limit ? limit : NVMTL_RW_LATE_NS) / 1000, n = piece_us ? l / piece_us : 2;
     return n < 1 ? 1 : n > 8 ? 8 : (unsigned)n;
 }
+// Chromium's pieces on their way, oldest first. A new one waits until fewer than most are.
+static NSMutableArray *gRwLine; static NSObject *nvmtl_rw_line_lock(void) { static NSObject *l; static dispatch_once_t o; dispatch_once(&o, ^{ l = [NSObject new]; gRwLine = [NSMutableArray new]; }); return l; }
+static void nvmtl_rw_line_room(unsigned most) {
+    for (;;) {
+        NVMTLCommandBuffer *old = nil;
+        @synchronized (nvmtl_rw_line_lock()) { if (gRwLine.count >= most) { old = gRwLine[0]; [gRwLine removeObjectAtIndex:0]; } }
+        if (!old) return;
+        [old nvmtlWaitExecuted];
+    }
+}
 static BOOL nvmtl_busy_marks_on(void);   // NVMTLEventSync.m
 static BOOL nvmtl_rw_leave(NVMTLCommandBuffer *cb) {   // at commit, before the last part is sealed
     const int key = nvmtl_rw_ws() ? 0 : nvmtl_rw_key();
@@ -189,7 +228,13 @@ static BOOL nvmtl_rw_leave(NVMTLCommandBuffer *cb) {   // at commit, before the 
     cb->_rwPage = page;
     const uint64_t now = cb->_rwAt = nvmtl_rw_now();
     static _Atomic unsigned why[3];   // waited for: the compositor said nothing, a late window, enough on their way
-    if (key < 2) {
+    if (key < 2 && page && nvmtl_rw_chromium()) {
+        if (!nvmtl_rw_told()) { atomic_fetch_add(&why[0], 1); return NO; }
+        const BOOL slow = now < atomic_load(&gRwLateUntil); if (slow) atomic_fetch_add(&why[1], 1);
+        nvmtl_rw_line_room(slow ? 1 : nvmtl_rw_room(atomic_load(&gRwLateNs), atomic_load(&gRwPieceUs)));
+        cb->_rwAt = nvmtl_rw_now();
+        @synchronized (nvmtl_rw_line_lock()) { [gRwLine addObject:cb]; }
+    } else if (key < 2) {
         const int w = !nvmtl_rw_told() ? 0 : now < atomic_load(&gRwLateUntil) ? 1 : atomic_load(&gRwOut) >= (page ? nvmtl_rw_room(atomic_load(&gRwLateNs), atomic_load(&gRwPieceUs)) : nvmtl_rw_most(atomic_load(&gRwLateNs))) ? 2 : -1;
         if (w >= 0) { atomic_fetch_add(&why[w], 1); return NO; }
     }
@@ -233,7 +278,7 @@ static void nvmtl_rw_asked(NVMTLCommandBuffer *cb) {
     const BOOL first = cb->_rwAsked++ == 0;
     if (nvmtl_rw_key() == 3) return;
     void *b[40]; const int n = backtrace(b, 40);
-    if (cb->_rwPage) { if (first && nvmtl_rw_page_asked(b, n)) return; }   // <wtl/>
+    if (cb->_rwPage) { if (first && (nvmtl_rw_chromium() || nvmtl_rw_page_asked(b, n))) return; }   // <wtl/>
     else for (int i = 1; i < n; i++) { const int w = nvmtl_rw_who(b[i]); if (w == 1 || (w == 2 && first)) return; }
     static _Atomic unsigned reads; const unsigned k = atomic_fetch_add(&reads, 1) + 1;
     if (k <= 2 || k % 5000 == 0) nvlog("reader-waits: %u times the GPU was waited for, a window may be read by the CPU", k);
@@ -251,6 +296,6 @@ static void nvmtl_rw_landed(NVMTLCommandBuffer *cb) {
         atomic_store(&gRwPieceUs, MAX(1u, a ? (a * 7 + us) / 8 : us));
     }   // </wtl>
     cb->_rwAt = 0;
-    if (cb->_rwLeftAt) { cb->_rwLeftAt = 0; atomic_fetch_sub(&gRwOut, 1); }
+    if (cb->_rwLeftAt) { cb->_rwLeftAt = 0; atomic_fetch_sub(&gRwOut, 1); if (cb->_rwPage && nvmtl_rw_chromium()) @synchronized (nvmtl_rw_line_lock()) { [gRwLine removeObjectIdenticalTo:cb]; } }
 }
 #endif

@@ -8208,10 +8208,17 @@ static void nvmtl_lsh_release(nvk_cmdbuf *c)
     pthread_mutex_unlock(&g_lsh_lock);
     c->nlshs = 0; c->lsh = c->lsh_dst = NULL;
 }
+// <wtl> A pass with a depth or stencil buffer too: Chromium draws every piece of a page that way (3840x512 at 4K: 3.3 ms straight), and was left out.
+// Only the colour goes to the stand-in; the depth buffer is an image of its own. NVMTL_LINEAR_SHADOW_DEPTH=0 leaves them out, for one process.
+static int nvmtl_lsh_depth(void)
+{
+    static int env = -1; if (env < 0) { const char *e = getenv("NVMTL_LINEAR_SHADOW_DEPTH"); env = !(e && e[0] == '0'); }
+    return env;
+}
 static nvmtl_lsh_entry *nvmtl_lsh_for(nvk_cmdbuf *c, const nvk_pass *ps, const nvk_pipeline *p, uint32_t ncol, const uint32_t *cf)
 {
     nvk_image *t = ps->col[0];
-    if (!t || !t->linear || c->self_early || ncol != 1 || !cf[0] || p->samples > 1 || p->has_depth || p->view_mask || ps->layers > 1) return NULL;
+    if (!t || !t->linear || c->self_early || ncol != 1 || !cf[0] || p->samples > 1 || (p->has_depth && !nvmtl_lsh_depth()) || p->view_mask || ps->layers > 1) return NULL;
     if ((ps->load & NVMTL_LOAD_COLOUR(0)) || ps->col_level[0] || ps->col_layer[0] || ps->colview[0] != t->view || cf[0] != t->fmt) return NULL;
     if ((ps->colfmt[0] && ps->colfmt[0] != t->fmt) || ps->colw[0] != ps->w || ps->colh[0] != ps->h || t->w != ps->w || t->h != ps->h) return NULL;
     for (uint32_t i = 1; i < NVMTL_NCOL; i++) if (ps->col[i]) return NULL;
