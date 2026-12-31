@@ -31,14 +31,22 @@ static uint32_t asked = 0;                                               // the 
 static void picture(uint32_t w = 0, uint32_t h = 0, int hz = 0) {
     Hw &k = hw(); idle(80); const uint32_t f0 = k.frames;
     if (!k.lit) { fault("dark: the panel has no power"); return; }
+    if (!k.mon) { fault("the monitor is off"); return; }
     if (!k.eq) { fault("dark: the link is not trained"); return; }
     if (!k.scans()) {
         fault(!k.running() ? "dark: the transcoder is off" : (G(0x60404) & 8) && !(G(0x6fa88) >> 31) ? "dark: the transcoder waits for the CMTG, which is off" : "dark: the transcoder has no clock or port");
         return;
     }
+    if (k.ext()) {
+        if (!k.shown) { fault("dark: the converter does not send the picture on, the link was not trained since the monitor came back"); return; }
+        const bool fec = G(0x60540) >> 30 & 1;
+        if ((G(0x60540) >> 8 & 7) != 3) fault(str("the port sends a training pattern (%08x)", G(0x60540)));
+        if (fec != (k.dpcd[0x120] & 1)) fault(str("garbled: error correction is %s on the port and %s in the monitor", fec ? "on" : "off", fec ? "off" : "on"));
+        if ((G(0x78004) >> 31) && !fec) fault("a compressed picture without error correction");
+    }
     k.wake(); idle(100);
     if (k.frames < f0 + 2) fault(str("dark: %u frames in 100 ms", k.frames - f0));
-    for (uint32_t o : { 0x60000u, 0x60004u, 0x60008u, 0x60014u, 0x60030u, 0x60034u, 0x60040u, 0x60044u, 0x60400u, 0x60410u, 0x64000u })
+    for (uint32_t o : { 0x60000u, 0x60004u, 0x60008u, 0x60014u, 0x60030u, 0x60034u, 0x60040u, 0x60044u, 0x60400u, 0x60410u, k.ddi() })
         if (G(o) != k.fw[o]) fault(str("%05x is %08x, the firmware had %08x", o, G(o), k.fw[o]));
     if ((G(0x6000c) & 0xffff) != M->h - 1 || (G(0x60010) & 0xffff) != M->h - 1) fault(str("the panel gets %u lines", (G(0x6000c) & 0xffff) + 1));
     if (hz) { const unsigned got = (unsigned)(1000000000ull / k.frameNs()); if (abs((int)got - hz) > 1) fault(str("%u Hz, %d asked for", got, hz)); }
@@ -74,17 +82,17 @@ static void picture(uint32_t w = 0, uint32_t h = 0, int hz = 0) {
     if (!(wm >> 31) || (wm & 0xfff) > hi - lo + 1) fault(str("plane 1's watermark %08x for %u blocks", wm, hi - lo + 1));
     const uint64_t rate = (uint64_t)M->pclk * (sc ? (uint64_t)sw * sh * 1000 / (M->w * M->h) : 1000) / 1000000;
     if (2ull * cdclkKhz() * 1001 / 1000 < rate) fault(str("CDCLK of %u kHz for %llu kHz of pixels", cdclkKhz(), (unsigned long long)rate));
-    const bool aux = hw().forgets && (hw().dpcd[0x721] & 3) == 2;        // the panel does not look at the PWM
+    const bool aux = hw().ext() || hw().forgets && (hw().dpcd[0x721] & 3) == 2;        // the panel does not look at the PWM
     if (const uint32_t p = k.pwm; !aux && (!(G(p) >> 31) || !G(p + 4) || !G(p + 8))) fault(str("no light: PWM %05x %08x, %u of %u", p, G(p), G(p + 8), G(p + 4)));
     if ((G(0x78004) >> 31) != (k.dpcd[0x160] & 1u)) fault(str("garbled: the pipe %s its picture and the panel is told %02x", G(0x78004) >> 31 ? "compresses" : "does not compress", k.dpcd[0x160]));
-    if (!(G(0xc7204) & 4)) fault("no light: the panel's backlight is not enabled");
+    if (!hw().ext() && !(G(0xc7204) & 4)) fault("no light: the panel's backlight is not enabled");
     if (hw().forgets && asked) if (const double g = hw().glow(), w = 13 / 255. + asked / 65535. * 242 / 255; g < w - .01 || g > w + .01) fault(str("the panel shines at %.0f %%, %.0f %% was asked for (DPCD 721 %02x)", g * 100, w * 100, hw().dpcd[0x721]));
 }
 
 // everything set up, to see what a sleep changed. Not what counts, says or arms: status, counters, AUX, PSR, DC states, surfaces
 static std::map<uint32_t, uint32_t> settings() {
     std::map<uint32_t, uint32_t> v; Hw &k = hw();
-    static const std::pair<uint32_t, uint32_t> no[] = { { 0x4421c, 0x44220 }, { 0x44408, 0x4440c }, { 0x45504, 0x45524 }, { 0x4a400, 0x4a480 }, { 0x4a484, 0x4a490 }, { 0x60840, 0x60870 }, { 0x64010, 0x64028 }, { 0x6fa88, 0x6fa8c },
+    static const std::pair<uint32_t, uint32_t> no[] = { { 0x4421c, 0x44220 }, { 0x44408, 0x4440c }, { 0x45504, 0x45524 }, { 0x4a400, 0x4a480 }, { 0x4a484, 0x4a490 }, { 0x60840, 0x60870 }, { 0x64010, 0x64028 }, { 0x64310, 0x64328 }, { 0x64410, 0x64428 }, { 0x64510, 0x64528 }, { 0x6fa88, 0x6fa8c },
         { 0x70000, 0x70004 }, { 0x70040, 0x7004c }, { 0x70058, 0x7005c }, { 0x7019c, 0x701a0 }, { 0x701ac, 0x701b0 }, { 0x70084, 0x7008c }, { 0x700ac, 0x700b0 }, { 0x80000, 0x90000 }, { 0x101000, 0x101010 }, { 0x138124, 0x138130 } };
     for (uint32_t o = 0x42000; o < 0x170000; o += 4) {
         bool skip = false; for (auto &n : no) skip |= Hw::in(o, n.first, n.second);
@@ -259,6 +267,26 @@ static void clocks() {
     }
 }
 
+// A monitor on DisplayPort (issue 42): it has a name and more than one rate, and whoever switches it off finds the picture when it is back
+static void monitor() {
+    Hw &k = hw(); k.standby = opt["standby"];
+    step("its name"); UInt8 d[128]; IOByteCount n = sizeof d;
+    if (fb->getDDCBlock(0, 1, kDDCBlockTypeEDID, 0, d, &n) || memcmp(d, k.edid.data(), 128)) fault("the monitor's EDID is not read");
+    std::set<int> hz; std::vector<IODisplayModeID> ids(fb->getDisplayModeCount()); fb->getDisplayModes(ids.data());
+    for (IODisplayModeID id : ids) { IODisplayModeInformation in; fb->getInformationForDisplayMode(id, &in); hz.insert((int)((in.refreshRate + 0x8000) >> 16)); }
+    if (k.port != 6 && hz.size() < 2) fault("the monitor's other refresh rate is not offered");
+    step("a minute of use"); const unsigned off0 = k.portOffs; for (int i = 0; i < 12; i++) { use(); idle(5000); } picture(); if (k.portOffs != off0) fault("a link that is up is trained again");
+    for (unsigned s : { 3u, 10u, 65u }) {
+        step(str("the monitor is off for %u s", s)); k.monitor(false); for (unsigned i = 0; i < s; i++) { flip(0x10000000u + (i & 1) * 0x4000000u, M->w * 4); idle(1000); }
+        step(str("the monitor is on again after %u s", s)); k.monitor(true); idle(k.standby ? 11000 : 5000); picture(); use(); picture();
+    }
+    const unsigned off1 = k.portOffs; step("a minute later"); for (int i = 0; i < 12; i++) { use(); idle(5000); } picture(); if (k.portOffs != off1) fault("a link that is up is trained again");
+    step("off while the display sleeps"); to(1); k.monitor(false); idle(6000); k.monitor(true); idle(3000); to(2); idle(5000); picture();
+    step("a monitor that never trains"); const unsigned off2 = k.portOffs; k.noLock = true; k.monitor(false); idle(5000); k.monitor(true); k.sinkReset(); k.cr = k.eq = false; idle(300000);
+    if (k.portOffs - off2 > 72) fault(str("the port was turned off %u times in five minutes", k.portOffs - off2));
+    step("and then it does"); k.noLock = false; idle(35000); picture();
+}
+
 int main(int argc, char **argv) {
     std::string what = argc > 2 ? argv[2] : ""; for (auto &m : machines()) if (argc > 1 && !strcmp(argv[1], m.name)) M = &m;
     if (!M) { printf("sim <machine> <scenario> [-v] [boot-arg=value]\n"); return 2; }
@@ -280,13 +308,14 @@ int main(int argc, char **argv) {
     boot(); mapped(0x10000000, 0x3000000); mapped(0x14000000, 0x3000000); step("in use"); use(); picture();
     step("a picture in X tiles"); { const bool took = flip(0x10000000, (M->w * 4 + 511) / 512 * 512, true); idle(40); if (took != (M->ver == 12)) fault(took ? "X tiles are taken on a display that cannot read them" : "X tiles are refused"); picture(); use(); picture(); }
     if (what == "modes") modes();
+    else if (what == "monitor") monitor();
     else if (what == "light") light();
     else if (what == "panel") { for (int i = 0; i < 2; i++) { step("panel test"); const auto was = settings(); if (const int e = sysctlSet("xefb_panel_test", 2)) fault(str("the panel test is refused: %d", e)); idle(5000); picture(); same(was, settings()); use(); picture(); } }
     else if (what == "sleep") for (int i = 1; i <= 2; i++) { sleepOnce(DISPLAY, str("display sleep %d", i)); sleepOnce(KEEPS, str("sleep with the power kept %d", i)); sleepOnce(DARK, str("sleep with a dark wake %d", i)); }
     else if (what == "s3") for (int i = 1; i <= 2; i++) { sleepOnce(S3, str("S3 %d", i)); sleepOnce(DISPLAY, str("display sleep after S3 %d", i)); }
     else if (what == "end") {                                            // the session ends with a picture in tiles on the plane, then the Mac turns off: no stripes on the way (WhateverXe 282)
         step("the session ends"); flip(0x10000000, (M->w * 4 + 511) / 512 * 512, M->ver == 12); idle(20); wsaa(0); idle(200); picture();
-        keeps(); step("shutdown"); fb->systemWillShutdown(0xe0000250); idle(100); picture(); to(1); to(0); idle(300);
+        if (!hw().ext()) keeps(); step("shutdown"); fb->systemWillShutdown(0xe0000250); idle(100); picture(); to(1); to(0); idle(300);
         if (hw().glow() > 0) fault("the backlight stays on");
     }
     else if (what == "vblank") vblanks();

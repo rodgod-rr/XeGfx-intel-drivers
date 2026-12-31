@@ -82,17 +82,30 @@ struct Hw {
     }
     bool dbufOn() { for (uint32_t d : { 0x45008u, 0x44fe8u, 0x44300u, 0x44304u }) if (r(d) >> 30 & 1) return true; return false; }
 
+    // --- the port the picture leaves by: 1 the laptop's panel, from 4 on a monitor (issue 42), with PLLs this model does not have ---
+    unsigned port = 1; uint32_t ddi() { return 0x64000 + 0x100 * (port - 1); } bool ext() { return port > 1; }
+    uint32_t ioOn() { return 1u << 2 * (port - 1); }                      // its bit in the AUX and IO wells' states
+    // A monitor that is switched off and on. How each of the NUC 11's three came back: on USB-C the hot plug bit falls and stays down, but it
+    // answers again, with no link; on mini DisplayPort it answers all the while and comes back alone; behind the HDMI converter nothing
+    // moves but the number of monitors, and the picture is only sent on after a new training
+    bool mon = true, shown = true, standby = false; unsigned portOffs = 0;
+    void monitor(bool on) {
+        mon = on;
+        if (port == 4) { if (on) { lit = true; litAt = sim().ns; sinkReset(); } else { lit = cr = eq = false; r(0x44470) &= ~(1u << 16); } }
+        else if (port == 6) { dpcd[0x200] = on ? 0x41 : 0x40; shown = false; }
+        else if (standby) { sinkReset(); cr = eq = false; }              // answers, and has let go of the link
+    }
     // --- clocks, port, pipe ---
     int pll() { return r(0x164280) & 3; }
     static uint32_t cfg(int i, int k) { return (i ? 0x16428c : 0x164284) + 4 * k; }
     bool pllGood(int i) { return i < 2 && (r(0x46010 + 4 * i) >> 30 & 1) && r(cfg(i, 0)) == cfgWant[0] && r(cfg(i, 1)) == cfgWant[1]; }
     uint32_t cfgWant[2] = {};
-    bool portClock() { return pllGood(pll()) && !(r(0x164280) & (1u << 10)); }
-    bool portOn() { return r(0x64000) >> 31; }
+    bool portClock() { return ext() || (pllGood(pll()) && !(r(0x164280) & (1u << 10))); }
+    bool portOn() { return r(ddi()) >> 31; }
     bool running() { return r(0x70008) >> 30 & 1; }
     // frames go out: the transcoder has clock, port and function, and is not waiting for a timing generator that is off
     bool scans() {
-        return running() && well(0) && portClock() && portOn() && (r(0x46140) >> 28) == 1 && (r(0x60400) >> 31) &&
+        return running() && well(0) && portClock() && portOn() && (r(0x46140) >> 28) == port && (r(0x60400) >> 31) && (!ext() || (r(0x60400) >> 27 & 15) == port) &&
                (!(r(0x60404) & 8) || (r(0x6fa88) >> 31));
     }
     uint64_t frameNs() {
@@ -152,17 +165,17 @@ struct Hw {
         if (wantTps4) { dpcd[0] = 0x14; dpcd[3] |= 0x80; }
     }
     void sinkReset() { sinkClear(); caps(); cold = true; inPair = false; if (ownEntry) dpcd[0x115] = 3; if (wantTable) dpcd[0x100] = m->dpcd.at(0x100); }
-    void sinkClear() { dpcd = m->dpcd; ownLight(false); for (uint32_t a : { 0x100u, 0x101u, 0x102u, 0x107u, 0x108u, 0x115u, 0x160u, 0x170u, 0x202u, 0x203u, 0x204u, 0x2008u }) dpcd[a] = 0; dpcd[0x600] = 1; }
+    void sinkClear() { dpcd = m->dpcd; ownLight(false); for (uint32_t a : { 0x100u, 0x101u, 0x102u, 0x107u, 0x108u, 0x115u, 0x120u, 0x160u, 0x170u, 0x202u, 0x203u, 0x204u, 0x2008u }) dpcd[a] = 0; dpcd[0x600] = 1; }
     // does what the port sends and what the sink was told go together
     void train() {
         const uint32_t tp = r(0x60540); const unsigned pat = tp >> 8 & 7, n = m->lanes, told = dpcd[0x102] & 15;
-        const bool sent = portOn() && portClock() && (tp >> 31) && (r(0x64000) >> 1 & 7) == n - 1 && lit && dpcd[0x600] == 1 && phyKept();
+        const bool sent = portOn() && portClock() && (tp >> 31) && (r(ddi()) >> 1 & 7) == n - 1 && (!ext() || ((r(0x60400) >> 27 & 15) == port && !(standby && !mon))) && lit && dpcd[0x600] == 1 && phyKept();
         const bool agree = (coding || m->coding == 2) && (dpcd[0x101] & 0x1f) == (m->dpcd.at(0x101) & 0x1f) &&
                            (m->dpcd.at(0x115) ? dpcd[0x115] == m->dpcd.at(0x115) && (!remux || ratesRead) : dpcd[0x100] == m->dpcd.at(0x100));   // an eDP 1.4 panel is told an entry of its table
         const bool strict = cold && ((wantPair && !inPair && dpcd[0x100]) || (wantTable && (dpcd[0x100] || entryRate(dpcd[0x115]) != m->dpcd.at(0x100) * 1350u)));
         if (!sent || !(agree || (cold && wantTable)) || strict) cr = eq = false;
         else if (told == 1 && pat == 0) { cr = true; eq = false; }
-        else if (cr && ((told == 2 && pat == 1) || (told == 3 && pat == 4) || (told == 7 && pat == 5 && !(dpcd[0x102] & 0x20)))) { if (!eq) trainings++; eq = true; }
+        else if (cr && ((told == 2 && pat == 1) || (told == 3 && pat == 4) || (told == 7 && pat == 5 && !(dpcd[0x102] & 0x20)))) { if (!eq) trainings++; eq = true; if (mon) shown = true; }
         else if (told == 0 && pat != 3) cr = eq = false;
         if (((noLock && trainedOnce) || badStart) && told) eq = false;
         const bool deaf = told > 1 && ((oneWrite && !inOne) || (cold && ownEntry && dpcd[0x115] != m->dpcd.at(0x115)) || (cold && wantTps4 && told != 7)); if (deaf) eq = false;      // wants the pattern and the lanes' levels in one message
@@ -180,10 +193,10 @@ struct Hw {
         dpcd[a] = v; if (a >= 0x100 && a <= 0x115) train();
     }
     void aux() {
-        uint32_t &c = r(0x64010); const unsigned n = c >> 20 & 31; uint8_t q[20], a[20] = {}; unsigned len = 1; auxN++;
-        for (unsigned i = 0; i < 20; i++) q[i] = (uint8_t)(r(0x64014 + (i & ~3u)) >> (24 - 8 * (i & 3)));
+        uint32_t &c = r(ddi() + 0x10); const unsigned n = c >> 20 & 31; uint8_t q[20], a[20] = {}; unsigned len = 1; auxN++;
+        for (unsigned i = 0; i < 20; i++) q[i] = (uint8_t)(r(ddi() + 0x14 + (i & ~3u)) >> (24 - 8 * (i & 3)));
         if (r(0x45504) & 0xb) fault(str("an AUX transfer while DC states are allowed (DC_STATE_EN %08x)", r(0x45504)));
-        const bool ear = (r(0x45444) & 1) && lit && sim().ns - litAt >= earMs * 1000000ull;
+        const bool ear = (r(0x45444) & ioOn()) && lit && sim().ns - litAt >= earMs * 1000000ull;
         c &= ~(1u << 31 | 1u << 30 | 1u << 28 | 1u << 25 | 31u << 20);
         if (!ear) { c |= 1u << 30 | 1u << 28; return; }                  // done, and timed out
         const unsigned cmd = q[0] >> 4, size = n > 3 ? q[3] + 1u : 0; const uint32_t at = (q[0] & 15u) << 16 | q[1] << 8 | q[2];
@@ -191,7 +204,7 @@ struct Hw {
         else if (cmd == 8 && (at != 0x100 || ((inPair = size > 1), true)) && (at != 0x102 || ((inOne = size > m->lanes), true))) for (unsigned i = 0; i < size; i++) dpcdWrite(at + i, q[4 + i]);
         else if ((cmd & 3) == 0) { if (size) i2cAt = q[4]; }             // I2C over AUX: the EDID's offset
         else if ((cmd & 3) == 1) { for (unsigned i = 0; i < size; i++) a[1 + i] = i2cAt < edid.size() ? edid[i2cAt] : 0xff, i2cAt++; len += size; }
-        for (unsigned i = 0; i < 20; i += 4) r(0x64014 + i) = (uint32_t)a[i] << 24 | a[i + 1] << 16 | a[i + 2] << 8 | a[i + 3];
+        for (unsigned i = 0; i < 20; i += 4) r(ddi() + 0x14 + i) = (uint32_t)a[i] << 24 | a[i + 1] << 16 | a[i + 2] << 8 | a[i + 3];
         c |= 1u << 30 | len << 20;
     }
 
@@ -215,7 +228,9 @@ struct Hw {
         look(o); if (in(o, 0x162600, 0x162700)) { r(o + 0x200) = v; return; }
         const uint32_t was = r(o); r(o) = v;
         const bool set = v & ~was & 1u << 31, clr = was & ~v & 1u << 31;
-        switch (o) {
+        if (ext() && o == 0x64000 && v >> 31) fault("port A is turned on, the picture leaves by another");
+        if (ext() && o == 0x64010) { r(o) = (v & ~(1u << 31 | 1u << 25)) | (v >> 31) << 30 | (v >> 31) << 28; return; }   // nobody on the panel's channel
+        switch (ext() && in(o, ddi(), ddi() + 0x100) ? o - ddi() + 0x64000 : o) {
         case 0x45400: case 0x45404: r(o) = (v & REQ) | (was & ~REQ); wells(); break;
         case 0x45440: case 0x45444: r(o) = (v & REQ) | (was & ~REQ); ioWells(0x45440, 0x45444); break;
         case 0x45450: case 0x45454: r(o) = (v & REQ) | (was & ~REQ); ioWells(0x45450, 0x45454); break;
@@ -254,12 +269,12 @@ struct Hw {
         case 0x64000:
             if (set) {
                 if (!portClock()) fault("the port is turned on without its clock");
-                if (!(r(0x45454) & 1)) fault("the port is turned on without its IO well");
+                if (!(r(0x45454) & ioOn())) fault("the port is turned on without its IO well");
                 if (!phyKept()) fault("the port is turned on with its PHY not set up");
-                later(500, [this] { if (portOn()) r(0x64000) &= ~(1u << 7); });
+                later(500, [this] { if (portOn()) r(ddi()) &= ~(1u << 7); });
             } else if (clr) {
-                if (running()) fault("the port is turned off with the transcoder on");
-                later(16, [this] { if (!portOn()) r(0x64000) |= 1u << 7; });
+                if (running() && !ext()) fault("the port is turned off with the transcoder on"); portOffs++;   // a monitor's link is trained again with the pipe running
+                later(16, [this] { if (!portOn()) r(ddi()) |= 1u << 7; });
             }
             r(o) = (v & ~(1u << 7)) | (was & 1u << 7); train(); break;
         case 0x60540: train(); break;
@@ -296,7 +311,7 @@ struct Hw {
             { 0x42000, 0x42004 }, { 0x42080, 0x42084 }, { 0x420c0, 0x420c4 }, { 0x4421c, 0x44220 }, { 0x44300, 0x44308 }, { 0x4438c, 0x44390 }, { 0x44400, 0x44410 }, { 0x44fe8, 0x44fec },
             { 0x45000, 0x4500c }, { 0x45130, 0x45148 }, { 0x45270, 0x45274 }, { 0x45400, 0x45410 }, { 0x45440, 0x45448 }, { 0x45450, 0x45458 }, { 0x45504, 0x45508 }, { 0x45520, 0x45524 },
             { 0x46000, 0x46018 }, { 0x46070, 0x46074 }, { 0x46140, 0x46144 }, { 0x46430, 0x46438 }, { 0x46520, 0x46550 }, { 0x49000, 0x49060 }, { 0x4a400, 0x4a490 },
-            { 0x51000, 0x51008 }, { 0x60000, 0x60060 }, { 0x6007c, 0x60080 }, { 0x60400, 0x60440 }, { 0x60540, 0x60548 }, { 0x60800, 0x60870 }, { 0x60900, 0x60904 }, { 0x64000, 0x64028 }, { 0x64100, 0x64104 }, { 0x64c00, 0x64c04 },
+            { 0x51000, 0x51008 }, { 0x60000, 0x60060 }, { 0x6007c, 0x60080 }, { 0x60400, 0x60440 }, { 0x60540, 0x60548 }, { 0x60800, 0x60870 }, { 0x60900, 0x60904 }, { 0x64000, 0x64028 }, { 0x64100, 0x64104 }, { 0x64300, 0x64328 }, { 0x64400, 0x64428 }, { 0x64500, 0x64528 }, { 0x44470, 0x44474 }, { 0xc4000, 0xc4004 }, { 0x64c00, 0x64c04 },
             { 0x68170, 0x68198 }, { 0x68270, 0x68284 }, { 0x6fa88, 0x6fa8c }, { 0x70000, 0x70060 }, { 0x70080, 0x7008c }, { 0x700ac, 0x700b0 }, { 0x70140, 0x70180 }, { 0x70180, 0x701d0 }, { 0x70240, 0x70280 }, { 0x70280, 0x70284 },
             { 0x71008, 0x7100c }, { 0x72008, 0x7200c }, { 0x73008, 0x7300c }, { 0x78000, 0x78008 }, { 0x80000, 0x90000 }, { 0xc2000, 0xc2004 }, { 0xc2020, 0xc2024 }, { 0xc6200, 0xc6208 }, { 0xc7200, 0xc7210 }, { 0xc8250, 0xc825c }, { 0xc8350, 0xc835c },
             { 0x101000, 0x101040 }, { 0x138124, 0x138130 }, { 0x162000, 0x162c00 }, { 0x164280, 0x164294 },
@@ -319,7 +334,7 @@ struct Hw {
         m = &mm; bar = b; R = (uint32_t *)b;
         for (auto &x : m->regs) { if (x.first == 1) lat[0] = x.second; else if (x.first == 2) lat[1] = x.second; else if (x.first == 3) sagv = x.second; else r(x.first) = x.second; }
         if (pwm != 0xc8250) for (uint32_t o : { 0u, 4u, 8u }) { r(pwm + o) = r(0xc8250 + o); r(0xc8250 + o) = 0; }
-        if (dsc) r(0x78004) = 1u << 31;
+        port = r(0x60400) >> 27 & 15; if (dsc) r(0x78004) = 1u << 31;
         for (uint32_t o = 0; o < 0x200000; o += 4) if (r(o)) fw[o] = r(o);
         cfgWant[0] = r(cfg(pll(), 0)); cfgWant[1] = r(cfg(pll(), 1));
         dpcd = m->dpcd; dpcd[0x160] = dsc; caps(); ownLight(true); dpcd[0x600] = 1; lit = ratesRead = true; litAt = 0; cr = eq = true; frameAt = sim().ns; train();

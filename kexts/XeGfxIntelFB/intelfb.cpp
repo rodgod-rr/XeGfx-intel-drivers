@@ -99,8 +99,9 @@ extern "C" kern_return_t _stop(kmod_info_t *ki, void *d)  { return KERN_SUCCESS;
 
 // The panel's EDID over the eDP AUX channel (AUX A, display version 14 layout), which the firmware left powered for
 // its own modeset. Without it macOS sees "Unknown Display" and none of the panel's overrides (name, HiDPI sizes) apply.
-#define XIFB_AUX_CTL  0x64010
-#define XIFB_AUX_DATA 0x64014
+static uint32_t gAux = 0x64010;                                      // another port's for a monitor (xifb_ext.h); the data follow it
+#define XIFB_AUX_CTL  gAux
+#define XIFB_AUX_DATA (gAux + 4)
 static volatile uint32_t *gRegs;
 static uint32_t xr(uint32_t o) { return gRegs[o / 4]; }
 static void xw(uint32_t o, uint32_t v) { gRegs[o / 4] = v; }
@@ -192,6 +193,7 @@ static bool xifbReadEdid(uint8_t *edid, int *len)
 #include "xifb_vbt.h"
 #include "xifb_wm.h"
 #include "xifb_why.h"
+#include "xifb_ext.h"
 #include "xifb_auxbl.h"
 #include "xifb_blkeep.h"
 #include "xifb_mux.h"
@@ -892,7 +894,7 @@ private:
     // transcoder A must be running DisplayPort SST (TRANS_DDI_FUNC_CTL mode 2) to a sink that reports PSR
     bool psrProbe() {
         const uint32_t f = rd(0x60400);
-        if (!(f & (1u << 31)) || ((f >> 24) & 7) != 2) { fPsrErr = 1; return false; }
+        if (!(f & (1u << 31)) || ((f >> 24) & 7) != 2 || fExt.port) { fPsrErr = 1; return false; }   // a monitor has no use for it
         uint8_t v = 0, c = 0, d = 0, l = 0;
         if (!xifbDpcd(0x070, &v, false) || !xifbDpcd(0x071, &c, false) || !xifbDpcd(0x002, &d, false)) { fPsrErr = 2; return false; }
         if (!xifbDpcd(0x2009, &l, false)) l = 0;                   // DP_SYNCHRONIZATION_LATENCY_IN_SINK
@@ -1009,10 +1011,13 @@ private:
     static uint32_t pllCfg1(unsigned i) { return i ? 0x164290 : 0x164288; }
     // the link as the firmware set it up in the panel; only while no other GPU can have changed it
     XifbPnlBl fPnlBl = {}; uint32_t fPnlBlN = 0;
-    void panelRead() {
+    void linkRead() {
         static const uint16_t dp[11] = { 0x100, 0x101, 0x107, 0x108, 0x115, 0x103, 0x104, 0x105, 0x106, 0x002, 0x00e };
         for (unsigned i = 0; i < 11; i++) { fPnlDpcd[i] = 0; xifbDpcd(dp[i], &fPnlDpcd[i], false); }
         fPnlRev = 0; xifbDpcd(0x000, &fPnlRev, false);
+    }
+    void panelRead() {
+        linkRead();
         if (fMuxOn) { MuxAux a; xifbMuxSinkRead(a, fMuxSink); }
         if (!fPanelCount && !fPnlBl.valid) {
             MuxAux a; xifbPnlBlSave(a, fPnlBl); uint8_t c[2] = {}; a.get(0x701, &c[0]); a.get(0x702, &c[1]);
@@ -1202,15 +1207,79 @@ private:
         if (anew) linkAnew(); else linkAsBefore();
         // TPS1 on the port, then the port buffer (intel_ddi_prepare_link_retrain)
         wr(0x60540, (s.tp & ~(7u << 8)) | (1u << 31));
-        wr(0x64000, s.ddi | (1u << 31)); IODelay(600);
-        if (!waitReg(0x64000, 1u << 7, 0, 10)) XIFBLOG("panel: port buffer still idle (%08x)", rd(0x64000));
+        wr(fDdi, s.ddi | (1u << 31)); IODelay(600);
+        if (!waitReg(fDdi, 1u << 7, 0, 10)) XIFBLOG("panel: port buffer still idle (%08x)", rd(fDdi));
         return linkTrain();
+    }
+    // --- a monitor on DisplayPort (xifb_ext.h); boot-arg xeintelfbext=0: the port is not looked at, as before ---
+    XifbExt fExt; uint32_t fDdi = 0x64000, fExtLogs = 0; uint8_t fExtDsc = 0; thread_call_t fExtCall = nullptr;
+    // in start(), before the EDID is read. The AUX channel follows the port the firmware chose
+    void extFind() {
+        int on = 1; PE_parse_boot_argn("xeintelfbext", &on, sizeof on);
+        const unsigned port = psrCapable() ? xifbDpPort(rd(0x60400)) : 0;
+        if (!on || port < 2) return;
+        // the channel's power well. The Type-C ones need more than a request (i915 icl_tc_phy_aux_power_well_enable): only as the firmware left them
+        const unsigned at = 2 * (port - 1);
+        if (!(rd(0x45444) >> at & 1) && port < 4) { wr(0x45444, rd(0x45444) | 2u << at); waitReg(0x45444, 1u << at, 1u << at, 10); }
+        if (!(rd(0x45444) >> at & 1)) { XIFBLOG("monitor: DisplayPort on port %u, its AUX channel has no power (%08x)", port, rd(0x45444)); return; }
+        gAux = xifbAuxOf(port);
+        uint8_t rev = 0, down = 0, sinks = 0;
+        if (!xifbDpcd(0x000, &rev, false) || !rev) { XIFBLOG("monitor: DisplayPort on port %u, AUX %05x gives no answer", port, gAux); return; }
+        xifbDpcd(0x005, &down, false); xifbDpcd(0x200, &sinks, false); xifbDpcd(0x160, &fExtDsc, false);
+        fExt.port = port; fExt.branch = down & 1; fDdi = xifbDdiOf(port); linkRead(); fPnl.tp = rd(0x60540) & ~(1u << 30); fPnl.ddi = rd(fDdi);
+        XIFBLOG("monitor: DisplayPort on port %u%s, AUX %05x, rev %02x, rate %02x lanes %02x, sinks %02x, compressed %02x, hot plug %d (%08x %08x), func %08x ddi %08x tp %08x", port,
+                fExt.branch ? " through a converter" : "", gAux, rev, fPnlDpcd[0], fPnlDpcd[1], sinks, fExtDsc, xifbHpdLive(port, rd(0x44470), rd(0xc4000)), rd(0x44470), rd(0xc4000), rd(0x60400), fPnl.ddi, rd(0x60540));
+    }
+    void extArm() { uint64_t dl; clock_interval_to_deadline(2000, kMillisecondScale, &dl); thread_call_enter_delayed(fExtCall, dl); }
+    void extStart() {
+        if (!fExt.port || !(fPnlDpcd[1] & 0x1f)) return;
+        fExtCall = thread_call_allocate(&XeGfxIntelFramebuffer::extFire, this); if (fExtCall) extArm();
+    }
+    static void extFire(thread_call_param_t p, thread_call_param_t) {
+        XeGfxIntelFramebuffer *me = (XeGfxIntelFramebuffer *)p;
+        // also while the display sleeps, which leaves a monitor's pipe running: behind a converter nothing later tells that it was away
+        if (me->fPwrState > 0) {
+            IOLockLock(me->fPowerLock);
+            if (me->fPwrState > 0 && (me->rd(XIFB_TRANSCONF) >> 30) == 3 && !(me->rd(0x45504) & 0xb)) me->extLook();
+            IOLockUnlock(me->fPowerLock);
+        }
+        me->extArm();
+    }
+    uint32_t extState() {                                            // DPCD 202-204: two lanes, two lanes, aligned
+        uint8_t st[3] = {}; for (unsigned i = 0; i < 3; i++) xifbDpcd(0x202 + i, &st[i], false);
+        return st[0] | st[1] << 8 | (uint32_t)st[2] << 16;
+    }
+    bool extOk(uint32_t st) const {
+        for (unsigned l = 0; l < (fPnlDpcd[1] & 0x1f); l++) if ((st >> 4 * l & 7) != 7) return false;
+        return st >> 16 & 1;
+    }
+    void extLook() {
+        uint8_t rev = 0, sinks = 0; const bool answers = xifbDpcd(0x000, &rev, false) && rev && (!fExt.branch || xifbDpcd(0x200, &sinks, false)), room = fExtLogs < 200;
+        const uint32_t st = answers ? extState() : 0;
+        const XifbExt::Do what = fExt.look(answers, sinks & 0x3f, extOk(st), st);
+        const bool say = room && what != XifbExt::NOTHING && fExt.tries <= 5; if (say) fExtLogs++;   // a monitor that never trains is told of five times
+        if (what == XifbExt::WENT && say) XIFBLOG("monitor: %s (hot plug %08x %08x)", answers ? "none behind the converter" : "no answer", rd(0x44470), rd(0xc4000));
+        if (what == XifbExt::BACK && say) XIFBLOG("monitor: it answers again, its link still stands");
+        if (what != XifbExt::TRAIN) return;
+        // i915 intel_ddi_prepare_link_retrain(): port and pattern off, then from the start with the pipe running and the port still chosen
+        // in 60400h. Error correction (FEC, 60540h bit 30) goes off last and comes back last, and only for a compressed picture, which
+        // needs it: the firmware turns it on for others too, and the monitor has forgotten both without power
+        const uint64_t t0 = mach_absolute_time(); const int was = fPanelErr; fPanelErr = 0; const uint32_t fec = 1u << 30;
+        fPnl.tp |= rd(0x60540) & fec; portOff(); fPnl.tp &= ~fec; wr(0x60540, rd(0x60540) & ~fec);
+        uint8_t b = fDsc; xifbDpcd(0x120, &b, true); if (fDsc) xifbDpcd(0x160, &fExtDsc, true);
+        bool ok = sinkTrain(false); if (!ok) { portOff(); fPanelErr = 0; ok = sinkTrain(true); }
+        const uint32_t tp = (fPnl.tp & ~(7u << 8)) | (1u << 31) | (3u << 8);
+        wr(0x60540, tp); b = 0; xifbDpcd(0x102, &b, true); if (fDsc) wr(0x60540, tp | fec);
+        fExt.done(ok, extState());
+        if (say) XIFBLOG("monitor: its link was down (try %u, lanes %06x): trained again %s in %u ms (err %d, lanes %02x %02x align %02x, sinks %02x, hot plug %08x %08x, ddi %08x)", fExt.tries, st, ok ? "ok" : "FAILED",
+                         msSince(t0), fPanelErr, fPanelSt[0], fPanelSt[1], fPanelSt[2], sinks, rd(0x44470), rd(0xc4000), rd(fDdi));
+        fPanelErr = was;
     }
     // port buffer and training pattern off, wait for the buffer to go idle (intel_disable_ddi_buf)
     void portOff() {
         const XifbPanel &s = fPnl;
-        wr(0x64000, s.ddi & ~(1u << 31)); wr(0x60540, s.tp & ~((1u << 31) | (7u << 8)));
-        if (!waitReg(0x64000, 1u << 7, 1u << 7, 10)) XIFBLOG("panel: port buffer not idle (%08x)", rd(0x64000));
+        wr(fDdi, s.ddi & ~(1u << 31)); wr(0x60540, s.tp & ~((1u << 31) | (7u << 8)));
+        if (!waitReg(fDdi, 1u << 7, 1u << 7, 10)) XIFBLOG("panel: port buffer not idle (%08x)", rd(fDdi));
     }
     // panel power off (intel_pps_off): power, reset, forced VDD and backlight enable all off; wait for "off, idle"
     void ppsOff() {
@@ -2060,7 +2129,7 @@ private:
         // self refresh and variable refresh own the vertical total when the firmware left them on
         const bool busy = ((rd(XIFB_VRR_CTL) | rd(XIFB_PSR_CTL) | rd(XIFB_PSR2_CTL)) & (1u << 31)) != 0;
         static const uint16_t rates[] = { 90, 60, 48 };
-        for (unsigned i = 0; range && !busy && i < sizeof rates / sizeof rates[0] && fRates < XIFB_MAX_RATES; i++) {
+        for (unsigned i = 0; range && !busy && !fExt.branch && i < sizeof rates / sizeof rates[0] && fRates < XIFB_MAX_RATES; i++) {
             const uint32_t line = fT[NVK5_T_HTOT] * rates[i];
             const uint32_t vt = (uint32_t)(((uint64_t)fT[NVK5_T_PCLK] + line / 2) / line);
             if (rates[i] < lo || rates[i] > hi || vt > 8192 || vt < fRate[0].vtot + fRate[0].vtot / 20) continue;
@@ -2827,14 +2896,14 @@ public:
             if (!PE_parse_boot_argn("-xeintelfbnoedid", &off, sizeof off))
                 if (IOMemoryMap *m = pci->mapDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0)) {
                     gRegs = fR = (volatile uint32_t *)m->getVirtualAddress();
-                    wmLatency();
+                    wmLatency(); extFind();
                     if (xifbReadEdid(fEdid, &fEdidLen)) {
                         xifbSizeMm(fEdid, fEdidLen, &fMmW, &fMmH);
-                        setProperty("built-in-edid", fEdid, (unsigned)fEdidLen);   // for the other GPU's driver of a laptop with a display mux
+                        if (!fExt.port) setProperty("built-in-edid", fEdid, (unsigned)fEdidLen);   // for the other GPU's driver of a laptop with a display mux
                         XIFBLOG("EDID %d B, maker %02x%02x product %02x%02x, %ux%u mm", fEdidLen, fEdid[8], fEdid[9], fEdid[11],
                                 fEdid[10], fMmW, fMmH);
                     }
-                    else { fEdidLen = 0; XIFBLOG("EDID: AUX A read failed, the display stays unnamed"); }
+                    else { fEdidLen = 0; XIFBLOG("EDID: read failed over AUX %05x, the display stays unnamed", gAux); }
                     XifbStamp s0, s1; uint32_t meas = xifbMeasureHz(&s0, &s1);
                     bool dtd = false;
                     uint32_t t[NVK5_TIMING_WORDS] = {};
@@ -3176,6 +3245,7 @@ void XeGfxIntelFramebuffer::powerStart()
     sysctl_register_oid(&sysctl__debug_xefb_colour_sets); sysctl_register_oid(&sysctl__debug_xefb_colour_flags); sysctl_register_oid(&sysctl__debug_xefb_colour_us);
     uint32_t v = 0;
     if (PE_parse_boot_argn("xeintelfbpower", &v, sizeof v) && v) { const IOReturn e = powerSet(v); XIFBLOG("power: xeintelfbpower=%x gives 0x%x", v, e); }
+    extStart();
     // after xeintelfbpower, before IOFramebuffer::open() asks for the connection interrupt
     uint32_t mux = 0;
     if (PE_parse_boot_argn("xegfxmux", &mux, sizeof mux) && mux == 1) {

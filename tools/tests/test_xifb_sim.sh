@@ -1,5 +1,5 @@
 #!/bin/bash
-# The whole of XeGfxIntelFB, run as an ordinary program on seven simulated laptops (display 12 and 13, with their own registers and
+# The whole of XeGfxIntelFB, run as an ordinary program on seven simulated laptops and a small PC (display 12 and 13, with their own registers and
 # panels), through what macOS does with it: start, cursor and flips, every mode, brightness, the panel off and on, display sleep, a
 # sleep that keeps the power, a dark wake, S3 with the power cut. After each step there must be a picture on the panel, nothing the
 # hardware forbids, and the settings as before. Then bugs we had are put back one by one, and each must be noticed.
@@ -49,6 +49,10 @@ for m in g15 xps9320 lat7430 legion46a6 aspire46a6 lat3450 yoga46a6; do
     # what a panel may hold the driver to once it was off (60): one at a time, then together
     for o in entry pair table tps4; do go $m panel +$o=1; done; go $m sleep $ALL +table=1 +tps4=1; go $m s3 $ALL +entry=1 +pair=1 +onewrite=1
     go $m sleep $ALL +dsc=1                                              # a firmware that compresses the picture: the panel is never turned off
+done
+# a small PC with a monitor on DisplayPort, on each of its ports (issue 42): switched off and on, one that answers in standby, a compressed picture
+for m in nuc-usbc nuc-minidp nuc-hdmi; do
+    for c in start modes monitor "monitor +standby=1" "monitor +dsc=1" "monitor +onewrite=1" sleep end "start xeintelfbext=0" "modes xeintelfbext=0" "sleep $ALL"; do go $m $c; done
 done
 # this project's own laptop, as it runs: self refresh, DC6, DC9, 4K scaled down
 G=$P=0x3d019
@@ -114,6 +118,15 @@ slot; plant clock-not-given 's/d\.maxPixelClock = frameClock\(\)/d.maxPixelClock
 slot; plant clock-no-limit 's/return off > nominal \/ 200 \? nominal : /return /' g15 clock $C +fast=8000 +lost=1 &
 slot; plant vblank-first-frame 's/second = alone \&\& !rest/second = rest/' g15 vblank $V &
 slot; plant vblank-film 's/frame \* \(2 \* idle - 1\)/frame/' g15 vblank $V &
+slot; plant ext-aux-a 's/gAux = xifbAuxOf\(port\);//' nuc-usbc monitor &                                                                      # 42
+slot; plant ext-no-watch 's/if \(fExtCall\) extArm\(\);//' nuc-usbc monitor &                                                                 # 42
+slot; plant ext-port-a 's/fDdi = xifbDdiOf\(port\);//' nuc-minidp monitor +standby=1 &                                                          # 42
+slot; plant ext-converter 's/if \(ok \&\& !\(away \&\& branch\)\)/if (ok)/' nuc-hdmi monitor &                                                  # 42
+slot; plant ext-awake-only 's/if \(me->fPwrState > 0( \&\&|\))/if (me->fPwrState == 2\1/' nuc-hdmi monitor &                                     # 42
+slot; plant ext-fec-left 's/fPnl\.tp \&= ~fec; wr\(0x60540, rd\(0x60540\) \& ~fec\);//' nuc-usbc monitor &                                       # 42
+slot; plant ext-fec-missing 's/if \(fDsc\) wr\(0x60540, tp \| fec\);//' nuc-usbc monitor +dsc=1 &                                                # 42
+slot; plant ext-port-cleared 's/^( +)portOff\(\); fPnl\.tp|fPnl\.tp \|= rd\(0x60540\) \& fec; portOff\(\);/wr(0x60400, rd(0x60400) \& ~(15u << 27)); portOff();/' nuc-usbc monitor &   # 42: its owner's first try
+slot; plant ext-hammer 's/pause = 4;/pause = 0;/' nuc-usbc monitor &                                                                      # 42
 slot; plant impatient 's/ \? 300 : 800;/ ? 300 : 300;/' g15 sleep $ALL +slow=700 &
 wait
 ls "$T"/p.*.bad > /dev/null 2>&1 && bad=$((bad + 1))

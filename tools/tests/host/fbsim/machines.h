@@ -26,6 +26,15 @@ inline std::vector<std::pair<uint32_t, uint32_t>> fwRegs(unsigned w, unsigned h,
     { 0x7027c, 0x07ff0000 }, { 0x7003c, 0xb1038c02 }, { 0x44404, 0xfff9fffe }, { 0x4440c, 0x00060001 }, { 0x162100, 0x80005f29 }, { 0x46430, 0x20008000 }, { 0x45000, 0x10 }, { 0x45130, 0x04000000 }
 #define FW12 { 0x45400, 0x55 }, { 0x45404, 0xff }, { 0x42000, 0x8f800000 }, { 0x45008, 0xc060c000 }, { 0x44fe8, 0xc060c000 }, { 0x7003c, 0xb1038c02 }, { 0x46434, 0x56 }, { 0x162100, 0x80005f24 }
 
+// Issue 42: a NUC 11 with a 4K monitor on each of its three ports, one at a time. The port registers, the wells and the hot plug bits are from
+// its owner; clocks and watermarks worked out. The port's own PLL and PHY are not in the model
+#define NUC(NAME, PORT, HPD, DPCD5) { NAME, 0x9a49, 12, 3840, 2160, 4000, 2222, 533280000, 4, "AOC", 0x2703, 596, 335, 48, 144, \
+          fwRegs(3840, 2160, 4000, 2222, 533280000, 4, 540000, { FW12, { 0x46000, 0x00380458 }, { 0x46070, 0xc000001d }, { 0x51004, 0x40000000 }, { 0x46010, 0 }, { 0x164280, 0x01e16c00 }, \
+            { 0x60400, 0x82110106 | (PORT) << 27 }, { 0x60540, 0xc0040300 }, { 0x46140, (uint32_t)(PORT) << 28 }, { 0x64000, 0x80 }, { 0x64000 + 0x100 * ((PORT) - 1), 0x80000006 }, HPD, \
+            { 0x45440, 0 }, { 0x45444, 3u << 2 * ((PORT) - 1) }, { 0x45450, 0 }, { 0x45454, 3u << 2 * ((PORT) - 1) }, { 0xc7200, 0 }, { 0xc7204, 0 }, { 0xc7208, 0 }, { 0xc8250, 0 }, \
+            { 0x70008, 0xc0000024 }, { 0x70180, 0x84000008 }, { 0x7027c, 0x07ff0400 }, { 0x45270, 0x3c }, { 0x70028, 0xa0f }, { 0x70240, 0x80010041 }, { 0x70244, 0x00010041 }, { 0x70248, 0x4007 }, \
+            { 1, 0x21212103 }, { 2, 0x93653021 }, { 3, 20 } }), \
+          { { 0, 0x12 }, { 1, 0x14 }, { 2, 0xc4 }, { 5, DPCD5 }, { 7, 0x80 }, { 0xe, 0 }, { 0x100, 0x14 }, { 0x101, 0x84 }, { 0x107, 0 }, { 0x108, 1 }, { 0x115, 0 }, { 0x120, 1 }, { 0x200, 0x41 } }, 0, false }
 inline const std::vector<Machine> &machines() {
     static const std::vector<Machine> v = {
         { "g15", 0xa78b, 12, 1920, 1080, 2080, 1144, 285550000, 4, "LGD", 0x0738, 344, 194, 48, 120,           // Dell G15 5530
@@ -70,6 +79,9 @@ inline const std::vector<Machine> &machines() {
             { 0x70240, 0x80004011 }, { 0x70244, 0x00004011 }, { 0x70248, 0x00004011 }, { 0x70258, 0x8000c031 }, { 0xc720c, 0x01f40001 }, { 0xc8254, 19200 }, { 0xc8258, 6000 },
             { 1, 0x66533603 }, { 2, 0x00009393 }, { 3, 35 } }),
           { { 0, 0x12 }, { 1, 0x0a }, { 2, 0xc2 }, { 7, 0x40 }, { 0xe, 0x80 }, { 0x100, 0x0a }, { 0x101, 0x82 }, { 0x107, 0x80 }, { 0x108, 1 }, { 0x115, 0 } }, 0, false },
+        NUC("nuc-usbc", 4, (std::pair<uint32_t, uint32_t>{ 0x44470, 1u << 16 }), 0),
+        NUC("nuc-minidp", 5, (std::pair<uint32_t, uint32_t>{ 0xc4000, 1u << 25 }), 0),
+        NUC("nuc-hdmi", 6, (std::pair<uint32_t, uint32_t>{ 0xc4000, 1u << 26 }), 1),
     };
     return v;
 }
