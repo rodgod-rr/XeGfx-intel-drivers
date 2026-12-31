@@ -1,15 +1,18 @@
 // xg_srcdraw.h - which draws read a window at another size (<wtl>). Included by NVMTLObjects.m; the copies are xg_srctile.h.
 //
 // What makes a linear window slow on a UHD is one thing: a sample that falls between two rows. 3840x2160 drawn point for point takes 3.0 ms, moved by
-// half a point sideways 3.1, by a hundredth of a point down 12.5, two rows shorter 11.5; a tiled image 2.6 to 2.9 in every case. So the draw's
+// half a point sideways 3.1, by a hundredth of a point down 12.5, two rows shorter 11.5; a tiled image 2.6 to 2.9 in every case. And only when the
+// rows are a multiple of 1024 bytes apart, as if two neighbours took each other's place in the sampler's cache: at 1600 rows 3584 points wide 7.7 ms a
+// frame, 3648 3.4, 3824 3.4, 3840 7.4; the copy brings those to 5.0 when the window changes in every frame, and would make the others slower. So the draw's
 // vertices are read, as they are when it is recorded: Core Animation has written them by then, and a wrong guess only costs time.
-#define XG_SRC_MIN 500000   // points of a window worth a copy
+#define XG_SRC_MIN 1500000   // points of a window worth a copy: 1536x900 is even, 2048x1100 gains a tenth, 2560x1440 a third
+#define XG_SRC_ROW 1024
 static void nvmtl_src_slot(NVMTLRenderCommandEncoder *e, NVMTLTexture *nt, NSUInteger i) {   // bound at fragment index i
     if (i >= 16) return;
     e->_srcCand &= (uint16_t)~(1u << i);
     if (i != 3 && i != 4) return;   // the images of Core Animation's shaders
     NVMTLTexture *r = nt->_parent ?: nt; if (!r->_surf || !r->_hostImg) return;
-    nvk_image *ti = [nt nvi]; if (!ti->linear || ti->bpp != 4 || (uint64_t)ti->w * ti->h < XG_SRC_MIN || ti->mips > 1 || ti->layers > 1 || ti->mtl_type != 2 || nt->_tbView || nt->_stex) return;
+    nvk_image *ti = [nt nvi]; if (!ti->linear || ti->bpp != 4 || (uint64_t)ti->w * ti->h < XG_SRC_MIN || ![r nvi]->lin_pitch || [r nvi]->lin_pitch % XG_SRC_ROW || ti->mips > 1 || ti->layers > 1 || ti->mtl_type != 2 || nt->_tbView || nt->_stex) return;
     if (nt == r ? [nt nvsampleview] != ti->view : (nt->_fmt != r->_fmt || nt->_swzView || r->_swzView || nt->_baseLevel || nt->_baseSlice || nt.textureType != r.textureType)) return;
     if ((e->_target && (e->_target->_parent ?: e->_target) == r) || !nvmtl_vk_src_on() || [e->_cb->_surfDirty containsObject:r]) return;
     e->_srcTex[i] = nt; e->_srcCand |= (uint16_t)(1u << i);
