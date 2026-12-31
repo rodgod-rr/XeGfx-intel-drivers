@@ -24,7 +24,12 @@
 #include "gt/intel_gt_pm.h"
 #include "gt/intel_gt_requests.h"
 #include "gt/intel_gtt.h"
+#include "gt/intel_llc.h"
+#include "gt/intel_rc6.h"
 #include "gt/intel_reset.h"
+#include "gt/intel_rps.h"
+#include "gt/uc/abi/guc_errors_abi.h"
+#include "gt/uc/intel_guc_reg.h"
 #include "gt/uc/intel_uc.h"
 #include "i915_drv.h"
 #include "i915_irq.h"
@@ -49,6 +54,7 @@ static int xg_exec_closed;
 static struct task_struct *xg_pm_owner;	/* the thread taking the GPU down or up passes both gates */
 static bool xg_pm_is_down;
 static bool xg_pm_gone;	/* the registers did not answer after a sleep: nothing here can bring it back */
+static bool xg_pm_left;	/* the Mac went to sleep with the GPU on: the way up looks whether it still is */
 
 struct xg_pte_save {
 	u64 start;	/* first page of the range */
@@ -60,7 +66,7 @@ static unsigned int xg_pte_ranges;
 static u64 xg_pte_pages;
 
 static struct {
-	unsigned int downs, ups, refused, lost, wedged, revived, unrevived;
+	unsigned int downs, ups, refused, lost, wedged, revived, unrevived, cut, uncut;
 	int err;
 	unsigned int down_ms, up_ms, alive_ms, ranges, changed;
 	unsigned long long pages;
@@ -123,14 +129,20 @@ xg_exec_leave(void)
 }
 
 static void
-xg_gates_open(void)
+xg_rpm_open(void)
 {
 	WRITE_ONCE(xg_pm_owner, NULL);
 	if (atomic_read(&xg_rpm_users) < 0)
 		atomic_sub(XG_RPM_DOWN, &xg_rpm_users);
-	WRITE_ONCE(xg_exec_closed, 0);
 	smp_mb();
 	wake_up_all(&xg_pm_wq);
+}
+
+static void
+xg_gates_open(void)
+{
+	WRITE_ONCE(xg_exec_closed, 0);
+	xg_rpm_open();
 }
 
 /* --- the GGTT entries in use --- */
@@ -152,9 +164,24 @@ xg_ggtt_forget(void)
 	xg_pte_pages = 0;
 }
 
-/* every range somebody has reserved: i915's own, the console, the frames on screen, and the top (firmware, cursor) */
+/* a GPU that does not finish may have somebody waiting for it with this lock held: not for good */
+static bool
+xg_ggtt_try(struct i915_ggtt *ggtt)
+{
+	unsigned int i;
+
+	for (i = 0; i < 50; i++) {
+		if (mutex_trylock(&ggtt->vm.mutex))
+			return (true);
+		usleep_range(2000, 3000);
+	}
+	return (false);
+}
+
+/* every range somebody has reserved: i915's own, the console, the frames on screen, and the top (firmware, cursor).
+ * quiet: the GPU has nothing left to do, so nobody holds the lock for long */
 static int
-xg_ggtt_save(struct i915_ggtt *ggtt)
+xg_ggtt_save(struct i915_ggtt *ggtt, bool quiet)
 {
 	struct drm_mm_node *node;
 	unsigned int r = 0, ranges = 0;
@@ -162,7 +189,10 @@ xg_ggtt_save(struct i915_ggtt *ggtt)
 	int err = 0;
 
 	xg_ggtt_forget();
-	mutex_lock(&ggtt->vm.mutex);
+	if (quiet)
+		mutex_lock(&ggtt->vm.mutex);
+	else if (!xg_ggtt_try(ggtt))
+		return (-EBUSY);
 	drm_mm_for_each_node(node, &ggtt->vm.mm) {
 		ranges++;
 		pages += node->size / I915_GTT_PAGE_SIZE;
@@ -177,7 +207,12 @@ xg_ggtt_save(struct i915_ggtt *ggtt)
 		return (-ENOMEM);
 	}
 	/* a range is only added or taken with a runtime reference, and there is none now but ours */
-	mutex_lock(&ggtt->vm.mutex);
+	if (quiet)
+		mutex_lock(&ggtt->vm.mutex);
+	else if (!xg_ggtt_try(ggtt)) {
+		xg_ggtt_forget();
+		return (-EBUSY);
+	}
 	drm_mm_for_each_node(node, &ggtt->vm.mm) {
 		const u64 n = node->size / I915_GTT_PAGE_SIZE;
 
@@ -200,14 +235,13 @@ xg_ggtt_save(struct i915_ggtt *ggtt)
 	return (0);
 }
 
-/* the number of ranges that had changed; 0 leaves every entry alone */
+/* the number of ranges that had changed, written back or only counted. The caller holds the lock */
 static unsigned int
-xg_ggtt_restore(struct i915_ggtt *ggtt)
+xg_ggtt_walk(struct i915_ggtt *ggtt, bool write)
 {
 	unsigned int r, changed = 0;
 	u64 at = 0, i;
 
-	mutex_lock(&ggtt->vm.mutex);
 	for (r = 0; r < xg_pte_ranges; at += xg_pte_range[r].n, r++) {
 		u64 __iomem *p = xg_gsm(ggtt) + xg_pte_range[r].start;
 		const u64 n = xg_pte_range[r].n;
@@ -215,11 +249,24 @@ xg_ggtt_restore(struct i915_ggtt *ggtt)
 		if (!n || (readq(&p[0]) == xg_pte[at] && readq(&p[n / 2]) == xg_pte[at + n / 2] &&
 		    readq(&p[n - 1]) == xg_pte[at + n - 1]))
 			continue;
+		changed++;
+		if (!write)
+			continue;
 		for (i = 0; i < n; i++)
 			writeq(xg_pte[at + i], &p[i]);
 		(void)readq(&p[n - 1]);
-		changed++;
 	}
+	return (changed);
+}
+
+/* the number of ranges that had changed; 0 leaves every entry alone */
+static unsigned int
+xg_ggtt_restore(struct i915_ggtt *ggtt)
+{
+	unsigned int changed;
+
+	mutex_lock(&ggtt->vm.mutex);
+	changed = xg_ggtt_walk(ggtt, true);
 	mutex_unlock(&ggtt->vm.mutex);
 	return (changed);
 }
@@ -254,7 +301,8 @@ xg_pm_quiet(struct drm_i915_private *i915)
 		usleep_range(500, 1000);
 	}
 	/* i915_gem_suspend() gives up on the GPU after half a second and cancels everybody's work: wait longer here, and
-	 * leave the GPU running, as it was before this file existed, if something still will not finish */
+	 * leave the GPU running if something still will not finish. Most laptops keep its power, and then nobody loses
+	 * anything; the way up looks whether this one did (xg_pm_after_left) */
 	for_each_gt(gt, i915, id)
 		if (intel_gt_wait_for_idle(gt, XG_IDLE_WAIT))
 			return (-ETIME);
@@ -342,7 +390,7 @@ xg_i915_pm_suspend(int reset)
 		goto refuse;
 	}
 	WRITE_ONCE(xg_pm_owner, current);
-	if ((err = xg_ggtt_save(to_gt(i915)->ggtt)) != 0) {
+	if ((err = xg_ggtt_save(to_gt(i915)->ggtt, true)) != 0) {
 		for_each_gt(gt, i915, id)
 			intel_gt_bind_context_set_ready(gt);
 		goto refuse;
@@ -358,13 +406,19 @@ xg_i915_pm_suspend(int reset)
 		intel_uncore_suspend(gt->uncore);
 	WRITE_ONCE(xg_pm_owner, NULL);
 	xg_pm_is_down = true;
+	xg_pm_left = false;
 	xg_pm_st.downs++;
 	xg_pm_st.ranges = xg_pte_ranges;
 	xg_pm_st.pages = xg_pte_pages;
 	xg_pm_st.down_ms = (unsigned int)ktime_ms_delta(ktime_get(), t0);
 	goto out;
 refuse:
-	xg_gates_open();
+	/* what holds it may still end, so its references pass; new submissions wait for the way up, which every caller asks
+	 * for: the power may go now (S3), and then nothing sent before the GPU is set up again would be answered */
+	WRITE_ONCE(xg_exec_closed, 1);
+	xg_rpm_open();
+	xg_pm_left = true;
+	(void)xg_ggtt_save(to_gt(i915)->ggtt, false);
 	xg_pm_st.refused++;
 	printf("xegfx: sleep: the GPU stays up (%d)\n", err);
 out:
@@ -394,6 +448,137 @@ xg_pm_alive(struct drm_i915_private *i915)
 	return (false);
 }
 
+/* the Mac goes to sleep and nobody takes the GPU down (debug.xegfx_pm=0): the way up still looks after it */
+void
+xg_i915_pm_leave(void)
+{
+	mutex_lock(&xg_pm_lock);
+	xg_pm_left = true;
+	mutex_unlock(&xg_pm_lock);
+}
+
+/* let everybody go on to an error instead of waiting for good */
+static void
+xg_pm_lose(struct drm_i915_private *i915)
+{
+	struct intel_gt *gt;
+	unsigned int id;
+
+	printf("xegfx: sleep: the GPU does not answer after the sleep\n");
+	for_each_gt(gt, i915, id)
+		set_bit(I915_WEDGED, &gt->reset.flags);
+	xg_pm_gone = true;
+	xg_pm_st.lost++;
+}
+
+/* Did the GPU lose its power with i915 believing it up? Its firmware is gone then, and interrupts are off. Both are looked
+ * at more than once, as the interrupt handler turns them off for a moment. The caller keeps resets away, which load the
+ * firmware again; one that failed before the caller came counts as well */
+static bool
+xg_pm_was_cut(struct drm_i915_private *i915)
+{
+	void __iomem *regs = intel_uncore_regs(&i915->uncore);
+	bool irqs = GRAPHICS_VER_FULL(i915) >= IP_VER(12, 10);	/* those have another register for it */
+	bool fw = true;
+	struct intel_gt *gt;
+	unsigned int id, i;
+
+	for (i = 0; i < 20 && !irqs; i++) {
+		irqs = (raw_reg_read(regs, GEN11_GFX_MSTR_IRQ) & GEN11_MASTER_IRQ) != 0;
+		if (!irqs)
+			usleep_range(200, 400);
+	}
+	for_each_gt(gt, i915, id) {
+		bool ready = !intel_uc_uses_guc_submission(&gt->uc);
+
+		for (i = 0; i < 5 && !ready; i++) {
+			ready = REG_FIELD_GET(GS_UKERNEL_MASK, intel_uncore_read(gt->uncore, GUC_STATUS)) ==
+			    INTEL_GUC_LOAD_STATUS_READY;
+			if (!ready)
+				usleep_range(1000, 2000);
+		}
+		fw = fw && ready && !intel_gt_is_wedged(gt);
+	}
+	if (irqs && fw)
+		return (false);
+	printf("xegfx: sleep: the GPU was left on and lost its power (interrupts %s, firmware %s): it is set up again\n",
+	    irqs ? "on" : "off", fw ? "there" : "gone");
+	return (true);
+}
+
+/*
+ * The way up of a GPU that was left on. S3 cuts its power all the same, and i915's own reset does not repair that: it loads
+ * the firmware but leaves the interrupts off, so no answer is ever seen and every try to start it again fails (issue 64).
+ * This sets up what a reset takes for granted, as the ordinary way up does, and then resets it as intel_gt_handle_error()
+ * does but with nobody to blame: what was running starts again instead of ending in an error.
+ */
+static int
+xg_pm_after_left(struct drm_i915_private *i915, struct pci_dev *pdev)
+{
+	struct i915_ggtt *ggtt = to_gt(i915)->ggtt;
+	struct intel_gt *gt;
+	intel_wakeref_t wf = intel_runtime_pm_get(&i915->runtime_pm);
+	unsigned int id;
+	ktime_t t0 = ktime_get();
+	bool cut;
+	int err = 0;
+
+	for_each_gt(gt, i915, id)
+		while (test_and_set_bit(I915_RESET_BACKOFF, &gt->reset.flags))
+			wait_event(gt->reset.queue, !test_bit(I915_RESET_BACKOFF, &gt->reset.flags));
+	cut = xg_pm_was_cut(i915);
+	if (!cut)
+		goto done;
+	xg_pm_st.cut++;
+	synchronize_rcu_expedited();
+	pci_set_master(pdev);
+	for_each_gt(gt, i915, id) {
+		synchronize_srcu_expedited(&gt->reset.backoff_srcu);
+		intel_uncore_suspend(gt->uncore);	/* who holds it awake is kept, and gets it back in the next line */
+		intel_gt_resume_early(gt);
+	}
+	/* the copy is of a GPU at work, so a few ranges may have changed in order: only a table that is gone is written */
+	xg_pm_st.changed = 0;
+	if (xg_pte_ranges && xg_ggtt_try(ggtt)) {
+		if (xg_ggtt_walk(ggtt, false) * 2 > xg_pte_ranges)
+			xg_pm_st.changed = xg_ggtt_walk(ggtt, true);
+		mutex_unlock(&ggtt->vm.mutex);
+	}
+	for_each_gt(gt, i915, id)
+		setup_private_pat(gt);
+	ggtt->invalidate(ggtt);
+	intel_irq_suspend(i915);
+	intel_irq_resume(i915);
+	xg_vblank_resume();
+	intel_clock_gating_init(i915);
+	for_each_gt(gt, i915, id) {
+		intel_gt_reset(gt, 0, "power lost in a sleep");
+		if (intel_gt_is_wedged(gt)) {
+			err = -EIO;
+			continue;
+		}
+		/* a reset keeps these, a power cut does not */
+		intel_uncore_forcewake_get(gt->uncore, FORCEWAKE_ALL);
+		intel_rc6_sanitize(&gt->rc6);
+		intel_rps_enable(&gt->rps);
+		intel_llc_enable(&gt->llc);
+		intel_rc6_enable(&gt->rc6);
+		intel_uncore_forcewake_put(gt->uncore, FORCEWAKE_ALL);
+	}
+	if (err)
+		xg_pm_st.uncut++;
+	printf("xegfx: sleep: the GPU that was left on is set up again in %u ms, %u of %u GGTT ranges written back, result %d\n",
+	    (unsigned int)ktime_ms_delta(ktime_get(), t0), xg_pm_st.changed, xg_pte_ranges, err);
+done:
+	for_each_gt(gt, i915, id) {
+		clear_bit_unlock(I915_RESET_BACKOFF, &gt->reset.flags);
+		smp_mb__after_atomic();
+		wake_up_all(&gt->reset.queue);
+	}
+	intel_runtime_pm_put(&i915->runtime_pm, wf);
+	return (err);
+}
+
 int
 xg_i915_pm_resume(void)
 {
@@ -408,17 +593,30 @@ xg_i915_pm_resume(void)
 	if ((i915 = xg_pm_i915(&pdev)) == NULL)
 		return (-ENODEV);
 	mutex_lock(&xg_pm_lock);
-	if (!xg_pm_is_down)
+	if (!xg_pm_is_down) {
+		if (!xg_pm_left)
+			goto out;
+		if (!xg_pm_gone) {
+			if (xg_pm_alive(i915)) {
+				err = xg_pm_after_left(i915, pdev);
+			} else {
+				xg_pm_lose(i915);
+				err = -ENXIO;
+			}
+			if (err)
+				xg_pm_st.err = err;
+		}
+		xg_pm_left = false;
+		xg_ggtt_forget();
+		xg_gates_open();
+		if (err == -EIO)
+			xg_revive_kick();
 		goto out;
+	}
 	WRITE_ONCE(xg_pm_owner, current);
 	ggtt = to_gt(i915)->ggtt;
 	if (!xg_pm_alive(i915)) {
-		/* let everybody go on to an error instead of waiting for good */
-		printf("xegfx: sleep: the GPU does not answer after the sleep\n");
-		for_each_gt(gt, i915, id)
-			set_bit(I915_WEDGED, &gt->reset.flags);
-		xg_pm_gone = true;
-		xg_pm_st.lost++;
+		xg_pm_lose(i915);
 		err = -ENXIO;
 		goto up;
 	}
@@ -564,6 +762,39 @@ xg_i915_wedge(void)
 	return (0);
 }
 
+/* for a test while awake: what S3 does to a GPU that was left on. The work in it stays; xg_i915_pm_resume() follows */
+int
+xg_i915_pm_cut(void)
+{
+	struct drm_i915_private *i915;
+	struct pci_dev *pdev;
+	struct intel_gt *gt;
+	intel_wakeref_t wf;
+	unsigned int id;
+	int err = 0;
+
+	if ((i915 = xg_pm_i915(&pdev)) == NULL)
+		return (-ENODEV);
+	mutex_lock(&xg_pm_lock);
+	if (xg_pm_is_down || xg_pm_gone) {
+		err = -EBUSY;
+		goto out;
+	}
+	WRITE_ONCE(xg_exec_closed, 1);
+	xg_pm_left = true;
+	(void)xg_ggtt_save(to_gt(i915)->ggtt, false);
+	intel_irq_suspend(i915);
+	wf = intel_runtime_pm_get(&i915->runtime_pm);
+	for_each_gt(gt, i915, id)
+		if (intel_gt_reset_all_engines(gt) || intel_reset_guc(gt))
+			err = -EIO;
+	intel_runtime_pm_put(&i915->runtime_pm, wf);
+out:
+	mutex_unlock(&xg_pm_lock);
+	pci_dev_put(pdev);
+	return (err);
+}
+
 int
 xg_i915_pm_down(void)
 {
@@ -574,8 +805,8 @@ int
 xg_i915_pm_info(char *buf, unsigned long len)
 {
 	return (snprintf(buf, len, "%s | downs %u ups %u refused %u lost %u wedged %u last %d | down %u ms up %u ms answered %u ms | "
-	    "ggtt ranges %u pages %llu written back %u | users %d in exec %d | given up: back %u not back %u",
+	    "ggtt ranges %u pages %llu written back %u | users %d in exec %d | given up: back %u not back %u | power lost while on %u not back %u",
 	    READ_ONCE(xg_pm_is_down) ? "down" : "up", xg_pm_st.downs, xg_pm_st.ups, xg_pm_st.refused, xg_pm_st.lost, xg_pm_st.wedged,
 	    xg_pm_st.err, xg_pm_st.down_ms, xg_pm_st.up_ms, xg_pm_st.alive_ms, xg_pm_st.ranges, xg_pm_st.pages, xg_pm_st.changed,
-	    atomic_read(&xg_rpm_users), atomic_read(&xg_exec_in), xg_pm_st.revived, xg_pm_st.unrevived));
+	    atomic_read(&xg_rpm_users), atomic_read(&xg_exec_in), xg_pm_st.revived, xg_pm_st.unrevived, xg_pm_st.cut, xg_pm_st.uncut));
 }

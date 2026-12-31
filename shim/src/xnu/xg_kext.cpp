@@ -528,7 +528,9 @@ XeGfxPower::setPowerState(unsigned long state, IOService *)
 	IOPCIDevice *gpu = OSDynamicCast(IOPCIDevice, getProvider());
 
 	if (state == 0) {
-		if (gPmOn > 0 && xg_i915_pm_suspend(0) == 0 && gPmOn == 2 && xgD3Down(gpu, XG_D3_GPU, XG_D3_SCREEN))
+		if (gPmOn <= 0)
+			xg_i915_pm_leave();
+		else if (xg_i915_pm_suspend(0) == 0 && gPmOn == 2 && xgD3Down(gpu, XG_D3_GPU, XG_D3_SCREEN))
 			IOLog("XeGfx: sleep: the GPU and the display are down, PCI function to D3\n");
 	} else {
 		xgD3Up(gpu, XG_D3_GPU);
@@ -1339,7 +1341,8 @@ xegfx_pm_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 }
 /* the whole way down and up while awake: 1 as in a sleep that keeps the GPU's state, 2 with the GPU reset in between, as
  * in one that cuts its power. The desktop stands still for the time it takes. 3 gives the GPU up, as i915 does after a reset
- * that failed: WindowServer and the apps lose it, and it should be back by itself (debug.xegfx_revive). */
+ * that failed: WindowServer and the apps lose it, and it should be back by itself (debug.xegfx_revive). 4 is a GPU that was
+ * left on in a sleep that cut its power: set up again with its work in place, so nobody should lose anything. */
 static int
 xegfx_pm_test_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
@@ -1348,18 +1351,18 @@ xegfx_pm_test_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 
 	if (err || !req->newptr)
 		return err;
-	if (v < 1 || v > 3 || gRunning || gStage < 7)
+	if (v < 1 || v > 4 || gRunning || gStage < 7)
 		return EINVAL;
 	xg_td_in in(XG_TD_MUST);
 	if (xg_i915_pm_down())
 		return EBUSY;
 	if (v == 3)
 		return xg_i915_wedge() ? EIO : 0;
-	int rc = xg_i915_pm_suspend(v == 2);
-	if (rc == 0) {
-		IOSleep(100);
-		rc = xg_i915_pm_resume();
-	}
+	int rc = v == 4 ? xg_i915_pm_cut() : xg_i915_pm_suspend(v == 2);
+	IOSleep(100);
+	int up = xg_i915_pm_resume();	/* always: after a refusal too the submissions wait for it */
+	if (rc == 0)
+		rc = up;
 	last = rc ? rc : v;
 	return rc ? EIO : 0;
 }
@@ -1374,7 +1377,7 @@ xegfx_pm_info_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_pm, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, xegfx_pm_sysctl, "I",
     "1: the GPU is taken down before a sleep and brought up after it; 2: its PCI function also goes to D3; 0: neither (default 1; boot-arg xegfxpm)");
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_pm_test, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, xegfx_pm_test_sysctl, "I",
-    "test while awake: the GPU down and up, 1 with its state kept, 2 with a reset in between; 3: give it up, ends the session");
+    "test while awake: the GPU down and up, 1 with its state kept, 2 with a reset in between; 3: give it up, ends the session; 4: its power lost while on");
 SYSCTL_INT(_debug, OID_AUTO, xegfx_revive, CTLFLAG_RW | CTLFLAG_LOCKED, &xg_revive_max, 0,
     "times in ten minutes a GPU that i915 gave up on is started again (0 = never)");
 SYSCTL_PROC(_debug, OID_AUTO, xegfx_pm_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, nullptr, 0, xegfx_pm_info_sysctl, "A",

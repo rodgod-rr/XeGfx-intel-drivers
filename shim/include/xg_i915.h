@@ -70,9 +70,12 @@ struct xg_i915_stress {
 int xg_i915_stress(struct xg_i915_stress *st, int seconds);
 /* the GPU down before a system sleep and up after it, as Linux does it (xkpi/src/i915/xg_i915_pm.c). suspend: 0, or a
  * negative errno with the GPU left running (still busy after 5 s); reset 1 also resets the whole GPU, for a test while
- * awake. resume does nothing when the GPU is not down. Thread context, both sleep */
+ * awake. resume follows in both cases: new submissions wait for it, and a GPU that was left on and lost its power (S3) is
+ * set up again. leave: nobody took it down. cut: does to it what S3 does, for a test. Thread context, all sleep */
 int xg_i915_pm_suspend(int reset);
 int xg_i915_pm_resume(void);
+void xg_i915_pm_leave(void);
+int xg_i915_pm_cut(void);
 int xg_i915_pm_down(void);
 int xg_i915_pm_info(char *buf, unsigned long len);
 /* a GPU that i915 gave up on after a failed reset is started again when somebody asks for it: at most this many times in ten
