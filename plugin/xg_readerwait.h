@@ -21,6 +21,13 @@
 // late is forgiven (nvmtl_rw_slow: twice the limit, 15.5 ms at 60 Hz) follow from the limit. In a
 // 3840x2160 desktop one window in ten took over 6 ms, so the app was waiting by itself nearly all the time. NVMTL_READER_LATE=<us>
 // for one process, 0 the fixed 6 ms.
+//
+// Safari's pages (2147483648 in xe-live's second number, off by default; NVMTL_PAGE_LAYERS=0|1 for one process). WebKit's GPU process draws each
+// piece of a page ("WebKit LayerBacking") and flushes it, and every flush waited here: 60 to 120 ms in a row when a page with a video
+// changes size. The same rules hold, with two differences:
+//  - "scheduled" is asked for on the caller's own stack: WebKit itself flushing a piece it is about to hand over goes on; anybody else
+//    (WebCore reading pixels back, CoreGraphics changing to the CPU) waits (nvmtl_rw_page_asked).
+//  - an update is many small pieces, so not their number is bounded but the GPU time they should still take together (nvmtl_rw_room).
 #ifndef XG_READERWAIT_H
 #define XG_READERWAIT_H
 #include <notify.h>
@@ -39,9 +46,9 @@
 #endif
 #define NVMTL_RW_MAX_NS   (30ull * 1000 * 1000)    // the reader's bound per command buffer
 #define NVMTL_RW_SUM_NS   (28ull * 1000 * 1000)    // what one forgiven window and those behind it may add up to
-@interface NVMTLCommandBuffer () { @public NSMutableArray *_rwReads; uint64_t _rwLeftAt, _rwAt; uint32_t _rwId, _rwAsked; BOOL _rwLeaves; } @end
+@interface NVMTLCommandBuffer () { @public NSMutableArray *_rwReads; uint64_t _rwLeftAt, _rwAt; uint32_t _rwId, _rwAsked; BOOL _rwLeaves, _rwPage; } @end
 @interface NVMTLTexture () { @public uint32_t _rwSeen; int8_t _rwLayer; } @end
-static _Atomic unsigned gRwOut, gRwLeft; static _Atomic uint64_t gRwLateUntil;
+static _Atomic unsigned gRwOut, gRwLeft, gRwPieceUs; static _Atomic uint64_t gRwLateUntil, gRwLandAt;   // <wtl/> gRwPieceUs: GPU time of a piece of a page, on average
 static uint64_t nvmtl_rw_now(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 static int nvmtl_rw_ws(void) { static int ws = -1; if (ws < 0) ws = getprogname() && !strcmp(getprogname(), "WindowServer"); return ws; }
 static int nvmtl_rw_key(void) {
@@ -156,25 +163,40 @@ static BOOL nvmtl_rw_told(void) {   // does the compositor wait? Asked four time
     }
     const uint64_t s = atomic_load(&state); return s && (s > now || now - s < NVMTL_RW_FRESH_NS);
 }
+static BOOL nvmtl_rw_webkit(void) { static int on = -1; if (on < 0) { const char *p = getprogname(); on = p && (!strcmp(p, "com.apple.WebKit.GPU") || getenv("NVMTL_PAGE_LAYERS")); } return on; }
+static BOOL nvmtl_rw_pages(void) {
+    static int env = -2; if (env == -2) { const char *e = getenv("NVMTL_PAGE_LAYERS"); env = e && (*e == '0' || *e == '1') ? *e - '0' : -1; }
+    return env >= 0 ? env : (nvmtl_xe_opt() & 2147483648u) != 0;
+}
 static BOOL nvmtl_rw_layer(NVMTLTexture *r) {
     if (!r->_surf || !r->_hostImg) return NO;
-    if (!r->_rwLayer) { CFTypeRef n = IOSurfaceCopyValue(r->_surf, kIOSurfaceName); r->_rwLayer = n && CFGetTypeID(n) == CFStringGetTypeID() && CFEqual(n, CFSTR("CA Whippet Drawable")) ? 1 : 2; if (n) CFRelease(n); }
-    return r->_rwLayer == 1;
+    if (!r->_rwLayer) { CFTypeRef n = IOSurfaceCopyValue(r->_surf, kIOSurfaceName); const BOOL s = n && CFGetTypeID(n) == CFStringGetTypeID();
+        r->_rwLayer = s && CFEqual(n, CFSTR("CA Whippet Drawable")) ? 1 : s && nvmtl_rw_webkit() && CFEqual(n, CFSTR("WebKit LayerBacking")) ? 3 : 2; if (n) CFRelease(n); }
+    return r->_rwLayer == 1 || (r->_rwLayer == 3 && nvmtl_rw_pages());
+}
+// How many pieces of a page may be on their way: as many as the GPU should finish within the limit, by what one took on average. At least
+// one, and eight at most.
+static unsigned nvmtl_rw_room(uint64_t limit, unsigned piece_us) {
+    const uint64_t l = (limit ? limit : NVMTL_RW_LATE_NS) / 1000, n = piece_us ? l / piece_us : 2;
+    return n < 1 ? 1 : n > 8 ? 8 : (unsigned)n;
 }
 static BOOL nvmtl_busy_marks_on(void);   // NVMTLEventSync.m
 static BOOL nvmtl_rw_leave(NVMTLCommandBuffer *cb) {   // at commit, before the last part is sealed
     const int key = nvmtl_rw_ws() ? 0 : nvmtl_rw_key();
     if (!key || !nvmtl_busy_marks_on() || cb->_parts.count || !cb->_surfDirty.count || cb->_presentations.count || cb->_present || cb->_scheduleAfterPublish) return NO;
-    for (NVMTLTexture *t in cb->_surfDirty) if (!nvmtl_rw_layer(t->_parent ? t->_parent : t)) return NO;
+    BOOL page = NO;   // <wtl/>
+    for (NVMTLTexture *t in cb->_surfDirty) { NVMTLTexture *r = t->_parent ? t->_parent : t; if (!nvmtl_rw_layer(r)) return NO; if (r->_rwLayer == 3) page = YES; }
+    cb->_rwPage = page;
     const uint64_t now = cb->_rwAt = nvmtl_rw_now();
     static _Atomic unsigned why[3];   // waited for: the compositor said nothing, a late window, enough on their way
     if (key < 2) {
-        const int w = !nvmtl_rw_told() ? 0 : now < atomic_load(&gRwLateUntil) ? 1 : atomic_load(&gRwOut) >= nvmtl_rw_most(atomic_load(&gRwLateNs)) ? 2 : -1;
+        const int w = !nvmtl_rw_told() ? 0 : now < atomic_load(&gRwLateUntil) ? 1 : atomic_load(&gRwOut) >= (page ? nvmtl_rw_room(atomic_load(&gRwLateNs), atomic_load(&gRwPieceUs)) : nvmtl_rw_most(atomic_load(&gRwLateNs))) ? 2 : -1;
         if (w >= 0) { atomic_fetch_add(&why[w], 1); return NO; }
     }
     atomic_fetch_add(&gRwOut, 1); cb->_rwLeftAt = now; cb->_rwLeaves = YES;
     const unsigned n = atomic_fetch_add(&gRwLeft, 1) + 1;
-    if (n == 1 || n % NVMTL_RW_TELL == 0) nvlog_every("reader-waits: %u window updates handed over without waiting; waited for: %u nobody waits, %u after a late one, %u enough on their way", n, atomic_load(&why[0]), atomic_load(&why[1]), atomic_load(&why[2]));
+    if (page && (n == 1 || n % 2000 == 0)) nvlog_raw("reader-waits: %u pieces of pages handed over without waiting (%u us each); waited for: %u nobody waits, %u after a late one, %u enough on their way", n, atomic_load(&gRwPieceUs), atomic_load(&why[0]), atomic_load(&why[1]), atomic_load(&why[2]));
+    else if (n == 1 || n % NVMTL_RW_TELL == 0) nvlog_every("reader-waits: %u window updates handed over without waiting; waited for: %u nobody waits, %u after a late one, %u enough on their way", n, atomic_load(&why[0]), atomic_load(&why[1]), atomic_load(&why[2]));
     return YES;
 }
 // What a return address on the stack of a "scheduled" wait says: 1 the layer goes to the compositor, or its old drawable is let go;
@@ -188,6 +210,22 @@ static int nvmtl_rw_who(const void *p) {
     atomic_store(&e[h].at, NULL); atomic_store(&e[h].who, (int8_t)w); atomic_store(&e[h].at, p);
     return w;
 }
+// The first frame on the stack that is not the drawing machinery's: is it WebKit itself? Its flush of a piece it hands over is a tail call,
+// so CoreGraphics need not show. WebCore's own readers (pixels, snapshots, video) are another image. An address is looked up once.
+static BOOL nvmtl_rw_page_asked(void *const *b, int n) {
+    static struct { _Atomic(const void *) at; _Atomic int8_t who; } e[256];
+    for (int i = 1; i < n; i++) {
+        const unsigned h = (uint32_t)((uint32_t)((uintptr_t)b[i] >> 2) * 2654435761u) >> 24; int w = -1;
+        if (atomic_load(&e[h].at) == b[i]) { w = atomic_load(&e[h].who); if (atomic_load(&e[h].at) != b[i]) w = -1; }
+        if (w < 0) {
+            Dl_info d; const char *f = dladdr(b[i], &d) && d.dli_fname ? strrchr(d.dli_fname, '/') : NULL; f = f ? f + 1 : "";
+            w = !strcmp(f, "WebKit") ? 1 : !strcmp(f, "QuartzCore") || !strcmp(f, "libdispatch.dylib") || !strncmp(f, "NVMTLDriver", 11) ? 2 : 0;
+            atomic_store(&e[h].at, NULL); atomic_store(&e[h].who, (int8_t)w); atomic_store(&e[h].at, b[i]);
+        }
+        if (w != 2) return w == 1;
+    }
+    return NO;
+}
 // Someone waits for "scheduled" on a command buffer that was let go. CoreAnimation's worker asks once, right after its own commit; it
 // asks again on behalf of a caller this stack does not show, which may be a CPU read.
 static void nvmtl_rw_asked(NVMTLCommandBuffer *cb) {
@@ -195,7 +233,8 @@ static void nvmtl_rw_asked(NVMTLCommandBuffer *cb) {
     const BOOL first = cb->_rwAsked++ == 0;
     if (nvmtl_rw_key() == 3) return;
     void *b[40]; const int n = backtrace(b, 40);
-    for (int i = 1; i < n; i++) { const int w = nvmtl_rw_who(b[i]); if (w == 1 || (w == 2 && first)) return; }
+    if (cb->_rwPage) { if (first && nvmtl_rw_page_asked(b, n)) return; }   // <wtl/>
+    else for (int i = 1; i < n; i++) { const int w = nvmtl_rw_who(b[i]); if (w == 1 || (w == 2 && first)) return; }
     static _Atomic unsigned reads; const unsigned k = atomic_fetch_add(&reads, 1) + 1;
     if (k <= 2 || k % 5000 == 0) nvlog("reader-waits: %u times the GPU was waited for, a window may be read by the CPU", k);
     [cb waitUntilCompleted];
@@ -207,6 +246,10 @@ static void nvmtl_rw_landed(NVMTLCommandBuffer *cb) {
     const uint64_t took = now - cb->_rwAt, limit = atomic_load(&gRwLateNs); int k = atomic_load(&score);
     if (limit ? nvmtl_rw_slow(&k, took, limit) : took > NVMTL_RW_LATE_NS) atomic_store(&gRwLateUntil, now + NVMTL_RW_BACK_NS);
     atomic_store(&score, k);
+    if (cb->_rwPage) {   // <wtl> the GPU's own time for it: since it was committed, or since the one before it was done
+        const uint64_t was = atomic_exchange(&gRwLandAt, now), from = was > cb->_rwAt ? was : cb->_rwAt; const unsigned us = (unsigned)MIN((now > from ? now - from : 0) / 1000, 100000), a = atomic_load(&gRwPieceUs);
+        atomic_store(&gRwPieceUs, MAX(1u, a ? (a * 7 + us) / 8 : us));
+    }   // </wtl>
     cb->_rwAt = 0;
     if (cb->_rwLeftAt) { cb->_rwLeftAt = 0; atomic_fetch_sub(&gRwOut, 1); }
 }
