@@ -1157,6 +1157,24 @@ static int nvmtl_vk_initialize(void)
             }
         }
     }
+    // The Intel driver picks its own folder (the user cache, then HOME). The sandbox Chromium puts around its GPU process
+    // refuses both, so in Chrome and every Electron app the compiled shaders were never kept and each start compiled them
+    // again, a dropped frame or more at the first use of every effect. TemporaryItems comes first (NullMoth 1a173a85): in
+    // the rest of the temporary folder that sandbox lets a file be created but not opened again for writing, and Mesa's
+    // index is, so a cache there works for one start only.
+    if (nvmtl_vk_vendor() == 0x8086 && !getenv("MESA_SHADER_CACHE_DIR") && !getenv("XDG_CACHE_HOME") && !getenv("NVMTL_NO_MESA_CACHE_DIR")) {
+        char ucd[PATH_MAX]; const size_t n = confstr(_CS_DARWIN_USER_CACHE_DIR, ucd, sizeof ucd);
+        const char *home = getenv("HOME");
+        const BOOL kept = (n > 0 && n <= sizeof ucd && nvmtl_dir_writable([@(ucd) stringByAppendingPathComponent:@"mesa_shader_cache"])) ||
+                          (home && *home && nvmtl_dir_writable([@(home) stringByAppendingPathComponent:@".cache/mesa_shader_cache"]));
+        if (!kept) for (NSString *d in @[@"TemporaryItems/nvmtl-xe/mesa", @"nvmtl-xe/mesa"]) {
+            NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:d];
+            if (!nvmtl_dir_writable(dir)) continue;
+            xg_setenv("MESA_SHADER_CACHE_DIR", dir.fileSystemRepresentation, 1);
+            nvlog("vk: %s: the user cache is not writable here - Mesa shader disk cache at %s", getprogname(), dir.fileSystemRepresentation);
+            break;
+        }
+    }
     /* GCN 3/4 (Tonga, Fiji, Polaris) have a 16-bit ALU, but RADV reports shaderFloat16 there only with this option (one of
        its own driconf defaults). Without it every half-precision module is refused on those cards by nvmtl_spirv_ok,
        though RADV compiles them. GCN 1/2 have no 16-bit ALU and keep shaderFloat16 off: their half modules stay refused,
