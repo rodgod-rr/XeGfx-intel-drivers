@@ -1696,12 +1696,23 @@ static const unsigned kXePanelWaitMs = 1000;
 SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_queue_waits, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXePanelWaits, "times WindowServer waited for a surface still queued for the Intel panel");
 SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_queue_timeouts, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXePanelTimeouts, "of those, waits that ran out (1 s)");
 SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_xe_queue_us_max, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXePanelWaitMaxUs, 0, "longest of those waits, us (write 0 to reset)");
+// debug.xeaccel_iop_xe_drain / boot-arg xegfxdrain=1: a queue that stays full is emptied by one (xe_drain.h). gXeNext is the last frame
+// queued, kept with a reference until its turn comes; `s` is null when it carries more than one picture (planes, colour). gXePanelLock.
+#include "xe_drain.h"
+static int gXeDrainOn;
+static struct { unsigned seq; const void *pipe; IOSurface *s; uint64_t t; } gXeNext;
+static SInt64 gCntXeDrain, gCntXeDrainTry, gCntXeDrainFull, gCntXeDrainRedo;
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_xe_drain, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeDrainOn, 0, "1 = when the Intel panel's queue stays full, show its newest frame and skip one; 0 (default) = never (boot-arg xegfxdrain=1)");
+SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_drained, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gCntXeDrain, "frames skipped to empty the queue");
+SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_drain_tries, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gCntXeDrainTry, "times it was tried");
+SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_drain_full, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gCntXeDrainFull, "frames shown with the next one already waiting for 3 ms (counted with the key on)");
+SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_drain_redo, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gCntXeDrainRedo, "frames shown early that had left the panel by their turn, and were shown again");
 static IOLock *nvXePanelLock(void)
 {
     if (!gXePanelLock) { IOLock *l = IOLockAlloc(); if (l && !OSCompareAndSwapPtr(nullptr, l, (void *volatile *)&gXePanelLock)) IOLockFree(l); }
     return gXePanelLock;
 }
-static void nvXePanelQueued(const void *pipe, const void *txn, unsigned sid)
+static void nvXePanelQueued(const void *pipe, const void *txn, unsigned sid, IOSurface *plain)
 {
     IOLock *l = nvXePanelLock();
     if (!l || !sid) return;
@@ -1710,19 +1721,37 @@ static void nvXePanelQueued(const void *pipe, const void *txn, unsigned sid)
     for (unsigned i = 0; i < 16; i++) { if (!gXePanelQ[i].seq) { k = i; break; } if (gXePanelQ[i].seq < gXePanelQ[k].seq) k = i; }
     if (!++gXePanelSeq) gXePanelSeq = 1;
     gXePanelQ[k].seq = gXePanelSeq; gXePanelQ[k].sid = sid; gXePanelQ[k].pipe = pipe; gXePanelQ[k].txn = txn;
+    IOSurface *const old = gXeNext.s; const bool on = gXeDrainOn == 1;
+    if (on && plain) ((OSObject *)plain)->retain();
+    gXeNext.seq = on ? gXePanelSeq : 0; gXeNext.pipe = pipe; gXeNext.s = on ? plain : nullptr; gXeNext.t = mach_absolute_time();
+    if (on) IOLockWakeup(l, &gXeNext, true);
     IOLockUnlock(l);
+    if (old) ((OSObject *)old)->release();
+}
+// The one frame queued after `turn`, when it is the only one: how long it has waited (ns), and it (retained) when asked for and usable.
+static uint64_t nvXeDrainNext(const void *pipe, unsigned turn, IOSurface **s, unsigned *seq)
+{
+    unsigned n = 0;
+    if (!turn || gXeNext.seq <= turn || gXeNext.pipe != pipe) return 0;
+    for (unsigned i = 0; i < 16; i++) if (gXePanelQ[i].seq > turn && gXePanelQ[i].pipe == pipe) n++;
+    if (n != 1) return 0;
+    if (s && gXeNext.s) { *s = gXeNext.s; ((OSObject *)*s)->retain(); *seq = gXeNext.seq; }
+    uint64_t ns = 0; absolutetime_to_nanoseconds(mach_absolute_time() - gXeNext.t, &ns);
+    return ns ? ns : 1;
 }
 // txn's turn: the frames of its pipe queued before it are over, shown or not. Returns its place in the list, 0 if none.
 static unsigned nvXePanelTurn(const void *pipe, const void *txn)
 {
     IOLock *l = nvXePanelLock();
     if (!l || !txn) return 0;
-    unsigned seq = 0; bool woke = false;
+    unsigned seq = 0; bool woke = false; IOSurface *old = nullptr;
     IOLockLock(l);
     for (unsigned i = 0; i < 16; i++) if (gXePanelQ[i].seq && gXePanelQ[i].pipe == pipe && gXePanelQ[i].txn == txn && gXePanelQ[i].seq > seq) seq = gXePanelQ[i].seq;
     if (seq) for (unsigned i = 0; i < 16; i++) if (gXePanelQ[i].seq && gXePanelQ[i].pipe == pipe && gXePanelQ[i].seq < seq) { gXePanelQ[i].seq = 0; woke = true; }
+    if (seq && gXeNext.seq <= seq) { old = gXeNext.s; gXeNext.s = nullptr; gXeNext.seq = 0; }
     if (woke) IOLockWakeup(l, gXePanelQ, false);
     IOLockUnlock(l);
+    if (old) ((OSObject *)old)->release();
     return seq;
 }
 static void nvXePanelDone(unsigned seq)
@@ -1765,7 +1794,11 @@ IOReturn NVDisplayPipe::submitTransaction(IOAccelDisplayPipeTransaction2 *txn)
 {
     const IOReturn r = IOAccelDisplayPipe::submitTransaction(txn);
     IOSurface *s = txn ? txn->getPlaneIOSurface(0, 0) : nullptr;
-    if (s) nvXePanelQueued(this, txn, s->getSurfaceID());
+    if (s) {
+        bool plain = !((unsigned)txn->getTransactionDirtyBits() & 0x6e0u);   // the colour stages (nvXeColour) change with their own frame
+        for (unsigned pl = 1; pl < 3; pl++) if (txn->getPlaneIOSurface(pl, 0) || txn->getPlaneResource(pl, 0)) plain = false;
+        nvXePanelQueued(this, txn, s->getSurfaceID(), plain ? s : nullptr);
+    }
     return r;
 }
 static bool nvXeSwapBusy(const void *pipe);
@@ -2013,6 +2046,9 @@ static int gIopXeFlip = 1;   // on by default since 032xeflip passed (19/12); bo
 static void nvXeVblSysctls(void)
 {
     { int v = 0; if (PE_parse_boot_argn("xegfxflippause", &v, sizeof v)) gXeFlipPauseOn = v != 0; }
+    { int v = 0; if (PE_parse_boot_argn("xegfxdrain", &v, sizeof v)) gXeDrainOn = v == 1; }
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_drain); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_drained); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_drain_tries);
+    sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_drain_full); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_drain_redo);
     sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_flip_pause); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_flip_pauses); sysctl_register_oid(&sysctl__debug_xeaccel_iop_xe_flip_pause_late);
     { int off = 0; if (PE_parse_boot_argn("-xegfxnoflip", &off, sizeof off)) { gIopXeFlip = 0; ALOG("iop: -xegfxnoflip: Intel panel frames are copied"); } }
     sysctl_register_oid(&sysctl__debug_xeaccel_iop_vblsync);   sysctl_register_oid(&sysctl__debug_xeaccel_iop_copy_us);
@@ -2500,12 +2536,73 @@ static bool nvXeFlipPause(IOService *fb, unsigned h)
     if (late) OSAddAtomic64(1, &gCntXeFlipPauseLate);
     return live;
 }
+static bool nvXeSurfDone(unsigned id, uint32_t us);
+struct NVXeDrainHw {
+    volatile uint32_t *dsl; const void *pipe; unsigned turn; IOSurface *s; unsigned seq;
+    unsigned line() { return *dsl & 0xfffff; }
+    uint64_t ns() { uint64_t t; absolutetime_to_nanoseconds(mach_absolute_time(), &t); return t; }
+    bool next(uint32_t us)
+    {
+        uint64_t dl; clock_interval_to_deadline(us, kMicrosecondScale, &dl);
+        IOLockLock(gXePanelLock);
+        while (!nvXeDrainNext(pipe, turn, &s, &seq) && mach_absolute_time() < dl) IOLockSleepDeadline(gXePanelLock, &gXeNext, dl, THREAD_UNINT);
+        IOLockUnlock(gXePanelLock);
+        return s != nullptr;
+    }
+    bool ready(uint32_t us) { return nvXeSurfDone((unsigned)s->getSurfaceID(), us); }
+};
+static XeDrain gXeDrain;            // the swap worker's
+static unsigned gXeAhead;           // place in the list of the frame on the panel before its turn; 0 = none. Worker, then performTransaction
+static uint64_t nvXeNowNs(void) { uint64_t ns; absolutetime_to_nanoseconds(mach_absolute_time(), &ns); return ns; }
+// Instead of the frame whose turn it is, the one after it: its place in the flip cache, -1 = the frame whose turn it is, as always.
+static int nvXeDrainArm(IOService *fb, unsigned w, unsigned h, unsigned lines, IOSurface *&s, unsigned &pitch)
+{
+    const int p = gIopVblPipe;
+    if (gXeDrainOn != 1 || !gXeSwap.turn || !gXePanelLock || p < 0 || !gXeMmio || gXeLinePipe != p || !xe_drain_due(gXeDrain, nvXeNowNs())) return -1;
+    volatile uint32_t *r = (volatile uint32_t *)gXeMmio->getVirtualAddress();
+    const uint32_t vt = r[(0x6000C + p * 0x1000) / 4];
+    if ((vt & 0xffff) + 1 != lines) return -1;
+    NVXeDrainHw hw = { &r[(0x70000 + p * 0x1000) / 4], gXeSwap.pipe, gXeSwap.turn, nullptr, 0 };
+    int k = -1;
+    OSAddAtomic64(1, &gCntXeDrainTry);
+    if (xe_drain_pick(hw, lines, (vt >> 16) + 1, gXeLineNs) && hw.s->getPixelFormat() == 0x42475241u && hw.s->getWidth() == w && hw.s->getHeight() == h) {
+        const unsigned np = (unsigned)hw.s->getBytesPerRow(); const bool x = nvXeTileIs(hw.s);
+        for (int i = 0; i < 8; i++) if (gXeFlipC[i].s == hw.s && gXeFlipC[i].pitch == np && gXeFlipC[i].h == h && i != gXeFlipFront) k = i;   // mapped before: no time for it here
+        if (k >= 0 && nvXeFlipArm(fb, gXeFlipC[k].off, np, x) == kIOReturnSuccess) { gXeFlipC[k].use = ++gXeFlipTick; s = gXeFlipC[k].s; pitch = np; gXeAhead = hw.seq; OSAddAtomic64(1, &gCntXeDrain); }
+        else k = -1;
+    }
+    if (hw.s) ((OSObject *)hw.s)->release();                // the cache holds the one on the panel
+    xe_drain_tried(gXeDrain, nvXeNowNs(), k >= 0);
+    return k;
+}
+static void nvXeDrainShown(void)
+{
+    if (gXeDrainOn != 1 || !gXePanelLock) { gXeDrain.streak = 0; return; }
+    IOLockLock(gXePanelLock);
+    const uint64_t ns = nvXeDrainNext(gXeSwap.pipe, gXeSwap.turn, nullptr, nullptr);
+    IOLockUnlock(gXePanelLock);
+    xe_drain_shown(gXeDrain, ns);
+    if (gXeDrain.streak) OSAddAtomic64(1, &gCntXeDrainFull);
+}
+// performTransaction, for the frame shown before its turn: is it still what the plane reads? Armed again to find out: refused while a mode
+// change or the display's sleep holds the plane, and then the frame goes the usual way (a copy the held plane does show).
+static bool nvXeDrainStill(IOService *fb, IOSurface *s, unsigned seq)
+{
+    const unsigned ahead = gXeAhead; gXeAhead = 0;
+    if (!ahead || ahead != seq) return false;
+    const int k = gXeFlipFront;
+    if (gIopXeFlip && gXeFlipOnPlane && k >= 0 && gXeFlipC[k].s == s && nvXeFlipLive(fb) &&
+        nvXeFlipArm(fb, gXeFlipC[k].off, gXeFlipC[k].pitch, nvXeTileIs(s)) == kIOReturnSuccess) return true;
+    OSAddAtomic64(1, &gCntXeDrainRedo);
+    return false;
+}
 // 0: on the panel; 1: not shown (the composite never finished, the panel keeps its picture); 2: copy it
 static int nvXeFlipFrame(void)
 {
     IOSurface *s = gXeSwap.s; IOService *fb = gXeSwap.fb;
-    const unsigned w = gXeSwap.w, h = gXeSwap.h, pitch = gXeSwap.pitch;
+    const unsigned w = gXeSwap.w, h = gXeSwap.h; unsigned pitch = gXeSwap.pitch;
     NVAccel *a = NVAccel::gAccel;
+    gXeAhead = 0;
     if (!gIopXeFlip || __atomic_load_n(&gXeFlipTestState, __ATOMIC_ACQUIRE) || !a) return 2;
     if (s->getPixelFormat() != 0x42475241u || (pitch & 63)) { OSAddAtomic64(1, &gCntXeFlipFallback); return 2; }
     struct NVRMVramRequest q;
@@ -2514,11 +2611,14 @@ static int nvXeFlipFrame(void)
     if (a->askFramebufferForScanout(&q, fb) != kIOReturnSuccess || w != q.width || h != q.height) { OSAddAtomic64(1, &gCntXeFlipFallback); return 2; }
     if (!nvXeSwapWaitGpu(s)) return 1;
     if (!nvAccelSurfCopyReady(s, gXeSwap.head)) return 1;
-    const int k = nvXeFlipEntry(s, h, pitch);
+    const unsigned lines = a->fPanelLines ? a->fPanelLines : h;
+    int k = nvXeDrainArm(fb, w, h, lines, s, pitch);
+    const bool ahead = k >= 0;
+    if (!ahead) k = nvXeFlipEntry(s, h, pitch);
     if (k < 0) { OSAddAtomic64(1, &gCntXeFlipFallback); return 2; }
     const uint64_t t0 = mach_absolute_time();
     const bool x = nvXeTileIs(s);
-    const IOReturn r = nvXeFlipArm(fb, gXeFlipC[k].off, pitch, x);
+    const IOReturn r = ahead ? kIOReturnSuccess : nvXeFlipArm(fb, gXeFlipC[k].off, pitch, x);
     if (r == kIOReturnBusy) { OSAddAtomic64(1, &gCntXeFlipBusy); OSAddAtomic64(1, &gCntXeFlipFallback); return 2; }
     if (r != kIOReturnSuccess) {
         OSAddAtomic64(1, &gCntXeFlipFallback);
@@ -2529,7 +2629,6 @@ static int nvXeFlipFrame(void)
     if (x) OSAddAtomic64(1, &gCntXeTileFlip); else nvXeTileShown(fb, s, h, pitch);
     if (gXeFlipFront != k) { gXeFlipPrev = gXeFlipFront; gXeFlipFront = k; }
     // the SURF write latches at the next vblank: sleep to it, then poll the live address briefly, then by the ms
-    const unsigned lines = a->fPanelLines ? a->fPanelLines : h;
     bool live = nvXeFlipPause(fb, lines);
     OSAddAtomic64(1, live || nvXeWaitVblank(a->fPCI, lines) ? &gCntIopVblHit : &gCntIopVblMiss);
     for (unsigned i = 0; !live && i < 100 && !(live = nvXeFlipLive(fb)); i++) IODelay(20);
@@ -2539,6 +2638,7 @@ static int nvXeFlipFrame(void)
     // not live after 50 ms: still armed, so this frame lands later; the next one finds the plane busy and copies
     if (!live) { OSAddAtomic64(1, &gCntXeFlipBusy); nvXeFlipLog("iop: xe flip: surface %u not live after %d us", (unsigned)s->getSurfaceID(), gXeFlipUs); }
     else gXeFlipPrev = -1;   // the frame before is no longer read by the plane
+    if (!ahead) nvXeDrainShown();
     const SInt64 n = OSAddAtomic64(1, &gCntXeFlipOk);
     if (n < 3 || n == 600) ALOG("iop: xe flip #%lld: surface %u on the panel in %d us%s", (long long)n + 1, (unsigned)s->getSurfaceID(), gXeFlipUs, live ? "" : " (not live yet)");
     return 0;
@@ -2681,6 +2781,10 @@ IOReturn NVDisplayPipe::performTransaction(IOAccelDisplayPipeTransaction2 *txn)
     }
     // the crop and cache-flush probes keep the copy on this thread
     const bool worker = head == 4 && s && gXeSwapAsync && gIopVblSync && !gIopCapArm && !gIopClflush;
+    if (head == 4 && s && gXeAhead && nvXeDrainStill(fb, s, turn.seq)) {   // over at once: the family asks isTransactionComplete next
+        OSAddAtomic64(1, &gCntIopSrcSurf); OSAddAtomic64(1, &gCntIopOk); OSAddAtomic64(1, &gCntIopOkHead[head]);
+        return kIOReturnSuccess;
+    }
 #else
     const bool worker = false;
 #endif
@@ -3281,7 +3385,28 @@ enum { kNVSVPend = 512 };
 static unsigned gNVSVPendId[kNVSVPend];
 static NVResource *gNVSVPendResource[kNVSVPend];
 static IOSimpleLock *gNVSVPendLock;
-static bool nvSVPend(unsigned id, int op, NVResource *resource = nullptr)
+static bool nvSVPend(unsigned id, int op, NVResource *resource = nullptr);
+#ifdef NMX_XEGFX
+// nvSurfWaitReady without its way out: at the end of the time the mark stays, the frame's own turn still waits for it
+static bool nvXeSurfDone(unsigned id, uint32_t us)
+{
+    IOLock *l = gSurfPendLock;
+    if (!id || !gSurfGpuOn || !l) return false;             // nobody marks: nothing says the frame is finished
+    uint64_t dl; clock_interval_to_deadline(us, kMicrosecondScale, &dl);
+    bool done;
+    IOLockLock(l);
+    for (;;) {
+        unsigned i = 0;
+        while (i < 32 && gSurfPend[i].id != id) i++;
+        done = i == 32;
+        if (done || mach_absolute_time() >= dl) break;
+        IOLockSleepDeadline(l, gSurfPend, dl, THREAD_UNINT);
+    }
+    IOLockUnlock(l);
+    return done && !nvSVPend(id, 2);
+}
+#endif
+static bool nvSVPend(unsigned id, int op, NVResource *resource)
 {
     if (!id) return op == 1 ? false : false;
     if (!gNVSVPendLock) return op == 1 ? false : false;
