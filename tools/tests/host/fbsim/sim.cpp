@@ -212,6 +212,7 @@ int main(int argc, char **argv) {
     hw().noLatency = opt["nolatency"];                                   // the power controller does not give the memory's latencies
     hw().forgets = opt["forgets"];                                       // a panel that forgets who sets its brightness (issue 43)
     hw().oneWrite = opt["onewrite"];                                     // a panel that wants pattern and levels in one message (issue 46)
+    hw().ownEntry = opt["entry"]; hw().wantPair = opt["pair"]; hw().wantTable = opt["table"]; hw().wantTps4 = opt["tps4"];   // what a panel may ask for once it was off (issue 60)
     hw().noLock = opt["nolock"];                                         // a panel that never gets symbol lock once it was off (issue 46)
     hw().flaky = opt["flaky"]; hw().remux = opt["remux"]; hw().dsc = opt["dsc"];   // hw.h says what each is
     if (opt["slow"]) hw().earMs = (unsigned)opt["slow"];

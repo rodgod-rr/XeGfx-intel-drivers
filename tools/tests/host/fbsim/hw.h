@@ -134,19 +134,29 @@ struct Hw {
     bool forgets = false;
     void ownLight(bool fw) { if (forgets) for (auto &x : { std::pair<uint32_t, uint8_t>{ 0x701, 0x05 }, { 0x702, 0x06 }, { 0x720, 1 }, { 0x721, fw ? 0 : 2 }, { 0x722, fw ? 0 : 0xff }, { 0x723, fw ? 0 : 0xff }, { 0x724, 16 } }) dpcd[x.first] = x.second; }
     double glow() { return !(dpcd[0x720] & 1) || !(r(0xc7204) & 4) ? 0 : (dpcd[0x721] & 3) == 2 ? (dpcd[0x722] << 8 | dpcd[0x723]) / 65535. : !(r(pwm) >> 31) || !r(pwm + 4) ? 0 : (double)r(pwm + 8) / r(pwm + 4); }
-    void sinkReset() { dpcd = m->dpcd; ownLight(false); for (uint32_t a : { 0x100u, 0x101u, 0x102u, 0x107u, 0x108u, 0x115u, 0x160u, 0x170u, 0x202u, 0x203u, 0x204u, 0x2008u }) dpcd[a] = 0; dpcd[0x600] = 1; }
+    // What a panel could hold the driver to once it was off; which of them issue 60's does is not known. It comes back on entry 3 of its rates and
+    // wants the firmware's back; wants rate and lanes in one message; only takes a rate from its table; only locks on TPS4
+    bool ownEntry = false, inPair = false, wantPair = false, wantTable = false, wantTps4 = false, cold = false;
+    static unsigned entryRate(unsigned i) { static const unsigned t[8] = { 8100, 10800, 12150, 13500, 16200, 21600, 27000, 0 }; return t[i & 7]; }
+    void caps() {
+        if (wantTable) { dpcd[0x700] = 3; for (unsigned i = 0; i < 8; i++) { dpcd[0x10 + 2 * i] = (uint8_t)entryRate(i); dpcd[0x11 + 2 * i] = (uint8_t)(entryRate(i) >> 8); } }
+        if (wantTps4) { dpcd[0] = 0x14; dpcd[3] |= 0x80; }
+    }
+    void sinkReset() { sinkClear(); caps(); cold = true; inPair = false; if (ownEntry) dpcd[0x115] = 3; if (wantTable) dpcd[0x100] = m->dpcd.at(0x100); }
+    void sinkClear() { dpcd = m->dpcd; ownLight(false); for (uint32_t a : { 0x100u, 0x101u, 0x102u, 0x107u, 0x108u, 0x115u, 0x160u, 0x170u, 0x202u, 0x203u, 0x204u, 0x2008u }) dpcd[a] = 0; dpcd[0x600] = 1; }
     // does what the port sends and what the sink was told go together
     void train() {
         const uint32_t tp = r(0x60540); const unsigned pat = tp >> 8 & 7, n = m->lanes, told = dpcd[0x102] & 15;
         const bool sent = portOn() && portClock() && (tp >> 31) && (r(0x64000) >> 1 & 7) == n - 1 && lit && dpcd[0x600] == 1 && phyKept();
         const bool agree = (coding || m->coding == 2) && (dpcd[0x101] & 0x1f) == (m->dpcd.at(0x101) & 0x1f) &&
                            (m->dpcd.at(0x115) ? dpcd[0x115] == m->dpcd.at(0x115) && (!remux || ratesRead) : dpcd[0x100] == m->dpcd.at(0x100));   // an eDP 1.4 panel is told an entry of its table
-        if (!sent || !agree) cr = eq = false;
+        const bool strict = cold && ((wantPair && !inPair && dpcd[0x100]) || (wantTable && (dpcd[0x100] || entryRate(dpcd[0x115]) != m->dpcd.at(0x100) * 1350u)));
+        if (!sent || !(agree || (cold && wantTable)) || strict) cr = eq = false;
         else if (told == 1 && pat == 0) { cr = true; eq = false; }
-        else if (cr && ((told == 2 && pat == 1) || (told == 3 && pat == 4))) { if (!eq) trainings++; eq = true; }
+        else if (cr && ((told == 2 && pat == 1) || (told == 3 && pat == 4) || (told == 7 && pat == 5 && !(dpcd[0x102] & 0x20)))) { if (!eq) trainings++; eq = true; }
         else if (told == 0 && pat != 3) cr = eq = false;
         if (((noLock && trainedOnce) || badStart) && told) eq = false;
-        const bool deaf = oneWrite && told > 1 && !inOne; if (deaf) eq = false;      // wants the pattern and the lanes' levels in one message
+        const bool deaf = told > 1 && ((oneWrite && !inOne) || (cold && ownEntry && dpcd[0x115] != m->dpcd.at(0x115)) || (cold && wantTps4 && told != 7)); if (deaf) eq = false;      // wants the pattern and the lanes' levels in one message
         const uint8_t l = (uint8_t)((cr ? 1 : 0) | (eq ? 6 : (noLock || deaf || badStart) && cr && told > 1 ? 2 : 0)); trainedOnce = true;
         dpcd[0x202] = n > 1 ? (uint8_t)(l | l << 4) : l; dpcd[0x203] = n > 2 ? (uint8_t)(l | l << 4) : 0; dpcd[0x204] = eq ? 0x81 : 0x80;
     }
@@ -169,7 +179,7 @@ struct Hw {
         if (!ear) { c |= 1u << 30 | 1u << 28; return; }                  // done, and timed out
         const unsigned cmd = q[0] >> 4, size = n > 3 ? q[3] + 1u : 0; const uint32_t at = (q[0] & 15u) << 16 | q[1] << 8 | q[2];
         if (cmd == 9) { if (at == 0x10 && size == 16) ratesRead = true; for (unsigned i = 0; i < size; i++) a[1 + i] = dpcdRead(at + i); len += size; }
-        else if (cmd == 8 && (at != 0x102 || ((inOne = size > m->lanes), true))) for (unsigned i = 0; i < size; i++) dpcdWrite(at + i, q[4 + i]);
+        else if (cmd == 8 && (at != 0x100 || ((inPair = size > 1), true)) && (at != 0x102 || ((inOne = size > m->lanes), true))) for (unsigned i = 0; i < size; i++) dpcdWrite(at + i, q[4 + i]);
         else if ((cmd & 3) == 0) { if (size) i2cAt = q[4]; }             // I2C over AUX: the EDID's offset
         else if ((cmd & 3) == 1) { for (unsigned i = 0; i < size; i++) a[1 + i] = i2cAt < edid.size() ? edid[i2cAt] : 0xff, i2cAt++; len += size; }
         for (unsigned i = 0; i < 20; i += 4) r(0x64014 + i) = (uint32_t)a[i] << 24 | a[i + 1] << 16 | a[i + 2] << 8 | a[i + 3];
@@ -302,7 +312,7 @@ struct Hw {
         if (dsc) r(0x78004) = 1u << 31;
         for (uint32_t o = 0; o < 0x200000; o += 4) if (r(o)) fw[o] = r(o);
         cfgWant[0] = r(cfg(pll(), 0)); cfgWant[1] = r(cfg(pll(), 1));
-        dpcd = m->dpcd; dpcd[0x160] = dsc; ownLight(true); dpcd[0x600] = 1; lit = ratesRead = true; litAt = 0; cr = eq = true; frameAt = sim().ns; train();
+        dpcd = m->dpcd; dpcd[0x160] = dsc; caps(); ownLight(true); dpcd[0x600] = 1; lit = ratesRead = true; litAt = 0; cr = eq = true; frameAt = sim().ns; train();
     }
 };
 inline Hw &hw() { static Hw h; return h; }

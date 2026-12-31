@@ -51,3 +51,21 @@ template <class H> static void xifbWhySay(H &h, const XifbWhy &was, const XifbWh
     for (unsigned l = 0; l < 4; l++) for (unsigned i = 0; i < XIFB_WHY_L; i++) item(xifbWhyLaneReg(l, i), was.lane[l][i], now.lane[l][i]);
     if (n) h.line(b); else h.line("why: port, PLL and PHY are as with the picture");
 }
+// what the panel says it can do: revision, highest rate, lanes, spread and TPS4 (003), waiting time (00e), eDP version (700), and its
+// table of rates (010, in units of 200 kHz for each lane, two bytes each). H as above
+template <class H> static void xifbWhyCaps(H &h) {
+    static constexpr uint16_t at[] = { 0x000, 0x001, 0x002, 0x003, 0x00e, 0x700 };
+    char b[256]; unsigned o = (unsigned)h.put(b, sizeof b, "why: panel can"); uint8_t v = 0;
+    for (uint16_t a : at) if (h.dpcd(a, &v)) o += (unsigned)h.put(b + o, sizeof b - o, " %03x=%02x", a, v);
+    o += (unsigned)h.put(b + o, sizeof b - o, ", rates");
+    for (unsigned i = 0; i < 8; i++) { uint8_t t[2] = {}; if (!h.dpcd(0x010 + 2 * i, &t[0]) || !h.dpcd(0x011 + 2 * i, &t[1]) || !(t[0] | t[1])) break; o += (unsigned)h.put(b + o, sizeof b - o, " %u", t[0] | t[1] << 8); }
+    h.line(b);
+}
+// The entry of that table (16 bytes) with the rate the firmware chose, or -1: by its code (DPCD 100h, 270 MHz each) or, where that is
+// 0, by the entry it had chosen itself
+static inline int xifbRateEntry(const uint8_t *t, uint8_t code, uint8_t was) {
+    unsigned want = code * 1350u;
+    if (!code) { was &= 7; want = t[2 * was] | t[2 * was + 1] << 8; }
+    for (int i = 0; i < 8; i++) { const unsigned v = t[2 * i] | t[2 * i + 1] << 8; if (!v) break; if (v == want) return i; }
+    return -1;
+}

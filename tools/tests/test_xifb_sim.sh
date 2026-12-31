@@ -46,6 +46,8 @@ for m in g15 xps9320 lat7430 legion46a6 aspire46a6 lat3450 yoga46a6; do
     go $m start +nolatency=1; go $m s3 $ALL; go $m modes $ALL +modesleep=3; go $m modes $ALL +modesleep=2; go $m modes $P=0x8000 +modesleep=1
     # panels other people met: one that wants the training in one message (46), one that trains only the second time it gets power, and all at once
     go $m panel +onewrite=1; go $m sleep $ALL +flaky=1; go $m s3 $ALL +flaky=1 +onewrite=1 +forgets=1 +remux=1 +slow=300
+    # what a panel may hold the driver to once it was off (60): one at a time, then together
+    for o in entry pair table tps4; do go $m panel +$o=1; done; go $m sleep $ALL +table=1 +tps4=1; go $m s3 $ALL +entry=1 +pair=1 +onewrite=1
     go $m sleep $ALL +dsc=1                                              # a firmware that compresses the picture: the panel is never turned off
 done
 # this project's own laptop, as it runs: self refresh, DC6, DC9, 4K scaled down
@@ -61,7 +63,7 @@ echo "$((N - bad)) of $N runs without a fault"
 # a panel that does not get symbol lock (issue 46): dark, and the log says what the panel, the port and the PHY show
 run "$T/main/sim" legion46a6 panel +nolock=1 -v > "$T/why" 2>&1
 if grep -q 'training FAILED (cr 0 eq 6, lanes 33 33' "$T/why" && grep -q 'why: panel now 100=14 101=84 102=2[23]' "$T/why" && grep -q 'why: now (with the picture).* 60540=' "$T/why" &&
-   grep -q 'why: lanes 33 33 align 80, 20 ms later 33 33 align 80' "$T/why" && ! grep -qiE 'sanitizer|runtime error' "$T/why"; then echo "ok   a link that does not train is explained in the log"
+   grep -q 'why: panel can 000=' "$T/why" && grep -q 'why: lanes 33 33 align 80, 20 ms later 33 33 align 80' "$T/why" && ! grep -qiE 'sanitizer|runtime error' "$T/why"; then echo "ok   a link that does not train is explained in the log"
 else echo "FAIL a link that does not train is not explained"; grep -E 'why|training|error' "$T/why" | head -5; bad=$((bad + 1)); fi
 
 plant() {                                                              # plant <name> <sed> <machine> <scenario> [args]: must be noticed
@@ -70,7 +72,7 @@ plant() {                                                              # plant <
     run "$d/sim" "$@" > "$d/out" 2>&1; [ $? = 1 ] && echo "ok   caught: $n:$(head -1 "$d/out" | cut -c1-120)" || { echo "FAIL not caught: $n"; touch "$d.bad"; }
 }
 slot; plant cmtg-left-on 's/if \(const uint32_t c2 = xifbCmtgLeave\(io\)\)/if (const uint32_t c2 = 0)/' xps9320 s3 $ALL &                         # issue 39
-slot; plant coding-read-back 's/b = 1; xifbDpcd\(0x108/b = fPnlDpcd[3]; xifbDpcd(0x108/' legion46a6 panel &                                    # 46
+slot; plant coding-read-back 's/code\[2\] = \{ fPnlDpcd\[2\], 1 \}/code[2] = { fPnlDpcd[2], fPnlDpcd[3] }/' legion46a6 panel &                                    # 46
 slot; plant level-asleep 's/blLevel\(fBlDark \? fBlSaved\[2\] : fPanelOff \? fPnl\.blduty : blNow\(\)\)/blLevel(blNow())/' xps9320 light $P=0x8000 &   # 41
 slot; plant level-raised 's/if \(fBlPeriod && !fMux\.moved\) blKeep\(\);//' g15 end &                                                                       # 41
 slot; plant tiles-on-13 's/return isDisplay12\(\) && !isMtl\(\);/return true;/' xps9320 start &
@@ -91,9 +93,15 @@ slot; plant no-training 's/return linkTrain\(\);/return true;/' g15 panel &
 slot; plant panel-forgets 's/gRestore = 47/gRestore = 15/' g15 sleep $P=0x8000 +forgets=1 &                                                        # 43
 slot; plant pwm-period 's/xifbPwmRestore\(lost, fSeqKept, fBlCtl\)/0u/' xps9320 s3 $ALL &
 slot; plant no-backlight 's/wr\(0xc7204, rd\(0xc7204\) \| 4u\);$/;/' xps9320 sleep $P=0x8000 &
-slot; plant levels-apart 's/(msg\[0\] = \(tps3 \? 3 : 2\) \| 0x20; xifbDpcdPut\(0x102, msg, )1 \+ \(int\)lanes/\11/' legion46a6 panel +onewrite=1 &   # 46
+slot; plant levels-apart 's/(msg\[0\] = tps == 4 .*; xifbDpcdPut\(0x102, msg, )1 \+ \(int\)lanes/\11/' legion46a6 panel +onewrite=1 &   # 46
+slot; plant entry-not-back 's/&& now != fPnlDpcd\[4\]/\&\& false/' legion46a6 panel +entry=1 &                                                        # 60
+slot; plant rate-alone 's/xifbDpcdPut\(0x100, two, 2\); \}$/xifbDpcdPut(0x100, two, 1); xifbDpcdPut(0x101, two + 1, 1); }/' g15 panel +pair=1 &             # 60
+slot; plant same-again 's/sinkTrain\(true\)/sinkTrain(false)/' aspire46a6 panel +table=1 &                                                            # 60
+slot; plant entry-ignored 's/two\[2\] = \{ 0, fPnlDpcd\[1\] \}; if \(old\)/two[2] = { 0, fPnlDpcd[1] }; if (false)/' g15 panel +table=1 &                 # 60
+slot; plant no-tps4 's/fTps4 = rev >= 0x14.*$/fTps4 = false;/' legion46a6 panel +tps4=1 &                                                            # 60
+slot; plant tps4-plain 's/tps == 4 \? 7 :/tps == 4 ? 0x27 :/' legion46a6 panel +tps4=1 &                                                            # 60
 slot; plant one-try 's/if \(!trained && !fMux\.foreign\)/if (false)/' g15 sleep $ALL +flaky=1 &
-slot; plant rates-not-read 's/xifbDpcdGet\(0x010, rates, 16\);//' xps9320 sleep $ALL +remux=1 &
+slot; plant rates-not-read 's/xifbDpcdGet\(0x010, rates, 16\);//;s/\(edp >= 3 \|\| own\) \&\&/edp >= 3 \&\&/' xps9320 sleep $ALL +remux=1 &
 slot; plant compressed-off 's/return !fDsc \&\& /return /' legion46a6 sleep $ALL +dsc=1 &
 slot; plant impatient 's/ \? 300 : 800;/ ? 300 : 300;/' g15 sleep $ALL +slow=700 &
 wait

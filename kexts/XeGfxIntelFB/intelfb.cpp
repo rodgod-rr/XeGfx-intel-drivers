@@ -1020,7 +1020,7 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
     void panelWhy() {
         WhyIo io = { this }; uint8_t a[3] = {}, b[3] = {};
         for (unsigned i = 0; i < 3; i++) xifbDpcd(0x202 + i, &a[i], false);
-        xifbWhyRead(io, gWhyNow, !isMtl()); xifbWhySay(io, fWhy, gWhyNow);
+        xifbWhyRead(io, gWhyNow, !isMtl()); xifbWhySay(io, fWhy, gWhyNow); xifbWhyCaps(io);
         IOSleep(20); for (unsigned i = 0; i < 3; i++) xifbDpcd(0x202 + i, &b[i], false);
         XIFBLOG("panel: why: lanes %02x %02x align %02x, 20 ms later %02x %02x align %02x", a[0], a[1], a[2], b[0], b[1], b[2]);
     }
@@ -1096,9 +1096,10 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
             uint8_t adj[2] = {}; xifbDpcd(0x206, &adj[0], false); xifbDpcd(0x207, &adj[1], false);
             fPanelAdj[0] = adj[0]; fPanelAdj[1] = adj[1];
         }
-        const bool tps3 = fPnlDpcd[9] & 0x40;
-        wr(0x60540, tp | ((tps3 ? 4u : 1u) << 8));
-        msg[0] = (tps3 ? 3 : 2) | 0x20; xifbDpcdPut(0x102, msg, 1 + (int)lanes);
+        // TPS4 only in the second try (linkAnew); it is the one that is sent scrambled, the others say so to the panel
+        const unsigned tps = fTps4 ? 4 : fPnlDpcd[9] & 0x40 ? 3 : 2;
+        wr(0x60540, tp | ((tps == 4 ? 5u : tps == 3 ? 4u : 1u) << 8));
+        msg[0] = tps == 4 ? 7 : (uint8_t)(tps | 0x20); xifbDpcdPut(0x102, msg, 1 + (int)lanes);
         const uint32_t us = (fPnlDpcd[10] & 0x7f) ? (fPnlDpcd[10] & 0x7f) * 4000u : 400u;
         for (fPanelEq = 0; fPanelEq < 6; fPanelEq++) {
             if (us >= 1000) IOSleep(us / 1000); else IODelay(us);
@@ -1110,6 +1111,41 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         fPanelErr = 13; return false;
     }
     uint32_t fPanelAgain = 0;                                        // links that needed the second try
+    bool fTps4 = false;
+    // rate and lanes in one message, as i915 (intel_dp_link_training_set_bw)
+    void linkBw() { const uint8_t two[2] = { fPnlDpcd[0], fPnlDpcd[1] }; xifbDpcdPut(0x100, two, 2); }
+    // an entry of the panel's own table of rates (eDP 1.4). It counts only while 0x100 is 0, or if written after it (eDP 1.5)
+    void linkEntry(uint8_t entry) {
+        uint8_t old = 0; xifbDpcd(0x100, &old, false);
+        const uint8_t two[2] = { 0, fPnlDpcd[1] }; if (old) xifbDpcdPut(0x100, two, 2); else xifbDpcdPut(0x101, two + 1, 1);
+        xifbDpcd(0x115, &entry, true);
+    }
+    // First the link as the firmware had it, with the picture on
+    void linkAsBefore() {
+        fTps4 = false;
+        if (fPnlDpcd[4] || !fPnlDpcd[0]) {
+            // a mux chip in the cable learns the rates from this read, and forgets them without power (i915 WaEdpLinkRateDataReload)
+            uint8_t rates[16]; xifbDpcdGet(0x010, rates, 16);
+            linkEntry(fPnlDpcd[4]); return;
+        }
+        // The firmware named the rate in 0x100, and the panel came back from no power on another entry of its table (issue 60: 3, and
+        // 0 with the picture on). Before 0x100, so that 0x100 is the last word
+        uint8_t now = 0;
+        if (xifbDpcd(0x115, &now, false) && now != fPnlDpcd[4]) { XIFBLOG("panel: it came back on entry %02x of its rates, was %02x: given back", now, fPnlDpcd[4]); xifbDpcd(0x115, &fPnlDpcd[4], true); }
+        linkBw();
+    }
+    // Then, if that does not train, the same link as i915 sets it up from nothing: the rate by the panel's table where it has one
+    // (intel_edp_set_sink_rates), and TPS4 where both know it (intel_dp_training_pattern; every display from 10 on does)
+    void linkAnew() {
+        uint8_t rev = 0, spread = 0, edp = 0, t[16] = {}; int entry = -1;
+        xifbDpcd(0x000, &rev, false); xifbDpcd(0x003, &spread, false); xifbDpcd(0x700, &edp, false);
+        fTps4 = rev >= 0x14 && (spread & 0x80);
+        // read also where the entry is only given back: a mux chip in the cable learns the rates from it (linkAsBefore)
+        const bool own = fPnlDpcd[4] || !fPnlDpcd[0];
+        if ((edp >= 3 || own) && xifbDpcdGet(0x010, t, 16)) entry = xifbRateEntry(t, fPnlDpcd[0], fPnlDpcd[4]);
+        if (entry >= 0) linkEntry((uint8_t)entry); else if (own) linkEntry(fPnlDpcd[4]); else linkBw();
+        XIFBLOG("panel: set up as Linux would: rev %02x, eDP %02x, rate %s %02x, %s", rev, edp, entry >= 0 || own ? "entry" : "code", entry >= 0 ? entry : own ? fPnlDpcd[4] : fPnlDpcd[0], fTps4 ? "TPS4" : "no TPS4");
+    }
     // panel power on (intel_pps_on): the hardware keeps the power-cycle delay; wait for "on, idle, no cycle delay"
     void sinkOn() {
         wr(0xc7204, (rd(0xc7204) & ~4u) | 1u | 2u);
@@ -1123,18 +1159,12 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         fPanelAuxMs = 200 + auxWait;
     }
     // sink to D0, the link settings the firmware chose, the port on, training. The port's clock and the transcoder's set-up are there
-    bool sinkTrain() {
+    bool sinkTrain(bool anew) {
         const XifbPanel &s = fPnl;
         uint8_t b = 1; xifbDpcd(0x600, &b, true); IOSleep(1);
         if (fMux.foreign && fPanelSink) { MuxAux a; fMuxFixed = xifbMuxSinkWrite(a, fMuxSink); }
-        b = 1; xifbDpcd(0x108, &b, true);                            // 8b/10b coding, always, as i915 does: a sink may read back 0 there
-        b = fPnlDpcd[2]; xifbDpcd(0x107, &b, true);
-        if (fPnlDpcd[4] || !fPnlDpcd[0]) {
-            // a mux chip in the cable learns the rates from this read, and forgets them without power (i915 WaEdpLinkRateDataReload)
-            uint8_t rates[16]; xifbDpcdGet(0x010, rates, 16);
-            b = fPnlDpcd[4]; xifbDpcd(0x115, &b, true);
-        } else { b = fPnlDpcd[0]; xifbDpcd(0x100, &b, true); }
-        b = fPnlDpcd[1]; xifbDpcd(0x101, &b, true);
+        const uint8_t code[2] = { fPnlDpcd[2], 1 }; xifbDpcdPut(0x107, code, 2);   // spread, and 8b/10b coding: always 1, as i915 does, since a sink may read back 0 there
+        if (anew) linkAnew(); else linkAsBefore();
         // TPS1 on the port, then the port buffer (intel_ddi_prepare_link_retrain)
         wr(0x60540, (s.tp & ~(7u << 8)) | (1u << 31));
         wr(0x64000, s.ddi | (1u << 31)); IODelay(600);
@@ -1200,14 +1230,14 @@ class XeGfxIntelFramebuffer : public IONDRVFramebuffer {
         // the choice too and leaves PLL 0: a panel on PLL 1 stayed dark (i915 icl_ddi_combo_enable_clock(): the choice, then the gate)
         if ((rd(0x164280) & 3u) != s.dpll) wr(0x164280, (rd(0x164280) & ~3u) | s.dpll);
         wr(0x164280, rd(0x164280) & ~(1u << 10)); wr(0x46140, s.clk); wr(0x60400, s.func & ~(1u << 31));
-        const int before = fPanelErr; bool trained = sinkTrain();
-        // Once more with the panel's power off in between: i915 also gives a link that fails a second whole mode set before it gives up
+        const int before = fPanelErr; bool trained = sinkTrain(false);
+        // Once more with the panel's power off in between, and set up from nothing: i915 also gives a link that fails a second whole mode set before it gives up
         // (intel_dp_start_link_train, seq_train_failures). Not on a mux: xifb_mux.h has its own second try, and the panel may be away
         if (!trained && !fMux.foreign) {
             XIFBLOG("panel: the link did not train (err %d, lanes %02x %02x align %02x, %s in %u ms): once more, after 500 ms without power", fPanelErr,
                     fPanelSt[0], fPanelSt[1], fPanelSt[2], fPanelSink ? "answered" : "no answer", fPanelAuxMs);
             portPanelOff(); IOSleep(500);
-            fPanelErr = before; fPanelAgain++; sinkOn(); trained = sinkTrain();
+            fPanelErr = before; fPanelAgain++; sinkOn(); trained = sinkTrain(true);
         }
         if (!trained) panelWhy();
         // normal pixels; the sink out of training (intel_dp_stop_link_train)
