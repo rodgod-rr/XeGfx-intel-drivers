@@ -37,6 +37,7 @@ typedef struct { void *img; void *mem; void *view; uint32_t w, h; size_t alloc; 
                  uint8_t linear; /* a linear image over a buffer (IOSurface pages) */
                  void *lin_buf; size_t lin_off; uint32_t lin_pitch;   /* <wtl/> that buffer, which outlives the image, for xg_copy.h */
                  uint8_t plain;  /* <wtl/> tiled, 2D, one level and layer, and view shows it as it is */
+                 uint8_t lin_a8;  /* <wtl/> over a buffer: its one byte is seen as alpha */
                  uint64_t fc_cb; uint32_t fc_wrote, fc_w, fc_h; float fc_col[4];   /* nvmtl_pclr_*: cleared whole to fc_col in command buffer fc_cb, only fc_w x fc_h drawn since */
                  uint64_t cid[2]; uint32_t cid_ep, cid_seed; const void *cid_surf;   /* <wtl> what it holds (nvmtl_dup.h, diagnosis only) </wtl> */
                  uint8_t hz_ut; } nvk_image;   /* hazard model: 0 not yet known, 1 tracked, 2 untracked (Metal hazardTrackingMode) */
@@ -133,6 +134,7 @@ typedef struct { void *cb; void *fb; void *pool; void *dset[2]; void *depth_view
                     are x0 y0 x1 y1: scr_sc the scissor, scr_ps drawn by the open pass, scr_out drawn and not copied back, scr_all drawn so far.
                     scr_bad: something in it needs the surface itself after a pass drew there, whether the stand-in is in use or not (the reason, g_scr_why) */
                  void *scr, *scr_dst, *scr_img, *scr_e, *scr_pre; uint32_t scr_was, scr_surf, scr_tsurf, scr_tid, scr_np, scr_w, scr_h;
+                 uint8_t scr_new, scr_zero;   /* scr_new: nobody ever drew that surface, it holds zeros; scr_zero: the stand-in starts so */
                  uint8_t scr_bad, scr_first, scr_hold, scr_trk, scr_open, scr_read, scr_clr, scr_off;
                  int32_t scr_sc[4], scr_ps[4], scr_out[4], scr_all[4]; uint64_t scr_sum;
                  /* the same for an app's window, judged by the pixels painted (xg_apptile.h): at_on the mode, at_use the stand-in was wanted, at_pool
@@ -201,7 +203,7 @@ nvk_image *nvmtl_vk_scr_image(nvk_cmdbuf *c);   /* the stand-in, to be read whol
 typedef struct { const uint8_t *idx, *vtx, *mtx; uint32_t is32, stride; size_t vmax; int32_t base; float vp[6]; int32_t sc[4]; uint32_t w, h; uint8_t hide, cover; } nvmtl_cov_quad;
 int  nvmtl_vk_cov_on(void);
 /* <wtl/> xg_srctile.h */
-int  nvmtl_vk_src_on(void), nvmtl_vk_src_has(void *surf); nvk_image *nvmtl_vk_src_get(nvk_cmdbuf *c, nvk_image *i, void *surf, uint32_t plane); void nvmtl_vk_src_wrote(void *surf);
+int  nvmtl_vk_src_on(void), nvmtl_vk_src_has(void *surf); nvk_image *nvmtl_vk_src_get(nvk_cmdbuf *c, nvk_image *i, void *surf, uint32_t plane); void nvmtl_vk_src_wrote(void *surf); int nvmtl_vk_app_tiles(void);
 int  nvmtl_cov_rect(const nvmtl_cov_quad *q, int cover, int32_t out[4]);
 int  nvmtl_live_reads(void);
 int  nvmtl_vk_cmd_draw_covered_edge(nvk_cmdbuf *c, nvk_buffer *idx, size_t offset, int is32, int32_t baseVertex, const nvmtl_cov_quad *q, int32_t ex, int32_t ey);

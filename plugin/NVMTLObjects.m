@@ -1366,12 +1366,28 @@ static void nvmtl_tile_turn(NVMTLTexture *r) {
 // </wtl>
 static void nvmtl_surface_fetch(NVMTLTexture *r);   // <wtl/>
 static void nvmtl_op_wrote(NVMTLCommandBuffer *cb, NVMTLTexture *r);   // <wtl/> xg_opaque.h
+// <wtl> YES once in the life of a window's surface: when this is the first time anybody draws it, so that all of it is zero and its stand-in needs nothing copied
+// in (nvmtl_scr_pass). Only a CoreAnimation layer's own, which is drawn by CoreAnimation alone. What tells that nobody did: no CPU lock for writing (the
+// seed), no commit of any process (nvmtl_busy_tag), and no command buffer of this one that is still being recorded: this mark.
+@interface NVMTLTexture () { @public uint8_t _drawn; } @end
+static BOOL nvmtl_surf_untouched(NVMTLTexture *r) {
+    if (__atomic_exchange_n(&r->_drawn, 1, __ATOMIC_ACQ_REL) || !r->_surf || !nvmtl_vk_app_tiles()) return NO;
+    CFTypeRef n = IOSurfaceCopyValue(r->_surf, kIOSurfaceName); const BOOL layer = n && CFGetTypeID(n) == CFStringGetTypeID() && CFEqual(n, CFSTR("CA Whippet Drawable")); if (n) CFRelease(n);
+    if (!layer) return NO;
+    @synchronized ([NVMTLTexture class]) {
+        CFTypeRef was = IOSurfaceCopyValue(r->_surf, CFSTR("org.xegfx.drawn")); if (was) { CFRelease(was); return NO; }
+        IOSurfaceSetValue(r->_surf, CFSTR("org.xegfx.drawn"), kCFBooleanTrue);
+    }
+    nvmtl_busy_tag t; return !IOSurfaceGetSeed(r->_surf) && !nvmtl_busy_read(r->_surf, r->_plane, &t) && !nvmtl_vram_gen(r->_surf, r->_plane);
+}
+// </wtl>
 static void nvmtl_surf_dirty(NVMTLCommandBuffer *cb, NVMTLTexture *t) {
     if (!cb || !t) return;
     NVMTLTexture *r = t->_parent ? t->_parent : t;
     if (!r->_surf) return;
     nvmtl_op_wrote(cb, r);   // <wtl/>
     nvmtl_surface_fetch(r);   // <wtl/>
+    if (!r->_drawn) (void)nvmtl_surf_untouched(r);   // <wtl/>
     nvmtl_scr_touch(cb, r, 1);   // <wtl/>
     cb->_sawSurf = YES;   // <wtl/>
     if (!cb->_surfDirty) cb->_surfDirty = [NSMutableSet new];
@@ -4871,8 +4887,14 @@ static NVMTLBuffer *nvmtl_bytes_ring(NVMTLCommandBuffer *cb, NSUInteger len, siz
 // stand-in has no equal of, needs the surface itself: an open pass is ended and begun again, and what was drawn is copied back in between.
 // A fragment shader reading its own target reads the stand-in too, behind the barrier before each draw it has for the surface (nvmtl_self_live_on):
 // 499 of 500 frames of a full-screen animation that would gain were kept out by that read. slot: the fragment index, -1 for a vertex texture.
+// An app that binds its own target waits, as nvmtlSelfSettle has it, for a draw that reads it: CoreAnimation binds it for every text and nearly none does.
+- (BOOL)nvmtlSelfWaits:(NVMTLTexture *)nt slot:(NSInteger)i {
+    return _target && (nt->_parent ?: nt) == (_target->_parent ?: _target) && !nvmtl_self_snap_off() && !_selfNow && !_snap && i >= 0 && i < 128 && _selfN < 4 && !_cb->_c.self_tex && nvmtl_live_reads()
+        && (_begun || nt->_parent || [self nvmtlSelfCuttable]);
+}
 - (nvk_image *)nvmtlScreenRead:(NVMTLTexture *)nt slot:(NSInteger)slot {
     nvk_cmdbuf *c = &_cb->_c; NVMTLTexture *r = nt->_parent ?: nt;
+    if (!nvmtl_self_live_on() && [self nvmtlSelfWaits:nt slot:slot]) return NULL;
     if (!r->_surf || !(c->scr || c->scr_tid || (c->scr_tsurf && !_begun))) return NULL;
     const uint32_t sid = IOSurfaceGetID(r->_surf);
     NVMTLTexture *own = _target ? (_target->_parent ?: _target) : nil;
@@ -4961,11 +4983,12 @@ static NVMTLBuffer *nvmtl_bytes_ring(NVMTLCommandBuffer *cb, NSUInteger len, siz
     // the pass samples its own target: read the copy taken before the pass (nvmtl_self_snap), else put a barrier before
     // its draws (nvmtl_self_tex_barrier); xe-live bit 256 or NVMTL_NO_SELF_SNAP=1 turns both off
     if (_target && (nt->_parent ?: nt) == (_target->_parent ?: _target) && !nvmtl_self_snap_off()) {
-        if (!_begun && !(i < NVMTL_SNAPSLOTS && (_scrSlots[i >> 6] >> (i & 63) & 1))) _cb->_c.self_early = 1;   // the pass about to begin draws straight into its target, not into a tiled stand-in, unless it is bound again then (nvmtlScreenRebind)
+        const BOOL waits = [self nvmtlSelfWaits:nt slot:(NSInteger)MIN(i, (NSUInteger)NVMTL_SNAPSLOTS)];
+        if (!_begun && !(waits && !nvmtl_self_live_on()) && !(i < NVMTL_SNAPSLOTS && (_scrSlots[i >> 6] >> (i & 63) & 1))) _cb->_c.self_early = 1;   // the pass about to begin draws straight into its target, not into a tiled stand-in, unless it is bound again then (nvmtlScreenRebind)
         // <wtl> the copy is taken here, the first time THIS pass reads its target. Taken before every later pass of a
         // target that had read itself once, it was 73% of WindowServer's GPU time while scrolling (70 of 81 full-screen
         // passes never read it; ~590 us per 1920x1080 copy): 66 ms a request, 25 frames/s, against 13.6 ms and 60 without.
-        if (!_selfNow && !_snap && i < 128 && _selfN < 4 && !_cb->_c.self_tex && nvmtl_live_reads() && (_begun || nt->_parent || [self nvmtlSelfCuttable])) {
+        if (waits) {
             _selfW[_selfN] = nt; _selfWi[_selfN++] = (uint8_t)i; goto bound; }   // most shaders never use it: decided at the draw
         if (!_snap && !nt->_parent && !nvmtl_self_live_on()) [self nvmtlTakeSnap];
         // </wtl>
@@ -8160,7 +8183,7 @@ destinationBytesPerImage:(NSUInteger)img options:(MTLBlitOption)opt { NVPROF(NVP
             {   // <wtl> the surface this encoder draws into, and whether this command buffer wrote it before (nvmtl_scr_*)
                 const uint32_t sid = IOSurfaceGetID(sr->_surf); BOOL had = NO;
                 for (NVMTLTexture *x in _surfDirty) if (x->_surf && IOSurfaceGetID(x->_surf) == sid) { had = YES; break; }
-                _c.scr_tsurf = sid; _c.scr_first = !had;
+                _c.scr_tsurf = sid; _c.scr_first = !had; _c.scr_new = !sr->_drawn && nvmtl_surf_untouched(sr) && !had;
                 // held for the pass to judge (nvmtl_scr_pass: a view of another format copies back there); another image over the same surface copies back now
                 _c.scr_hold = !_c.scr || (_c.scr_surf == sid && [sr nvi] == (nvk_image *)_c.scr_dst);
             }   // </wtl>

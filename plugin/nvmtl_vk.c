@@ -8139,8 +8139,8 @@ static void nvmtl_clear_colour(VkClearColorValue *cv, uint32_t fmt, const float 
 // surface when the pass ends (8 blended layers of 1339x851: 7.8 ms straight, 2.95 ms this way; one layer: 1.6 and 1.27).
 // On in every process unless xe-live says 0 (WindowServer re-reads it, the others read it once). NVMTL_LINEAR_SHADOW=0 or 1 for one process.
 enum { NVMTL_LSH_MAX = 12, NVMTL_LSH_SEEN = 3 };
-typedef struct { nvk_image img; uint32_t fmt, w, h; int busy; uint64_t used; } nvmtl_lsh_entry;
-static nvmtl_lsh_entry g_lsh[NVMTL_LSH_MAX];
+typedef struct { nvk_image img; uint32_t fmt, w, h; int busy; uint64_t used; uint8_t run; } nvmtl_lsh_entry;   // run: made at once for a window that gains (nvmtl_lsh_get), and gone when it rests
+static nvmtl_lsh_entry g_lsh[NVMTL_LSH_MAX]; static int g_lsh_resting;
 static pthread_mutex_t g_lsh_lock = PTHREAD_MUTEX_INITIALIZER;
 static int nvmtl_lsh_on(void)
 {
@@ -8192,11 +8192,24 @@ static void nvmtl_pclr_drawn(nvk_cmdbuf *c, nvk_image *i, uint32_t w, uint32_t h
 // narrower every frame, and 1 in 5 of them was drawn straight (3.8 ms and not 1.8). NVMTL_LSH_LARGER=0 for one process: only the same size.
 static int nvmtl_lsh_larger(void) { static int on = -1; if (on < 0) { const char *e = getenv("NVMTL_LSH_LARGER"); on = !(e && e[0] == '0'); } return on; }
 static int nvmtl_plain8(uint32_t fmt);
-static nvmtl_lsh_entry *nvmtl_lsh_get(uint32_t fmt, uint32_t bpp, uint32_t w, uint32_t h)
+// Those of windows that rest, two seconds later: every app that was resized once would keep up to 30 MB or more.
+static void nvmtl_lsh_rest(void *unused)
+{
+    nvk_image old[NVMTL_LSH_MAX]; unsigned n = 0; int left = 0; const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); (void)unused;
+    pthread_mutex_lock(&g_lsh_lock);
+    for (unsigned i = 0; i < NVMTL_LSH_MAX; i++) { nvmtl_lsh_entry *g = &g_lsh[i]; if (!g->run || !g->img.img) continue;
+        if (!g->busy && now - g->used > 1500000000ull) { old[n++] = g->img; memset(g, 0, sizeof *g); } else left = 1; }
+    g_lsh_resting = left;
+    pthread_mutex_unlock(&g_lsh_lock);
+    for (unsigned i = 0; i < n; i++) nvmtl_vk_image_destroy(&old[i]);
+    if (left) dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 2000000000), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), NULL, nvmtl_lsh_rest);
+}
+// quick: the caller knows it gains, so a size never seen before gets one too, 256 pixels higher and wider at most, in the place of the last one that was too small.
+static nvmtl_lsh_entry *nvmtl_lsh_get(uint32_t fmt, uint32_t bpp, uint32_t w, uint32_t h, int quick)
 {
     static struct { uint32_t fmt, w, h, n; } seen[16]; static unsigned at;
     const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    nvmtl_lsh_entry *e = NULL, *room = NULL; nvk_image old; memset(&old, 0, sizeof old);
+    nvmtl_lsh_entry *e = NULL, *room = NULL; nvk_image old; memset(&old, 0, sizeof old); int runs = 0;
     pthread_mutex_lock(&g_lsh_lock);
     if (nvmtl_lsh_larger()) {   // the smallest that holds it
         for (unsigned i = 0; i < NVMTL_LSH_MAX; i++) { nvmtl_lsh_entry *g = &g_lsh[i];
@@ -8205,17 +8218,23 @@ static nvmtl_lsh_entry *nvmtl_lsh_get(uint32_t fmt, uint32_t bpp, uint32_t w, ui
     }
     // only a size already drawn a few times: a window being resized has a new one every frame, and an image made for each would cost more
     if (nvmtl_lsh_larger() && w >= 1024) w = (w + 255) & ~255u;   // made a little wider, for the next sizes
-    unsigned k = 0; while (k < 16 && !(seen[k].fmt == fmt && seen[k].w == w && seen[k].h == h)) k++;
+    if (quick) h = (h + 255) & ~255u;
+    unsigned k = 0; while (!quick && k < 16 && !(seen[k].fmt == fmt && seen[k].w == w && seen[k].h == h)) k++;
     if (k == 16) { k = at++ % 16; seen[k].fmt = fmt; seen[k].w = w; seen[k].h = h; seen[k].n = 0; }
-        if (seen[k].n < NVMTL_LSH_SEEN) { seen[k].n++; pthread_mutex_unlock(&g_lsh_lock); return NULL; }
+        if (!quick && seen[k].n < NVMTL_LSH_SEEN) { seen[k].n++; pthread_mutex_unlock(&g_lsh_lock); return NULL; }
     for (unsigned i = 0; i < NVMTL_LSH_MAX && !e; i++)
         if (!g_lsh[i].busy && g_lsh[i].img.img && g_lsh[i].fmt == fmt && g_lsh[i].w == w && g_lsh[i].h == h) e = &g_lsh[i];
+    for (unsigned i = 0; i < NVMTL_LSH_MAX && !e && quick; i++)
+        if (g_lsh[i].run && g_lsh[i].img.img && g_lsh[i].fmt == fmt) { runs++; if (!g_lsh[i].busy && (!room || g_lsh[i].used < room->used)) room = &g_lsh[i]; }
+    if (runs < 3) room = NULL;   // windows of an app in turns: each keeps its own
     // an empty place, or an idle image of another size nobody used for a second
     for (unsigned i = 0; i < NVMTL_LSH_MAX && !e; i++)
         if (!g_lsh[i].busy && (!g_lsh[i].img.img || now - g_lsh[i].used > 1000000000ull) && (!room || !g_lsh[i].img.img)) room = &g_lsh[i];
-    if (!e && room) { old = room->img; memset(room, 0, sizeof *room); room->fmt = fmt; room->w = w; room->h = h; }
+    int rest = 0;
+    if (!e && room) { old = room->img; memset(room, 0, sizeof *room); room->run = quick != 0; if (quick && !g_lsh_resting) rest = g_lsh_resting = 1; room->fmt = fmt; room->w = w; room->h = h; }
     if (e || room) { (e ? e : room)->busy = 1; (e ? e : room)->used = now; }
     pthread_mutex_unlock(&g_lsh_lock);
+    if (rest) dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 2000000000), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), NULL, nvmtl_lsh_rest);
     if (e || !room) return e;
     if (old.img) nvmtl_vk_image_destroy(&old);
     nvk_image img; memset(&img, 0, sizeof img);
@@ -8249,7 +8268,7 @@ static nvmtl_lsh_entry *nvmtl_lsh_for(nvk_cmdbuf *c, const nvk_pass *ps, const n
     if ((ps->colfmt[0] && ps->colfmt[0] != t->fmt) || ps->colw[0] != ps->w || ps->colh[0] != ps->h || t->w != ps->w || t->h != ps->h) return NULL;
     for (uint32_t i = 1; i < NVMTL_NCOL; i++) if (ps->col[i]) return NULL;
     if (t->bpp != 4 || (uint64_t)ps->w * ps->h < 256u * 256u || c->in_rp || c->nlshs >= 8 || !nvmtl_lsh_on()) return NULL;
-    return nvmtl_lsh_get(t->fmt, t->bpp, ps->w, ps->h);
+    return nvmtl_lsh_get(t->fmt, t->bpp, ps->w, ps->h, 0);
 }
 // A stand-in to its surface by the kernel of xg_copy.h, barriers included. The surface keeps its pixels outside r and its layout is linear memory
 // whatever its name, so it only takes the name a pass would leave it with.
@@ -8327,6 +8346,7 @@ static void nvmtl_lsh_finish(nvk_cmdbuf *c)
 // NVMTL_APP_TILED=1 and 3 for one process (3 only counts: mode 4), 0 off, 2 (mode 5) always.
 #include "xg_apptile.h"
 static xg_at g_at; static pthread_mutex_t g_at_lock = PTHREAD_MUTEX_INITIALIZER; static int g_at_tell;
+int nvmtl_vk_app_tiles(void);
 static int nvmtl_scr_on(void)
 {
     static int env = -1, ws;
@@ -8341,6 +8361,7 @@ static int nvmtl_scr_on(void)
     }
     return env;
 }
+int nvmtl_vk_app_tiles(void) { return nvmtl_scr_on() >= 3; }
 static _Atomic uint64_t g_scr_until, g_scr_stat[6];   // until when frames are expected to gain; command buffers seen, with the image, dropped early, Mpx/1000 drawn, copied back, copied in
 static _Atomic uint64_t g_scr_gain, g_scr_why[8];   // command buffers that would gain; those that needed the surface itself, by the first reason (scr_bad), 0 = a pass the image cannot take
 static void nvmtl_scr_say(int end)   // end: the switch went off, so the counts start again
@@ -8379,7 +8400,7 @@ static void nvmtl_scr_copy_back(nvk_cmdbuf *c)   // outside a pass: what was dra
     nvmtl_lsh_entry *e = (nvmtl_lsh_entry *)c->scr; nvk_image *t = (nvk_image *)c->scr_dst;
     if (!e || !t || nvmtl_r_empty(c->scr_out)) return;
     const int32_t *o = c->scr_out; const VkImageSubresourceRange r = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-    if (xg_copy_can(&e->img, xg_lin_image(t), o)) {
+    if (xg_copy_can(&e->img, xg_lin_image(t), o) || xg_copy_can8(&e->img, xg_lin_image(t), o)) {
         nvmtl_kernel_copy(c, &e->img, e->img.layout, t, o); c->pb_copies++; c->pb_kpx += (uint32_t)(nvmtl_r_area(o) / 1000);
         atomic_fetch_add(&g_scr_stat[4], nvmtl_r_area(o) / 1000); memset(c->scr_out, 0, sizeof c->scr_out); return;
     }
@@ -8422,7 +8443,7 @@ static VkQueryPool g_at_pools[8]; static unsigned g_at_npools;   // idle, under 
 static void nvmtl_at_start(nvk_cmdbuf *c, const nvk_image *t, int load)   // outside a pass
 {
     int count = 0; VkQueryPool q = VK_NULL_HANDLE;
-    c->at_load = (uint8_t)load; c->at_fmt = t->fmt; c->at_kern = xg_copy_on(XG_COPY_SURFACES) && xg_copy_order(t->fmt) >= 0;
+    c->at_load = (uint8_t)load; c->at_fmt = t->fmt; c->at_kern = xg_copy_on(XG_COPY_SURFACES) && (xg_copy_order(t->fmt) >= 0 || t->fmt == VK_FORMAT_R8_UNORM);
     if (c->at_on < 3) return;
     pthread_mutex_lock(&g_at_lock);
     c->at_use = (uint8_t)(xg_at_want(&g_at, t->w, t->h, t->fmt, clock_gettime_nsec_np(CLOCK_UPTIME_RAW), &count) && c->at_on == 3);
@@ -8469,7 +8490,7 @@ static int nvmtl_scr_pass(nvk_cmdbuf *c, const nvk_pass *ps, const nvk_pipeline 
     const int on = c->scr || c->scr_tsurf ? nvmtl_scr_on() : 0;
     if (!on && !c->scr) { if (c->scr_tsurf) nvmtl_scr_say(1); return 0; }
     if (on >= 3) c->at_on = (uint8_t)on;   // <wtl/> an app's window
-    int ok = t && t->linear && !t->storage && !c->in_rp && ncol == 1 && cf[0] && p->samples <= 1 && !p->has_depth && !p->view_mask && ps->layers <= 1 && !ps->ds && !ps->res[0] && t->bpp == 4 && t->mtl_type == 2
+    int ok = t && t->linear && !t->storage && !c->in_rp && ncol == 1 && cf[0] && p->samples <= 1 && !p->has_depth && !p->view_mask && ps->layers <= 1 && !ps->ds && !ps->res[0] && (t->bpp == 4 || (on >= 3 && t->fmt == VK_FORMAT_R8_UNORM && !t->lin_a8)) && t->mtl_type == 2
         && !ps->col_level[0] && !ps->col_layer[0] && cf[0] == t->fmt && (!ps->colfmt[0] || ps->colfmt[0] == t->fmt)
         && ps->colw[0] == ps->w && ps->colh[0] == ps->h && t->w == ps->w && t->h == ps->h && (uint64_t)t->w * t->h >= (on >= 3 ? (unsigned)XG_AT_MIN : 1000000u) && nvmtl_hz_mode() <= 0;
     if (on >= 3 && t && c->scr_tsurf && (uint64_t)t->w * t->h >= (unsigned)XG_AT_MIN) {
@@ -8489,14 +8510,15 @@ static int nvmtl_scr_pass(nvk_cmdbuf *c, const nvk_pass *ps, const nvk_pipeline 
     c->scr_tid = c->scr_tsurf; c->scr_w = t->w; c->scr_h = t->h;
     c->scr_sc[0] = c->scr_sc[1] = 0; c->scr_sc[2] = (int32_t)t->w; c->scr_sc[3] = (int32_t)t->h; memset(c->scr_ps, 0, sizeof c->scr_ps); c->scr_trk = 1;
     const int clears = !(ps->load & NVMTL_LOAD_COLOUR(0));
-    if (on >= 3 && fresh) nvmtl_at_start(c, t, !clears);
+    const int zero = fresh && !clears && c->scr_new;   // <wtl/> a new surface: nothing to copy in, the stand-in starts at zero
+    if (on >= 3 && fresh) nvmtl_at_start(c, t, !clears && !zero);
     if (on >= 3 && clears) c->at_clr += (uint64_t)t->w * t->h;
     if (!c->scr && !c->scr_e && !c->scr_off && c->scr_first && !c->self_early && c->nlshs < 8 && (on == 2 || (on >= 3 ? c->at_use || on == 5 : clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < atomic_load(&g_scr_until)))) {
         VkCommandBuffer cb = VK_NULL_HANDLE; const VkCommandBufferAllocateInfo ai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, (VkCommandPool)c->pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1 };
-        nvmtl_lsh_entry *e = nvmtl_lsh_get(t->fmt, t->bpp, t->w, t->h);
+        nvmtl_lsh_entry *e = nvmtl_lsh_get(t->fmt, t->bpp, t->w, t->h, on >= 3);
         if (e) c->lshs[c->nlshs++] = e;
         if (e && nvmtl_opaque_AllocateCommandBuffers(g_dev, &ai, &cb) == VK_SUCCESS) {
-            c->scr = c->scr_e = e; c->scr_dst = t; c->scr_img = t->img; c->scr_surf = c->scr_tsurf; c->scr_pre = (void *)cb; c->scr_clr = (uint8_t)clears;
+            c->scr = c->scr_e = e; c->scr_dst = t; c->scr_img = t->img; c->scr_surf = c->scr_tsurf; c->scr_pre = (void *)cb; c->scr_clr = (uint8_t)clears; c->scr_zero = (uint8_t)zero;
             c->scr_was = t->layout; t->layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL; e->img.layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
         }
     }
@@ -8523,6 +8545,7 @@ static VkCommandBuffer nvmtl_scr_submit(nvk_cmdbuf *c)
     }
     nvmtl_lsh_entry *e = (nvmtl_lsh_entry *)c->scr_e; VkCommandBuffer cb = (VkCommandBuffer)c->scr_pre;
     if (!e || c->scr_clr || (!c->scr_read && nvmtl_r_empty(c->scr_all))) return VK_NULL_HANDLE;
+    const int zero = c->scr_zero;
     const int32_t all[4] = { 0, 0, (int32_t)c->scr_w, (int32_t)c->scr_h }, *o = c->scr_read ? all : c->scr_all;
     const VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, NULL };
     const VkImageSubresourceRange r = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
@@ -8537,7 +8560,8 @@ static VkCommandBuffer nvmtl_scr_submit(nvk_cmdbuf *c)
     }
     (pvkCmdPipelineBarrier)(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 2, pre);
     VkImageCopy rg = { { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { o[0], o[1], 0 }, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { o[0], o[1], 0 }, { (uint32_t)(o[2] - o[0]), (uint32_t)(o[3] - o[1]), 1 } };
-    (pvkCmdCopyImage)(cb, (VkImage)c->scr_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, (VkImage)e->img.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rg);
+    if (zero) { const VkClearColorValue cv = { { 0, 0, 0, 0 } }; (pvkCmdClearColorImage)(cb, (VkImage)e->img.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &cv, 1, &r); }   // all of it: ANV clears fast only a whole image
+    else (pvkCmdCopyImage)(cb, (VkImage)c->scr_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, (VkImage)e->img.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rg);
     VkImageMemoryBarrier post = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, (VkImage)e->img.img, r };
     (pvkCmdPipelineBarrier)(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &post);
@@ -12715,7 +12739,7 @@ static int nvmtl_vk_image_create_buffer_alias_lifetime_body(int xtile, uint32_t 
               (unsigned long long)mr.size, (unsigned long long)(mr.size - (b->size - offset)), b->size, offset);
     VKCK(pvkBindImageMemory(g_dev, (VkImage)out->img, (VkDeviceMemory)b->mem, at), "vkBindImageMemory(buffer texture)");
     out->mem = b->mem; out->placed = 1; out->alloc = 0; out->hz_off = at; out->hz_len = mr.size;
-    if (!xtile) { out->lin_buf = b->buf; out->lin_off = offset; out->lin_pitch = (uint32_t)row_pitch; }   // <wtl/>
+    if (!xtile) { out->lin_buf = b->buf; out->lin_off = offset; out->lin_pitch = (uint32_t)row_pitch; out->lin_a8 = a8 != 0; }   // <wtl/>
     VkComponentMapping swz = nvmtl_a8_mapping(a8);
     VkImageViewCreateInfo vci = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, out->img, VK_IMAGE_VIEW_TYPE_2D,
         (VkFormat)vkfmt, swz, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };

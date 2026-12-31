@@ -10,7 +10,7 @@
    2 surfaces) for one process. */
 #include "xg_copy_spv.h"
 enum { XG_COPY_BUFFERS = 1, XG_COPY_SURFACES = 2 };
-static struct { VkDescriptorSetLayout set; VkPipelineLayout layout; VkPipeline pipe[4]; int bad; } g_xgc[2];   // buffer to buffer, image to linear memory
+static struct { VkDescriptorSetLayout set; VkPipelineLayout layout; VkPipeline pipe[4]; int bad; } g_xgc[3];   // buffer to buffer, image to linear memory, the same with one byte a pixel
 static pthread_mutex_t g_xgc_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static int xg_copy_on(int what)
@@ -41,17 +41,17 @@ static VkPipeline xg_copy_pipe(int image, uint32_t order)
         const VkPipelineLayoutCreateInfo li = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 1, &k->set, 1, &push };
         if (pvkCreatePipelineLayout(g_dev, &li, NULL, &k->layout) != VK_SUCCESS) { k->layout = VK_NULL_HANDLE; goto done; }
     }
-    const VkShaderModuleCreateInfo sm = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, image ? sizeof xg_copy_image_spv : sizeof xg_copy_buffer_spv,
-                                          image ? xg_copy_image_spv : xg_copy_buffer_spv };
+    const VkShaderModuleCreateInfo sm = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, image == 2 ? sizeof xg_copy_image8_spv : image ? sizeof xg_copy_image_spv : sizeof xg_copy_buffer_spv,
+                                          image == 2 ? xg_copy_image8_spv : image ? xg_copy_image_spv : xg_copy_buffer_spv };
     if (pvkCreateShaderModule(g_dev, &sm, NULL, &mod) != VK_SUCCESS) { mod = VK_NULL_HANDLE; goto done; }
     const VkSpecializationMapEntry me = { 0, 0, 4 }; const VkSpecializationInfo sp = { 1, &me, 4, &order };
-    const VkPipelineShaderStageCreateInfo stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", image ? &sp : NULL };
+    const VkPipelineShaderStageCreateInfo stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", image == 1 ? &sp : NULL };
     const VkComputePipelineCreateInfo pi = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, NULL, 0, stage, k->layout, VK_NULL_HANDLE, -1 };
     VkPipeline p = VK_NULL_HANDLE;
     if (nvmtl_create_compute_pipeline(g_dev, VK_NULL_HANDLE, &pi, NULL, &p) == VK_SUCCESS && p) { k->pipe[order] = p; k->bad = 0; }
 done:
     if (mod) pvkDestroyShaderModule(g_dev, mod, NULL);
-    static int said[2]; if (!said[image]) { said[image] = 1; nvlog_raw("copy by kernel: %s %s", image ? "image to linear memory" : "buffer to buffer", k->bad ? "FAILED, back to Vulkan's copies" : "ready"); }
+    static int said[3]; if (!said[image]) { said[image] = 1; nvlog_raw("copy by kernel: %s %s", image == 2 ? "image of bytes to linear memory" : image ? "image to linear memory" : "buffer to buffer", k->bad ? "FAILED, back to Vulkan's copies" : "ready"); }
     VkPipeline out = k->pipe[order];
     pthread_mutex_unlock(&g_xgc_lock);
     return out;
@@ -92,18 +92,25 @@ static int xg_copy_can(const nvk_image *from, xg_lin to, const int32_t r[4])
     return from->plain && from->fmt == to.fmt && xg_copy_order(to.fmt) >= 0 && to.buf && !((to.off | to.pitch) & 15)
         && (int64_t)(r[2] - r[0]) * (r[3] - r[1]) >= 200 * 150 && xg_copy_on(XG_COPY_SURFACES) && xg_copy_pipe(1, (uint32_t)xg_copy_order(to.fmt));
 }
+// The same for one byte a pixel, asked only for the stand-in of a window (nvmtl_scr_copy_back).
+static int xg_copy_can8(const nvk_image *from, xg_lin to, const int32_t r[4])
+{
+    return from->plain && from->fmt == VK_FORMAT_R8_UNORM && to.fmt == VK_FORMAT_R8_UNORM && to.buf && !((to.off | to.pitch) & 15)
+        && (int64_t)(r[2] - r[0]) * (r[3] - r[1]) >= 200 * 150 && xg_copy_on(XG_COPY_SURFACES) && xg_copy_pipe(2, 0);
+}
 // Records it: from in SHADER_READ_ONLY_OPTIMAL, the caller's barriers around it (compute stage, shader read and shader write). The pixel
 // x, y of the memory comes from x + dx, y + dy of the image.
 static void xg_copy_image(nvk_cmdbuf *c, const nvk_image *from, xg_lin to, const int32_t r[4], int32_t dx, int32_t dy)
 {
+    const int one = to.fmt == VK_FORMAT_R8_UNORM, k = one ? 2 : 1, n = one ? 16 : 4;   // pixels a thread
     const VkDescriptorImageInfo ii = { VK_NULL_HANDLE, (VkImageView)from->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-    const VkDescriptorBufferInfo bi = { (VkBuffer)to.buf, to.off, (VkDeviceSize)to.pitch * (to.h - 1) + (VkDeviceSize)to.w * 4 };
+    const VkDescriptorBufferInfo bi = { (VkBuffer)to.buf, to.off, (VkDeviceSize)to.pitch * (to.h - 1) + (one ? (VkDeviceSize)((to.w + 15) & ~15u) : (VkDeviceSize)to.w * 4) };
     const VkWriteDescriptorSet w[2] = {
         { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, VK_NULL_HANDLE, 0, 0, 1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, &ii, NULL, NULL },
         { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, VK_NULL_HANDLE, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &bi, NULL } };
     const struct { int32_t r[4], d[2]; uint32_t pitch; } pc = { { r[0], r[1], r[2], r[3] }, { dx, dy }, to.pitch / 16 };
-    pvkCmdBindPipeline(c->cb, VK_PIPELINE_BIND_POINT_COMPUTE, xg_copy_pipe(1, (uint32_t)xg_copy_order(to.fmt)));
-    g_xgc_push(c->cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_xgc[1].layout, 0, 2, w);
-    pvkCmdPushConstants(c->cb, g_xgc[1].layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
-    pvkCmdDispatch(c->cb, (uint32_t)((r[2] + 3) / 4 - r[0] / 4 + 7) / 8, (uint32_t)(r[3] - r[1] + 7) / 8, 1);
+    pvkCmdBindPipeline(c->cb, VK_PIPELINE_BIND_POINT_COMPUTE, xg_copy_pipe(k, one ? 0 : (uint32_t)xg_copy_order(to.fmt)));
+    g_xgc_push(c->cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_xgc[k].layout, 0, 2, w);
+    pvkCmdPushConstants(c->cb, g_xgc[k].layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
+    pvkCmdDispatch(c->cb, (uint32_t)((r[2] + n - 1) / n - r[0] / n + 7) / 8, (uint32_t)(r[3] - r[1] + 7) / 8, 1);
 }

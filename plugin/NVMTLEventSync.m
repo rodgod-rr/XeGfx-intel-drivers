@@ -566,7 +566,7 @@ static int nvmtl_skip_empty_on(void) {
         (void)nvmtl_vk_interval_seconds(&_gpuTiming, &deviceStart, &deviceEnd);
     nvmtl_surface_finish_writes(self);
     nvmtl_busy_mark_done(self);
-    nvmtl_rw_landed(self);   // <wtl/>
+    nvmtl_rw_landed(self, deviceEnd > deviceStart ? deviceEnd - deviceStart : 0);   // <wtl/>
     [_completionCondition lock];
     _gpuStart = deviceStart; _gpuEnd = deviceEnd;
     _legacyKernelEnd = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
