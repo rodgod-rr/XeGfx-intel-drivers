@@ -168,13 +168,13 @@ static BOOL nvmtl_rw_pages(void) {
     static int env = -2; if (env == -2) { const char *e = getenv("NVMTL_PAGE_LAYERS"); env = e && (*e == '0' || *e == '1') ? *e - '0' : -1; }
     return env >= 0 ? env : (nvmtl_xe_opt() & 2147483648u) == 0;
 }
+#include "xg_fullscreen.h"
 // Chromium and every Electron app. Their GPU process draws each piece of a page into a surface of its own and gives it to a CALayer; every
 // piece was waited for here (190 a second at 4K, 85 % of the thread's time). The same rules as Safari's pages, with these differences:
 //  - the surfaces have no name to go by. What says that one is for the compositor is the process itself: it has been a layer's contents. A
 //    surface's first drawing, before that, is waited for; so is one that never goes to a layer (a capture, a video being encoded), which somebody may read with the CPU.
 //  - a late piece does not send it back to waiting for each of its own: it then waits for the piece before, so one is on its way at most.
 // NVMTL_CHROMIUM_LAYERS=0 for one process; the switch for Safari's pages turns this off too.
-extern char ***_NSGetArgv(void); extern int *_NSGetArgc(void);
 static BOOL nvmtl_rw_chromium(void) {
     static int on = -1;
     if (on < 0) { int is = 0; for (int i = 1; i < *_NSGetArgc() && !is; i++) is = !strcmp((*_NSGetArgv())[i], "--type=gpu-process");
@@ -185,12 +185,17 @@ static const void *const nvmtl_rw_shown_key = &nvmtl_rw_shown_key;
 static IMP gRwSetContents;
 static void nvmtl_rw_set_contents(id layer, SEL sel, id what) {
     if (what && CFGetTypeID((__bridge CFTypeRef)what) == IOSurfaceGetTypeID() && !objc_getAssociatedObject(what, nvmtl_rw_shown_key)) objc_setAssociatedObject(what, nvmtl_rw_shown_key, @YES, OBJC_ASSOCIATION_RETAIN);
+    nvmtl_fs_wanted(layer);   // xg_fullscreen.h
     ((void (*)(id, SEL, id))gRwSetContents)(layer, sel, what);
+    nvmtl_fs_given(layer);
 }
-static BOOL nvmtl_rw_shown(IOSurfaceRef s) {   // has this process given it to a layer?
+static void nvmtl_rw_hook_contents(void) {
     static dispatch_once_t once; dispatch_once(&once, ^{
         Method m = class_getInstanceMethod(objc_getClass("CALayer"), sel_registerName("setContents:"));
         if (m) { gRwSetContents = method_getImplementation(m); method_setImplementation(m, (IMP)nvmtl_rw_set_contents); } });
+}
+static BOOL nvmtl_rw_shown(IOSurfaceRef s) {   // has this process given it to a layer?
+    nvmtl_rw_hook_contents();
     return objc_getAssociatedObject((__bridge id)s, nvmtl_rw_shown_key) != nil;
 }
 static BOOL nvmtl_rw_layer(NVMTLTexture *r) {
