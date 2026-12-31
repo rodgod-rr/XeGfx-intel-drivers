@@ -22,7 +22,7 @@
 // 3840x2160 desktop one window in ten took over 6 ms, so the app was waiting by itself nearly all the time. NVMTL_READER_LATE=<us>
 // for one process, 0 the fixed 6 ms.
 //
-// Safari's pages (2147483648 in xe-live's second number, off by default; NVMTL_PAGE_LAYERS=0|1 for one process). WebKit's GPU process draws each
+// Safari's pages (on; 2147483648 in xe-live's second number turns only this off; NVMTL_PAGE_LAYERS=0|1 for one process). WebKit's GPU process draws each
 // piece of a page ("WebKit LayerBacking") and flushes it, and every flush waited here: 60 to 120 ms in a row when a page with a video
 // changes size. The same rules hold, with two differences:
 //  - "scheduled" is asked for on the caller's own stack: WebKit itself flushing a piece it is about to hand over goes on; anybody else
@@ -166,7 +166,7 @@ static BOOL nvmtl_rw_told(void) {   // does the compositor wait? Asked four time
 static BOOL nvmtl_rw_webkit(void) { static int on = -1; if (on < 0) { const char *p = getprogname(); on = p && (!strcmp(p, "com.apple.WebKit.GPU") || getenv("NVMTL_PAGE_LAYERS")); } return on; }
 static BOOL nvmtl_rw_pages(void) {
     static int env = -2; if (env == -2) { const char *e = getenv("NVMTL_PAGE_LAYERS"); env = e && (*e == '0' || *e == '1') ? *e - '0' : -1; }
-    return env >= 0 ? env : (nvmtl_xe_opt() & 2147483648u) != 0;
+    return env >= 0 ? env : (nvmtl_xe_opt() & 2147483648u) == 0;
 }
 static BOOL nvmtl_rw_layer(NVMTLTexture *r) {
     if (!r->_surf || !r->_hostImg) return NO;

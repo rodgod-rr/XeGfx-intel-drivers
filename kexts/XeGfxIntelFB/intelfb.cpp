@@ -2852,7 +2852,7 @@ public:
                                 t[NVK5_T_HTOT], t[NVK5_T_VTOT], t[NVK5_T_PCLK]);
                         fClock = xifbRealClock(t[NVK5_T_PCLK], (uint64_t)t[NVK5_T_HTOT] * t[NVK5_T_VTOT], s0, s1); gVblClockHz = (int)fClock;
                         XIFBLOG("pixel clock measured %u (%d ppm; %u frames in %u us, display clock %u us)%s", fClock, (int)(((int64_t)fClock - t[NVK5_T_PCLK]) * 1000000 / t[NVK5_T_PCLK]),
-                                s1.frame - s0.frame, s1.at - s0.at, s1.clock - s0.clock, gVblClock ? "" : ", not used (xeintelfbvblclock=1)");
+                                s1.frame - s0.frame, s1.at - s0.at, s1.clock - s0.clock, gVblClock ? "" : ", not used (xeintelfbvblclock=0)");
                     }
                     XIFBLOG("refresh measured %u.%02u Hz, reported %u.%02u Hz", meas >> 16, ((meas & 0xffff) * 100) >> 16,
                             fHz16 >> 16, ((fHz16 & 0xffff) * 100) >> 16);
@@ -3007,7 +3007,7 @@ OSDefineMetaClassAndStructors(XeGfxIntelFramebuffer, IONDRVFramebuffer)
 XeGfxIntelFramebuffer *XeGfxIntelFramebuffer::gFb;
 int XeGfxIntelFramebuffer::gDownWaitMs = 2000;
 int XeGfxIntelFramebuffer::gScalerFix = 7;
-int XeGfxIntelFramebuffer::gVblRest, XeGfxIntelFramebuffer::gVblRestTimes, XeGfxIntelFramebuffer::gVblRestGiven, XeGfxIntelFramebuffer::gVblClock, XeGfxIntelFramebuffer::gVblClockHz;
+int XeGfxIntelFramebuffer::gVblRest = 1, XeGfxIntelFramebuffer::gVblRestTimes, XeGfxIntelFramebuffer::gVblRestGiven, XeGfxIntelFramebuffer::gVblClock = 1, XeGfxIntelFramebuffer::gVblClockHz;
 XifbWhy XeGfxIntelFramebuffer::gWhyNow;
 int XeGfxIntelFramebuffer::gRestore = 47;
 bool XeGfxIntelFramebuffer::gHidpiNative = false;
@@ -3016,11 +3016,11 @@ SYSCTL_INT(_debug, OID_AUTO, xefb_colour_sets, CTLFLAG_RD | CTLFLAG_LOCKED, &XeG
 SYSCTL_INT(_debug, OID_AUTO, xefb_colour_flags, CTLFLAG_RD | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gColFlags, 0, "in use: 1 linearization, 2 gamma, 4 matrix");
 SYSCTL_INT(_debug, OID_AUTO, xefb_colour_us, CTLFLAG_RD | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gColUs, 0, "last write of the colour stages, us");
 SYSCTL_INT(_debug, OID_AUTO, xefb_vbl_rest, CTLFLAG_RW | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gVblRest, 0,
-           "vblanks IOGraphics is told of when the picture moves after the panel may have been in self refresh, to take their time again (0: none, 1 is enough)");
+           "vblanks IOGraphics is told of when the picture moves after the panel may have been in self refresh, to take their time again (1, the default, is enough; 0: none; boot-arg xeintelfbvblrest)");
 SYSCTL_INT(_debug, OID_AUTO, xefb_vbl_rest_times, CTLFLAG_RD | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gVblRestTimes, 0, "times the picture moved after such a rest");
 SYSCTL_INT(_debug, OID_AUTO, xefb_vbl_rest_given, CTLFLAG_RD | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gVblRestGiven, 0, "vblanks passed on for it");
 SYSCTL_INT(_debug, OID_AUTO, xefb_vbl_clock, CTLFLAG_RW | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gVblClock, 0,
-           "1: the length of a frame IOGraphics gets comes from the pixel clock measured at the start, 0: from the panel's EDID; from the next change of mode");
+           "1 (default): the length of a frame IOGraphics gets comes from the pixel clock measured at the start, 0: from the panel's EDID; from the next change of mode; boot-arg xeintelfbvblclock");
 SYSCTL_INT(_debug, OID_AUTO, xefb_vbl_clock_hz, CTLFLAG_RD | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gVblClockHz, 0, "the pixel clock measured at the start, Hz (the EDID's when it could not be measured)");
 SYSCTL_INT(_debug, OID_AUTO, xefb_scaler_fix, CTLFLAG_RW | CTLFLAG_LOCKED, &XeGfxIntelFramebuffer::gScalerFix, 0,
            "display 13, at the next change of size: 1 underrun recovery off, 2 programmed pipe slots, 4 plane slots");

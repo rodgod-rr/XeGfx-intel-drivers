@@ -8322,7 +8322,7 @@ static void nvmtl_late_present(void) {
 // 268435456, for WindowServer, re-read: CoreAnimation's wait for the GPU in the middle of a frame is skipped (nvmtl_ca_periodic).
 // 536870912, for the other processes, re-read: a command buffer that touches no surface does not hold the app at commit (nvmtl_bare_nowait).
 // 1073741824, for the other processes, read when each starts: low-latency encoding sessions, refused by macOS, on our encoder (video/vt/xelowlat.c).
-// 2147483648, for Safari's GPU process (and Mail's), re-read: a piece of a page is handed over without waiting for the GPU (xg_readerwait.h).
+// 2147483648 turns something OFF, for Safari's GPU process (and Mail's), re-read: a piece of a page waits for the GPU again (xg_readerwait.h).
 // For measuring only: 131072 of the second number, the time of each pass of WindowServer (nvmtl_pt_live), and 4194304 of the first, the CPU profile.
 #define NVMTL_XE_LIVE_MEASURE 4194304u
 #define NVMTL_XE_LIVE2_CHOICE (131072u | 268435456u | 536870912u | 1073741824u | 2147483648u)

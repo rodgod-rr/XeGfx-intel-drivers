@@ -1696,13 +1696,13 @@ static const unsigned kXePanelWaitMs = 1000;
 SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_queue_waits, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXePanelWaits, "times WindowServer waited for a surface still queued for the Intel panel");
 SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_queue_timeouts, CTLFLAG_RD | CTLFLAG_LOCKED, (SInt64 *)&gCntXePanelTimeouts, "of those, waits that ran out (1 s)");
 SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_xe_queue_us_max, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXePanelWaitMaxUs, 0, "longest of those waits, us (write 0 to reset)");
-// debug.xeaccel_iop_xe_drain / boot-arg xegfxdrain=1: a queue that stays full is emptied by one (xe_drain.h). gXeNext is the last frame
+// A queue that stays full is emptied by one (xe_drain.h), unless debug.xeaccel_iop_xe_drain / boot-arg xegfxdrain is 0. gXeNext is the last frame
 // queued, kept with a reference until its turn comes; `s` is null when it carries more than one picture (planes, colour). gXePanelLock.
 #include "xe_drain.h"
-static int gXeDrainOn;
+static int gXeDrainOn = 1;
 static struct { unsigned seq; const void *pipe; IOSurface *s; uint64_t t; } gXeNext;
 static SInt64 gCntXeDrain, gCntXeDrainTry, gCntXeDrainFull, gCntXeDrainRedo;
-SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_xe_drain, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeDrainOn, 0, "1 = when the Intel panel's queue stays full, show its newest frame and skip one (up to 75 Hz); 0 (default) = never (boot-arg xegfxdrain=1)");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_xe_drain, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeDrainOn, 0, "1 (default) = when the Intel panel's queue stays full, show its newest frame and skip one (up to 75 Hz); 0 = never (boot-arg xegfxdrain=0)");
 SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_drained, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gCntXeDrain, "frames skipped to empty the queue");
 SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_drain_tries, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gCntXeDrainTry, "times it was tried");
 SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_drain_full, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gCntXeDrainFull, "frames shown with the next one already waiting for 3 ms (counted with the key on)");

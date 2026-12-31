@@ -1,0 +1,220 @@
+--- a/src/intel/vulkan/anv_cmd_buffer.c
++++ b/src/intel/vulkan/anv_cmd_buffer.c
+@@ -1127,7 +1127,7 @@
+    struct anv_bind_point_state *bind_state = comp_state->base;
+    struct anv_push_constants *data = &bind_state->push_constants;
+    const struct brw_cs_prog_data *cs_prog_data = get_cs_prog_data(comp_state);
+-   const struct anv_push_range *range = &comp_state->shader->bind_map.push_ranges[0];
++   const struct anv_pipeline_bind_map *bind_map = &comp_state->shader->bind_map;
+ 
+    const struct intel_cs_dispatch_info dispatch =
+       brw_cs_get_dispatch_info(devinfo, cs_prog_data, NULL);
+@@ -1146,8 +1146,22 @@
+    if (state.map == NULL)
+       return state;
+ 
++   /* Gather the registers the shader reads (see split_cs_push_range) */
++   uint8_t payload[DIV_ROUND_UP(sizeof(struct anv_push_constants), 32) * 32] = { 0 };
++   unsigned payload_size = 0;
++   for (unsigned i = 0; i < ARRAY_SIZE(bind_map->push_ranges); i++) {
++      const struct anv_push_range *range = &bind_map->push_ranges[i];
++      if (range->length == 0 || range->set != ANV_DESCRIPTOR_SET_PUSH_CONSTANTS)
++         break;
++      const unsigned start = range->start * 32, size = range->length * 32;
++      assert(start < sizeof(*data) && payload_size + size <= sizeof(payload));
++      memcpy(payload + payload_size, (const char *)data + start,
++             MIN2(size, sizeof(*data) - start));
++      payload_size += size;
++   }
++
+    void *dst = state.map;
+-   const void *src = (char *)data + (range->start * 32);
++   const void *src = payload;
+ 
+    if (cs_prog_data->push.cross_thread.size > 0) {
+       memcpy(dst, src, cs_prog_data->push.cross_thread.size);
+@@ -1160,8 +1174,7 @@
+          memcpy(dst, src, cs_prog_data->push.per_thread.size);
+ 
+          uint32_t *subgroup_id = dst +
+-            offsetof(struct anv_push_constants, subgroup_id) -
+-            (range->start * 32 + cs_prog_data->push.cross_thread.size);
++            offsetof(struct anv_push_constants, subgroup_id) % 32;
+          *subgroup_id = t;
+ 
+          dst += cs_prog_data->push.per_thread.size;
+--- a/src/intel/vulkan/anv_nir.h
++++ b/src/intel/vulkan/anv_nir.h
+@@ -130,6 +130,7 @@
+    bool mesh_dynamic;
+    bool use_fs_color_offset;
+    bool use_fs_color_map;
++   bool split_cs_push;
+ };
+ 
+ bool anv_nir_shrink_push_constant_ranges(nir_shader *nir);
+--- a/src/intel/vulkan/anv_nir_compute_push_layout.c
++++ b/src/intel/vulkan/anv_nir_compute_push_layout.c
+@@ -459,6 +459,26 @@
+    return false;
+ }
+ 
++/* Offset in the pushed payload of a byte of anv_push_constants. The registers
++ * of anv_pipeline_bind_map::push_ranges follow each other, whatever lies
++ * between them in the structure.
++ */
++static unsigned
++push_payload_offset(const struct anv_pipeline_bind_map *map, unsigned base)
++{
++   unsigned payload = 0;
++   for (unsigned i = 0; i < ARRAY_SIZE(map->push_ranges); i++) {
++      const struct anv_push_range *range = &map->push_ranges[i];
++      if (range->length == 0 || range->set != ANV_DESCRIPTOR_SET_PUSH_CONSTANTS)
++         break;
++      if (base >= range->start * 32u &&
++          base < (range->start + range->length) * 32u)
++         return payload + base - range->start * 32;
++      payload += range->length * 32;
++   }
++   return base - map->push_ranges[0].start * 32;
++}
++
+ static bool
+ lower_to_push_data_intel(nir_builder *b,
+                          nir_intrinsic_instr *intrin,
+@@ -502,7 +522,10 @@
+          else if (anv_drv_const_includes_offset(drv_data.cs.unaligned_invocations_x, base))
+             state->bind_map->binding_mask |= ANV_PIPELINE_BIND_MASK_UNALIGNED_INV_X;
+       }
+-      nir_intrinsic_set_base(intrin, base - base_offset);
++      nir_intrinsic_set_base(intrin,
++                             b->shader->info.stage == MESA_SHADER_COMPUTE ?
++                             push_payload_offset(state->bind_map, base) :
++                             base - base_offset);
+ 
+       if (brw_shader_stage_is_bindless(b->shader->info.stage) ||
+           brw_shader_stage_has_inline_data(state->devinfo, b->shader->info.stage)) {
+@@ -540,7 +563,10 @@
+             intrin->def.num_components,
+             intrin->def.bit_size,
+             intrin->src[0].ssa,
+-            .base = nir_intrinsic_base(intrin) - base_offset,
++            .base = b->shader->info.stage == MESA_SHADER_COMPUTE ?
++                    push_payload_offset(state->bind_map,
++                                        nir_intrinsic_base(intrin)) :
++                    nir_intrinsic_base(intrin) - base_offset,
+             .range = nir_intrinsic_range(intrin));
+       }
+       nir_def_replace(&intrin->def, data);
+@@ -648,6 +674,66 @@
+       .start = push_start / 32,
+       .length = push_size / 32,
+    };
++}
++
++/* Before Gfx12.5 the thread dispatcher loads the whole CURBE read length into
++ * the registers of every compute thread, which bounds how many threads start
++ * per second (about 0.75 clock a register on Gfx12.0). The client's constants,
++ * the driver's and the subgroup ID sit far apart in anv_push_constants, so
++ * push only the registers that hold something the shader reads.
++ *
++ * Works on whole registers: the alignment and the order do not change and the
++ * subgroup ID stays in the last one (see brw_cs_fill_push_const_info).
++ */
++static void
++split_cs_push_range(const struct push_data *data,
++                    struct anv_pipeline_bind_map *map)
++{
++   if (map->push_ranges[0].length == 0)
++      return;
++
++   struct anv_push_range ranges[DIV_ROUND_UP(PUSH_CONSTANTS_DWORDS, 8)];
++   unsigned count = 0;
++
++   for (unsigned r = 0; r < ARRAY_SIZE(ranges); r++) {
++      bool used = false;
++      for (unsigned d = r * 8; d < MIN2((r + 1) * 8, PUSH_CONSTANTS_DWORDS); d++)
++         used |= BITSET_TEST(data->push_dwords, d);
++      if (!used)
++         continue;
++
++      if (count > 0 &&
++          ranges[count - 1].start + ranges[count - 1].length == r) {
++         ranges[count - 1].length++;
++      } else {
++         ranges[count++] = (struct anv_push_range) {
++            .set = ANV_DESCRIPTOR_SET_PUSH_CONSTANTS,
++            .start = r,
++            .length = 1,
++         };
++      }
++   }
++
++   /* Close the smallest gaps until everything fits */
++   while (count > ARRAY_SIZE(map->push_ranges)) {
++      unsigned best = 0, best_gap = UINT_MAX;
++      for (unsigned i = 0; i + 1 < count; i++) {
++         const unsigned gap =
++            ranges[i + 1].start - (ranges[i].start + ranges[i].length);
++         if (gap < best_gap) {
++            best_gap = gap;
++            best = i;
++         }
++      }
++      ranges[best].length =
++         ranges[best + 1].start + ranges[best + 1].length - ranges[best].start;
++      memmove(&ranges[best + 1], &ranges[best + 2],
++              (count - best - 2) * sizeof(ranges[0]));
++      count--;
++   }
++
++   memset(map->push_ranges, 0, sizeof(map->push_ranges));
++   memcpy(map->push_ranges, ranges, count * sizeof(ranges[0]));
+ }
+ 
+ bool
+@@ -806,6 +892,9 @@
+       push_constant_range = shrinked_push_constant_range;
+    }
+ 
++   if (push_info->split_cs_push)
++      split_cs_push_range(&data, map);
++
+    /* Finally lower the application's push constants & driver' push data */
+    progress |= nir_shader_intrinsics_pass(
+       nir, lower_to_push_data_intel,
+@@ -827,7 +916,12 @@
+           (robust_flags & BRW_ROBUSTNESS_UBO))
+          prog_data->robust_ubo_ranges |= (uint8_t) (1 << i);
+ 
+-      prog_data->push_sizes[i] = map->push_ranges[i].length * 32;
++      /* The compute payload is a single block, however many ranges fill it */
++      if (nir->info.stage == MESA_SHADER_COMPUTE)
++         prog_data->push_sizes[0] = (i == 0 ? 0 : prog_data->push_sizes[0]) +
++                                    map->push_ranges[i].length * 32;
++      else
++         prog_data->push_sizes[i] = map->push_ranges[i].length * 32;
+    }
+ 
+    unsigned push_start = push_constant_range.start * 32;
+@@ -877,7 +971,7 @@
+    case MESA_SHADER_COMPUTE: {
+       const int subgroup_id_index =
+          BITSET_TEST(data.push_dwords, anv_drv_const_offset(subgroup_id) / 4) ?
+-         (anv_drv_const_offset(subgroup_id) - push_start) / 4 : -1;
++         push_payload_offset(map, anv_drv_const_offset(subgroup_id)) / 4 : -1;
+       struct brw_cs_prog_data *cs_prog_data = brw_cs_prog_data(prog_data);
+       brw_cs_fill_push_const_info(devinfo, cs_prog_data, subgroup_id_index);
+       break;
+--- a/src/intel/vulkan/anv_shader_compile.c
++++ b/src/intel/vulkan/anv_shader_compile.c
+@@ -1699,6 +1699,9 @@
+                   .use_fs_color_offset   = pdevice->uses_efficient_64bit &&
+                                            shader_data->bind_map.surface_count > 0 &&
+                                            shader_data->bind_map.surface_to_descriptor[0].set == ANV_DESCRIPTOR_SET_COLOR_ATTACHMENTS,
++                  .split_cs_push         = nir->info.stage == MESA_SHADER_COMPUTE &&
++                                           pdevice->info.verx10 < 125 &&
++                                           !device->vk.enabled_features.deviceGeneratedCommands,
+                   .use_fs_color_map      = pdevice->uses_efficient_64bit &&
+                                            shader_data->bind_map.surface_count > 0 &&
+                                            shader_data->bind_map.surface_to_descriptor[0].set == ANV_DESCRIPTOR_SET_COLOR_ATTACHMENTS &&
