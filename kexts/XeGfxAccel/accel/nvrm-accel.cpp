@@ -1702,7 +1702,7 @@ SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_xe_queue_us_max, CTLFLAG_RW | CTLFLAG_L
 static int gXeDrainOn;
 static struct { unsigned seq; const void *pipe; IOSurface *s; uint64_t t; } gXeNext;
 static SInt64 gCntXeDrain, gCntXeDrainTry, gCntXeDrainFull, gCntXeDrainRedo;
-SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_xe_drain, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeDrainOn, 0, "1 = when the Intel panel's queue stays full, show its newest frame and skip one; 0 (default) = never (boot-arg xegfxdrain=1)");
+SYSCTL_INT(_debug, OID_AUTO, xeaccel_iop_xe_drain, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_KERN, &gXeDrainOn, 0, "1 = when the Intel panel's queue stays full, show its newest frame and skip one (up to 75 Hz); 0 (default) = never (boot-arg xegfxdrain=1)");
 SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_drained, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gCntXeDrain, "frames skipped to empty the queue");
 SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_drain_tries, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gCntXeDrainTry, "times it was tried");
 SYSCTL_QUAD(_debug, OID_AUTO, xeaccel_iop_xe_drain_full, CTLFLAG_RD | CTLFLAG_LOCKED | CTLFLAG_KERN, &gCntXeDrainFull, "frames shown with the next one already waiting for 3 ms (counted with the key on)");
@@ -2577,11 +2577,13 @@ static int nvXeDrainArm(IOService *fb, unsigned w, unsigned h, unsigned lines, I
 }
 static void nvXeDrainShown(void)
 {
-    if (gXeDrainOn != 1 || !gXePanelLock) { gXeDrain.streak = 0; return; }
+    const int p = gIopVblPipe;
+    if (gXeDrainOn != 1 || !gXePanelLock || p < 0 || !gXeMmio || gXeLinePipe != p) { gXeDrain.streak = 0; return; }
+    const uint32_t vt = ((volatile uint32_t *)gXeMmio->getVirtualAddress())[(0x6000C + p * 0x1000) / 4];
     IOLockLock(gXePanelLock);
     const uint64_t ns = nvXeDrainNext(gXeSwap.pipe, gXeSwap.turn, nullptr, nullptr);
     IOLockUnlock(gXePanelLock);
-    xe_drain_shown(gXeDrain, ns);
+    xe_drain_shown(gXeDrain, (uint32_t)((uint64_t)((vt >> 16) + 1) * gXeLineNs / 1000), ns);
     if (gXeDrain.streak) OSAddAtomic64(1, &gCntXeDrainFull);
 }
 // performTransaction, for the frame shown before its turn: is it still what the plane reads? Armed again to find out: refused while a mode

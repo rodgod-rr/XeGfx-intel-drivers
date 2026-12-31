@@ -25,7 +25,7 @@ struct World {
     XeDrain d{0, 0, 0}; int ahead = -1; unsigned drains = 0, tries = 0, redo = 0; std::vector<U> when;
     int nextPic = 0; bool drawing = false, tick = false; const char *name = "";
     int tornWrites = 0, unfinished = 0, crossed = 0;
-    World(double hz, const char *n) : name(n) { T = (U)(1e6 / hz + .5); total = 1125; lineNs = (unsigned)(T * 1000 / total); T = (U)total * lineNs / 1000; }
+    World(double hz, const char *n) : name(n) { T = (U)(1e6 / hz + .5); total = hz < 100 ? 2266 : 1133; lineNs = (unsigned)(T * 1000 / total); T = (U)total * lineNs / 1000; }
     void at(U t, std::function<void()> f) { ev.emplace(t < now ? now : t, f); }
     void run(U to) { while (!ev.empty() && ev.begin()->first <= to) { auto f = ev.begin()->second; now = ev.begin()->first; ev.erase(ev.begin()); f(); } if (to > now) now = to; }
     unsigned line() const { return (unsigned)(((now + (U)active * lineNs / 1000) % T) * 1000 / lineNs) % total; }   // vblanks start at multiples of T
@@ -66,7 +66,7 @@ struct World {
         }
         armed = p.surf; armedPic = p.id;
         const U v = vbl();
-        at(v + 60, [=, this] { if (!took) xe_drain_shown(d, on && cand() ? (now - q.front().queued) * 1000 : 0); over_(me); });
+        at(v + 60, [=, this] { if (!took) xe_drain_shown(d, (uint32_t)T, on && cand() ? (now - q.front().queued) * 1000 : 0); over_(me); });
     }
     void over_(const Pic &me) { busy = false; if (ahead >= 0) { over.push_back(me.id); freeS.push_back(me.surf); at(now, [this] { draw(); }); } else finish(me.id, me.surf); perform(); }
     void go(U us) { at(T, [this] { vblank(); }); run(us); }
@@ -90,12 +90,13 @@ static void sane(World &w, bool skipsOnly = true) {
 static void say(World &w, const R &r) { if (!quiet) printf("ok  %-46s full %3.0f %%  input to panel %4.1f ms  late %u  skipped %u\n", w.name, r.full * 100, r.lat, r.hitch, r.skip); }
 int main(int c, char **v) {
     const bool old = c > 1 && !strcmp(v[1], "old"), q = c > 1 && !strcmp(v[1], "quiet"); quiet = old || q;
-    for (double hz : {60., 90., 120.}) for (int late = 0; late < 3; late++) {
+    for (double hz : {48., 60., 75., 90., 120.}) for (int late = 0; late < 3; late++) {
         char n[99]; snprintf(n, sizeof n, "%.0f Hz, %s", hz, late == 0 ? "nothing late" : late == 1 ? "one late picture" : "a late picture every 3 s");
         World w(hz, n); w.on = !old; if (hz > 100) w.drawUs = w.gpuUs = 1500; if (hz == 90) w.drawUs = w.gpuUs = 2000;
         if (late == 1) w.slowDraw[60] = (U)(w.T * 1.3); if (late == 2) for (int i = 60; i < 5000; i += (int)(3 * hz)) w.slowDraw[i] = (U)(w.T * 1.3);
         w.go(20000000); sane(w); const R r = look(w, 4000000); say(w, r);
         if (!late) check(!w.tries, "tried with the queue never full", n);
+        if (hz > 80) { check(!w.tries, "tried at a rate where the full queue is what keeps it smooth", n); continue; }
         if (late == 1) check(r.full == 0 && w.drains == 1, "the queue did not empty, or more than one picture went", n);
         if (late == 2) check(r.full < .5 && w.drains >= 4, "the queue stayed full", n);
     }

@@ -8,9 +8,12 @@
 #define XE_DRAIN_WAIT   3000000ull      // ns the next one must have waited to count, and the time kept free before the vblank
 #define XE_DRAIN_GAP    1000000000ull   // ns between two tries; doubles up to the next while the queue fills again soon after
 #define XE_DRAIN_GAPMAX 4000000000ull   // 8 s left a queue full for 6 s on the G15: a second heavy frame had filled it 0.06 s after it was emptied
+// Shortest refresh it works for, us: 75 Hz. At 120 Hz the pictures that take longer than one refresh fill the queue again every 0.3 to 2 s, each
+// time with a picture shown twice, and the full queue is what hides the others: on the G15, 14.5 ms and 24 late pictures with it, 14.5 and 25 without.
+#define XE_DRAIN_FRAME  13000u
 struct XeDrain { unsigned streak; uint64_t last, gap; };
-// a picture is on the panel; `waited`: ns since the one after it was queued, 0 = none is
-static inline void xe_drain_shown(XeDrain &d, uint64_t waited) { d.streak = waited >= XE_DRAIN_WAIT ? d.streak + 1 : 0; }
+// a picture is on the panel; `frame`: the refresh, us, 0 = not known; `waited`: ns since the one after it was queued, 0 = none is
+static inline void xe_drain_shown(XeDrain &d, uint32_t frame, uint64_t waited) { d.streak = frame >= XE_DRAIN_FRAME && waited >= XE_DRAIN_WAIT ? d.streak + 1 : 0; }
 static inline bool xe_drain_due(const XeDrain &d, uint64_t now) { return d.streak >= XE_DRAIN_FULL && (!d.last || now - d.last >= d.gap); }
 static inline void xe_drain_tried(XeDrain &d, uint64_t now, bool skipped)
 {

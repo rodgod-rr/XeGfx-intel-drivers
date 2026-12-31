@@ -21,6 +21,7 @@ broken "the GPU not waited for" 'if (!d.ready(xe_drain_wait(now))) return false;
 broken "a try at every full queue" 'd.gap = !d.gap || (skipped && !soon) ? XE_DRAIN_GAP' 'd.gap = skipped || !soon || soon ? 1'
 broken "a try at the first full picture" 'd.streak >= XE_DRAIN_FULL' 'd.streak >= 1'
 broken "a pause of up to 8 s between tries" 'XE_DRAIN_GAPMAX 4000000000ull' 'XE_DRAIN_GAPMAX 8000000000ull'
+broken "every refresh rate allowed" 'frame >= XE_DRAIN_FRAME && ' 'frame > 0 && '
 broken "waiting up to the vblank" 'const uint32_t a = left - keep, b = (left - 120) / 8 * 7;' 'const uint32_t a = left, b = left; (void)keep;'
 wait; cat "$T"/o*; grep -qE "BAD|error|Assertion" "$T"/o* && rc=1
 exit $rc
