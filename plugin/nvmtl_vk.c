@@ -433,7 +433,8 @@ void nvmtl_vk_counts(uint64_t *bm, uint64_t *bg, uint64_t *im, uint64_t *ig, siz
     X(vkCmdPipelineBarrier) X(vkCmdClearColorImage) X(vkCmdClearAttachments) X(vkCmdClearDepthStencilImage) X(vkDeviceWaitIdle) X(vkFreeCommandBuffers) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdSetPrimitiveTopology) X(vkCmdSetPrimitiveRestartEnable) X(vkCmdBindVertexBuffers) X(vkCreateDescriptorSetLayout) X(vkCreateDescriptorPool) X(vkDestroyDescriptorPool) X(vkDestroyDescriptorSetLayout) X(vkAllocateDescriptorSets) X(vkUpdateDescriptorSets) X(vkCmdBindDescriptorSets) X(vkCreateSampler) X(vkDestroySampler) X(vkFreeDescriptorSets) X(vkCmdSetBlendConstants) X(vkCmdSetStencilReference) X(vkCmdSetDepthBias) X(vkCmdFillBuffer) X(vkCmdBindIndexBuffer) X(vkCmdDrawIndexed) X(vkCmdCopyImage) X(vkCmdBlitImage) X(vkGetBufferDeviceAddress) X(vkCmdWriteTimestamp) X(vkCreateQueryPool) X(vkCmdResetQueryPool) X(vkCmdBeginQuery) X(vkCmdEndQuery) X(vkCmdCopyQueryPoolResults) X(vkGetQueryPoolResults) X(vkDestroyQueryPool) X(vkResetQueryPool) X(vkCmdDrawIndirect) X(vkCmdDrawIndexedIndirect) X(vkCmdDispatchIndirect) X(vkCmdSetCullMode) X(vkCmdSetFrontFace) X(vkCmdSetDepthTestEnable) X(vkCmdSetDepthWriteEnable) X(vkCmdSetDepthCompareOp) \
     X(vkDestroyBuffer) X(vkFreeMemory) X(vkDestroyImage) X(vkDestroyImageView) X(vkDestroyFramebuffer) X(vkDestroyCommandPool) \
     X(vkCmdSetStencilTestEnable) X(vkCmdSetStencilOp) X(vkCmdSetStencilCompareMask) X(vkCmdSetStencilWriteMask) X(vkCmdSetDepthBiasEnable) \
-    X(vkCmdSetDepthBoundsTestEnable) X(vkCmdSetDepthBounds)
+    X(vkCmdSetDepthBoundsTestEnable) X(vkCmdSetDepthBounds) \
+    X(vkCreatePipelineCache) X(vkDestroyPipelineCache) X(vkGetPipelineCacheData)
 static int g_dyn3;
 static int g_provoking;   /* provoking vertex is per-draw dynamic state, and the last vertex can provoke */
 static _Thread_local int t_ms_storage;   // set around the one creation in nvmtl_vk_image_create_ms_storage
@@ -611,6 +612,7 @@ static int nvmtl_storage_view_needed(uint32_t format, int requested, int native_
 }
 
 #include "xg_subgroup.h"
+#include "nvmtl_vs_simd32.h"
 int nvmtl_xe_on(void), nvmtl_xe_on_start(void); unsigned nvmtl_xe_opt(void);   // xe-live, NVMTLObjects.m
 // <wtl> A kernel that depends on the width of its SIMD group is compiled for 32 threads, the width Metal code is told (xg_subgroup.h).
 // Intel only, on by default: NVMTL_SIMD32=0 with NVMTL_PROCESS_ENV=1, turns it off.
@@ -621,8 +623,35 @@ static int xg_simd32_wanted(void)
     return on;
 }
 static int g_cs_simd32;   // wanted, and the device can
+static int g_fs_simd32;   // fragment shaders that depend on the width can ask for 32
 static const VkPipelineShaderStageRequiredSubgroupSizeCreateInfo k_simd32 = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, NULL, 32 };
 static const void *nvmtl_cs_width(int needs) { return needs && g_cs_simd32 ? &k_simd32 : NULL; }
+static const void *nvmtl_fs_width(int needs) { return needs && g_fs_simd32 ? &k_simd32 : NULL; }
+// Dual-source blend and stencil export cannot run as SIMD32 on Tiger Lake. Asking for 32 there either fails the compile or hangs the GPU.
+static int nvmtl_blend_dual_src(const nvk_rt *rt)
+{
+    if (!rt) return 0;
+    for (uint32_t i = 0; i < rt->ncol; i++) {
+        const nvk_blend_state *b = &rt->blend[i];
+        if (!b->enabled) continue;
+        const uint32_t f[4] = { b->src_rgb, b->dst_rgb, b->src_alpha, b->dst_alpha };
+        for (int k = 0; k < 4; k++)
+            if (f[k] >= VK_BLEND_FACTOR_SRC1_COLOR && f[k] <= VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA) return 1;
+    }
+    return 0;
+}
+static int nvmtl_spirv_writes_stencil(const void *code, size_t bytes)
+{
+    const uint32_t *w = (const uint32_t *)code; const size_t nw = bytes / 4;
+    if (!w || nw < 5 || w[0] != 0x07230203u) return 0;
+    for (size_t i = 5; i < nw; ) {
+        const uint32_t wc = w[i] >> 16, op = w[i] & 0xffffu;
+        if (!wc || i + wc > nw) break;
+        if (op == 71 && wc >= 4 && w[i + 2] == 11 && w[i + 3] == 5014) return 1;   // BuiltIn FragStencilRefEXT
+        i += wc;
+    }
+    return 0;
+}
 // </wtl>
 /* Every compute pipeline creation goes through here, so the no-bounds-check choice cannot miss a site. */
 static VkResult nvmtl_create_compute_pipeline(VkDevice dev, VkPipelineCache cache, const VkComputePipelineCreateInfo *info,
@@ -774,6 +803,22 @@ static VkResult nvmtl_opaque_CreateGraphicsPipelines(VkDevice dev, VkPipelineCac
     VkGraphicsPipelineCreateInfo pinfo;
     if (g_pstat) { pinfo = *info; pinfo.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR; info = &pinfo; }
     VkResult result = pvkCreateGraphicsPipelines(dev, cache, count, info, allocator, &handle);
+    if (result != VK_SUCCESS && info->stageCount && info->pStages) {   // <wtl/> SIMD32 fragment compile failed: Mesa's own width, as before
+        int asked = 0;
+        for (uint32_t i = 0; i < info->stageCount; i++) if (info->pStages[i].pNext == &k_simd32) asked = 1;
+        if (asked) {
+            if (handle) { pvkDestroyPipeline(dev, handle, allocator); handle = VK_NULL_HANDLE; }
+            VkPipelineShaderStageCreateInfo stages[4];
+            if (info->stageCount <= 4) {
+                memcpy(stages, info->pStages, info->stageCount * sizeof stages[0]);
+                for (uint32_t i = 0; i < info->stageCount; i++) if (stages[i].pNext == &k_simd32) stages[i].pNext = NULL;
+                VkGraphicsPipelineCreateInfo retry = *info; retry.pStages = stages;
+                const VkResult r32 = result;
+                result = pvkCreateGraphicsPipelines(dev, cache, 1, &retry, allocator, &handle);
+                nvlog("vk: FAILED to compile a fragment shader for 32 threads (%d); at Mesa's own width: %d - its simd_* results may be wrong", r32, result);
+            }
+        }
+    }
     if (result == VK_SUCCESS) *out = handle;
     else if (handle) pvkDestroyPipeline(dev, handle, allocator);
     return result;
@@ -1126,6 +1171,136 @@ static void nvmtl_dlss_device_features(VkPhysicalDeviceVulkan11Features *v11, Vk
     nvlog("dlss: core 1.1/1.2 device features widened to what the device supports");
 }
 
+
+// ---- Persistent VkPipelineCache (seeded from disk, atomically saved in same cache dir) ----
+static VkPipelineCache g_pipe_cache = VK_NULL_HANDLE;
+static pthread_mutex_t g_pipe_cache_mtx = PTHREAD_MUTEX_INITIALIZER;
+static char g_pipe_cache_path[PATH_MAX];
+static uint64_t g_pipe_cache_dirty = 0;
+static uint64_t g_pipe_cache_last_save_ns = 0;
+static size_t g_pipe_cache_saved_bytes = 0;
+static int g_pipe_cache_save_pending = 0;
+static unsigned g_pipe_cache_tmp_seq = 0;
+
+static void nvmtl_vk_pipe_cache_save_locked(void) {
+    if (g_pipe_cache == VK_NULL_HANDLE || g_dev == VK_NULL_HANDLE || !pvkGetPipelineCacheData || !g_pipe_cache_path[0]) return;
+    size_t sz = 0;
+    if (pvkGetPipelineCacheData(g_dev, g_pipe_cache, &sz, NULL) != VK_SUCCESS || sz == 0 || sz > (64u << 20)) return;
+    void *buf = malloc(sz);
+    if (!buf) return;
+    if (pvkGetPipelineCacheData(g_dev, g_pipe_cache, &sz, buf) != VK_SUCCESS || sz == 0) { free(buf); return; }
+    char tmp[PATH_MAX];
+    int n = snprintf(tmp, sizeof tmp, "%s.tmp.%d.%u", g_pipe_cache_path, (int)getpid(), ++g_pipe_cache_tmp_seq);
+    if (n <= 0 || (size_t)n >= sizeof tmp) { free(buf); return; }
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) { free(buf); return; }
+    const uint8_t *p = (const uint8_t *)buf;
+    size_t rem = sz;
+    int ok = 1;
+    while (rem > 0) {
+        ssize_t w = write(fd, p, rem);
+        if (w < 0) { if (errno == EINTR) continue; ok = 0; break; }
+        p += (size_t)w; rem -= (size_t)w;
+    }
+    if (close(fd) != 0) ok = 0;
+    free(buf);
+    if (ok && rename(tmp, g_pipe_cache_path) == 0) {
+        g_pipe_cache_dirty = 0;
+        g_pipe_cache_saved_bytes = sz;
+        g_pipe_cache_last_save_ns = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+    } else {
+        unlink(tmp);
+    }
+}
+
+static void nvmtl_vk_pipe_cache_atexit(void) {
+    pthread_mutex_lock(&g_pipe_cache_mtx);
+    if (g_pipe_cache != VK_NULL_HANDLE && (g_pipe_cache_dirty > 0 || g_pipe_cache_saved_bytes == 0))
+        nvmtl_vk_pipe_cache_save_locked();
+    pthread_mutex_unlock(&g_pipe_cache_mtx);
+}
+
+static void nvmtl_vk_pipe_cache_init(const VkPhysicalDeviceProperties *pp) {
+    if (!pvkCreatePipelineCache || !pvkGetPipelineCacheData || g_dev == VK_NULL_HANDLE || !pp) return;
+    const char *dis = getenv("NVMTL_NO_VK_PIPE_CACHE");
+    if (dis && dis[0] && dis[0] != '0') return;
+    NSString *spvDir = nvmtl_spvcache_dir();
+    NSString *root = spvDir.length ? [spvDir stringByDeletingLastPathComponent] : nil;
+    char uuid_hex[33];
+    for (int i = 0; i < 16; i++) snprintf(uuid_hex + i * 2, 3, "%02x", pp->pipelineCacheUUID[i]);
+    uuid_hex[32] = 0;
+    void *init_data = NULL;
+    size_t init_sz = 0;
+    if (root.length && nvmtl_dir_writable(root)) {
+        int n = snprintf(g_pipe_cache_path, sizeof g_pipe_cache_path, "%s/vkpipe-%04x-%04x-%s.bin",
+                         root.fileSystemRepresentation, pp->vendorID, pp->deviceID, uuid_hex);
+        if (n <= 0 || (size_t)n >= sizeof g_pipe_cache_path) g_pipe_cache_path[0] = 0;
+    }
+    if (g_pipe_cache_path[0]) {
+        int fd = open(g_pipe_cache_path, O_RDONLY);
+        if (fd >= 0) {
+            struct stat st;
+            if (fstat(fd, &st) == 0 && st.st_size > 0 && st.st_size <= (off_t)(64u << 20)) {
+                init_data = malloc((size_t)st.st_size);
+                if (init_data) {
+                    size_t got = 0, want = (size_t)st.st_size;
+                    while (got < want) {
+                        ssize_t r = read(fd, (uint8_t *)init_data + got, want - got);
+                        if (r < 0) { if (errno == EINTR) continue; got = 0; break; }
+                        if (r == 0) break;
+                        got += (size_t)r;
+                    }
+                    if (got == want) init_sz = want;
+                    else { free(init_data); init_data = NULL; }
+                }
+            }
+            close(fd);
+        }
+    }
+    VkPipelineCacheCreateInfo ci = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
+        .initialDataSize = init_sz,
+        .pInitialData = init_data,
+    };
+    VkResult rc = pvkCreatePipelineCache(g_dev, &ci, NULL, &g_pipe_cache);
+    if (rc != VK_SUCCESS && init_sz > 0) {
+        ci.initialDataSize = 0; ci.pInitialData = NULL;
+        rc = pvkCreatePipelineCache(g_dev, &ci, NULL, &g_pipe_cache);
+    }
+    free(init_data);
+    if (rc == VK_SUCCESS && g_pipe_cache != VK_NULL_HANDLE) {
+        g_pipe_cache_saved_bytes = init_sz;
+        g_pipe_cache_last_save_ns = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+        atexit(nvmtl_vk_pipe_cache_atexit);
+        nvlog("vk: persistent VkPipelineCache ready (%zu B seeded) at %s",
+              init_sz, g_pipe_cache_path[0] ? g_pipe_cache_path : "(in-memory)");
+    } else {
+        g_pipe_cache = VK_NULL_HANDLE;
+    }
+}
+
+static void nvmtl_vk_pipe_cache_note_compiled(void) {
+    if (g_pipe_cache == VK_NULL_HANDLE || !g_pipe_cache_path[0]) return;
+    int kick = 0;
+    uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+    pthread_mutex_lock(&g_pipe_cache_mtx);
+    g_pipe_cache_dirty++;
+    if (!g_pipe_cache_save_pending &&
+        (g_pipe_cache_saved_bytes == 0 || g_pipe_cache_dirty >= 8 || (now - g_pipe_cache_last_save_ns) >= 3000000000ULL)) {
+        g_pipe_cache_save_pending = 1;
+        kick = 1;
+    }
+    pthread_mutex_unlock(&g_pipe_cache_mtx);
+    if (kick) {
+        nvmtl_cache_io(^{
+            pthread_mutex_lock(&g_pipe_cache_mtx);
+            g_pipe_cache_save_pending = 0;
+            nvmtl_vk_pipe_cache_save_locked();
+            pthread_mutex_unlock(&g_pipe_cache_mtx);
+        });
+    }
+}
+
 static int nvmtl_vk_initialize(void)
 {
     extern void nvlog_raw(const char *fmt, ...);   // NVMTLDevice.m
@@ -1156,18 +1331,29 @@ static int nvmtl_vk_initialize(void)
                 else nvlog("vk: %s: no writable Mesa cache dir (%s) - NAK recompiles every start", getprogname(), dir);
             }
         }
+    } else if (nvmtl_vk_vendor() == 0x8086 && !getenv("MESA_SHADER_CACHE_DIR") && !getenv("NVMTL_NO_MESA_CACHE_DIR")) {
+        NSString *spvDir = nvmtl_spvcache_dir();
+        NSString *root = spvDir.length ? [spvDir stringByDeletingLastPathComponent] : nil;
+        if (root.length) {
+            NSString *mdir = [root stringByAppendingPathComponent:@"mesa_shader_cache"];
+            if (nvmtl_dir_writable(mdir)) {
+                xg_setenv("MESA_SHADER_CACHE_DIR", mdir.fileSystemRepresentation, 1);
+                nvlog("vk: Intel Mesa shader disk cache at %s", mdir.fileSystemRepresentation);
+            }
+        }
     }
     /* GCN 3/4 (Tonga, Fiji, Polaris) have a 16-bit ALU, but RADV reports shaderFloat16 there only with this option (one of
        its own driconf defaults). Without it every half-precision module is refused on those cards by nvmtl_spirv_ok,
        though RADV compiles them. GCN 1/2 have no 16-bit ALU and keep shaderFloat16 off: their half modules stay refused,
        which is what keeps ACO from compiling half arithmetic it cannot lower there. A value the user set wins. */
     if (nvmtl_vk_vendor() == 0x1002) xg_setenv("radv_enable_float16_gfx8", "true", 0);
-    // Constant tables read as one block (Mesa, intel_nir_merge_constant_tables). For
-    // WindowServer unless xe-live says 0, read once at start, or NVMTL_CONST_TABLES=1. Mesa keys its shader cache on it. An inherited value is dropped.
+    // Constant tables read as one block (Mesa, intel_nir_merge_constant_tables). Tiger Lake has no LSC, so a
+    // Metal constant table otherwise becomes one send per field. On for every Intel process while xe-live is on,
+    // not only WindowServer. NVMTL_CONST_TABLES=0 turns it off; =1 forces it on. Mesa keys its shader cache on it.
     if (nvmtl_vk_vendor() == 0x8086) {
         const int xeOn = nvmtl_xe_on_start();   // xe-live, once for all below
         const char *e = getenv("NVMTL_CONST_TABLES"), *pn = getprogname();
-        const int on = e && *e ? e[0] == '1' : pn && !strcmp(pn, "WindowServer") && xeOn;
+        const int on = e && *e ? e[0] == '1' : xeOn;
         if (on) { xg_setenv("XEGFX_CONST_TABLES", "1", 1); nvlog_raw("vk: constant tables read as blocks"); }
         else xg_unsetenv("XEGFX_CONST_TABLES");
         // One CPU mapping per Mesa slab instead of one per batch buffer: on in every process, read once at start; WindowServer
@@ -1455,11 +1641,16 @@ static int nvmtl_vk_initialize(void)
             VkPhysicalDeviceProperties2 sp2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &sp };
             if (pvkGetPhysicalDeviceProperties2) pvkGetPhysicalDeviceProperties2(g_pdev, &sp2);
             g_cs_simd32 = q13.subgroupSizeControl == VK_TRUE && sp.minSubgroupSize <= 32 && sp.maxSubgroupSize >= 32 && (sp.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT);
-            if (g_cs_simd32) {   // the 1.3 struct and the one of this feature must not be in the same chain
+            // ANV on this Tiger Lake compiles a fragment shader for 32 threads when the pipeline asks, even though requiredSubgroupSizeStages
+            // currently names only compute, task and mesh. Measured: simd_sum(1) is 16 by default and 32 with requiredSubgroupSize 32.
+            g_fs_simd32 = q13.subgroupSizeControl == VK_TRUE && sp.minSubgroupSize <= 32 && sp.maxSubgroupSize >= 32;
+            if (g_cs_simd32 || g_fs_simd32) {   // the 1.3 struct and the one of this feature must not be in the same chain
                 if (v12.pNext == &v13) v13.subgroupSizeControl = VK_TRUE;
                 else { static VkPhysicalDeviceSubgroupSizeControlFeatures sf; sf = (VkPhysicalDeviceSubgroupSizeControlFeatures){ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES, v12.pNext, VK_TRUE, VK_FALSE }; v12.pNext = &sf; }
             }
             nvlog("vk: kernels that depend on the SIMD width %s (the device takes %u to %u threads)", g_cs_simd32 ? "are compiled for 32 threads" : "keep Mesa's width: the device has no size control for compute", sp.minSubgroupSize, sp.maxSubgroupSize);
+            nvlog("vk: fragment shaders that depend on the SIMD width %s", g_fs_simd32 ? "are compiled for 32 threads" : "keep Mesa's width");
+            nvlog("vk: vertex shaders that depend on the SIMD width %s", g_cs_simd32 ? "run as 32-wide compute prepasses" : "keep Tiger Lake's SIMD8 vertex dispatch");
         }   // </wtl>
         v12.vulkanMemoryModel = q12.vulkanMemoryModel;
         v12.vulkanMemoryModelDeviceScope = q12.vulkanMemoryModelDeviceScope;
@@ -1722,6 +1913,7 @@ static int nvmtl_vk_initialize(void)
             g_dsr_depth_modes, g_dsr_stencil_modes, g_dsr_indep, g_dsr_indep_none); }
     nvlog("vk: apps-dyn dynamic vertex strides (vkCmdBindVertexBuffers2): %s", pvkCmdBindVertexBuffers2 ? "yes" : "NO — MTLBufferLayoutStrideDynamic pipelines are refused");
     pvkGetDeviceQueue(g_dev, g_qfam, 0, &g_queue);
+    nvmtl_vk_pipe_cache_init(&pp);
 
     atomic_store(&g_up_ns, clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW));
     g_state = 1;
@@ -1826,12 +2018,20 @@ static size_t nvmtl_pool_block_size(unsigned long long blocks, size_t len)
 }
 #define NVMTL_POOL_MAX   (4u << 20)
 #define NVMTL_POOL_KEEP  2
+// <wtl> An integrated Intel GPU shares system RAM with the CPU: every memory type ANV offers is that one RAM, and the
+// BOs placed in it are mapped cached and coherent. The discrete-GPU policies (a separate VRAM working copy of Shared
+// buffers, a BAR1/vpool placement, the NVK family-VRAM IOSurface path) are off on it by policy, whatever a profile set
+// for a discrete card says.
+static int nvmtl_vk_uma(void) { return nvmtl_vk_vendor() == 0x8086; }
 static size_t g_bar1_bytes; static int g_bar1_off;
 static int bar1_on(void)
 {
     static int env = -1;
-    if (env < 0) { const char *e = getenv("NVMTL_SHARED_VRAM"); env = e && e[0] == '1';
-        if (!env) nvlog("vk: shared-in-VRAM off - Shared stays in system RAM at every size (batch 56 default; NVMTL_SHARED_VRAM=1 opts in)"); }
+    if (env < 0) {
+        if (nvmtl_vk_uma()) { env = 0; nvlog("vk: Intel iGPU unified memory: Shared buffers stay in system RAM and the GPU uses them in place (no VRAM copy)"); }
+        else { const char *e = getenv("NVMTL_SHARED_VRAM"); env = e && e[0] == '1';
+            if (!env) nvlog("vk: shared-in-VRAM off - Shared stays in system RAM at every size (batch 56 default; NVMTL_SHARED_VRAM=1 opts in)"); }
+    }
     return env;
 }
 static int bar1_memtype(uint32_t bits, VkDeviceSize size)
@@ -3056,8 +3256,12 @@ static int nvmtl_vk_image_create_typed_lifetime_body(uint32_t w, uint32_t h, uin
 static int nvmtl_gpu_headless(void)
 {
     static int h = -1;
-    /* AMD/Intel (NMXAccel): WindowServer draws into NMXGPU's framebuffer, so this device is always an app-only GPU */
-    if (h < 0 && nvmtl_vk_vendor() != 0x10de) { h = 1; nvlog("AMD/Intel GPU: IOSurfaces are copied out to system memory"); }
+    /* Intel iGPU (XeGfx): the CPU and the GPU share one memory, so an IOSurface is used in place, in its own pages
+       (nvmtl_vk_surface_host_on below); there is no separate VRAM to hold a copy of it. The two NVK family-VRAM paths
+       this flag gates need NVK procedures ANV does not have, so they are already off on Intel. */
+    if (h < 0 && nvmtl_vk_vendor() == 0x8086) { h = 0; return h; }
+    /* AMD (NMXAccel): WindowServer draws into NMXGPU's framebuffer, so this device is always an app-only GPU */
+    if (h < 0 && nvmtl_vk_vendor() != 0x10de) { h = 1; nvlog("AMD GPU: IOSurfaces are copied out to system memory"); }
     if (h < 0) { int v = 0; size_t n = sizeof v; h = sysctlbyname("debug.xeaccel_headless", &v, &n, NULL, 0) == 0 && v;
                  if (h) nvlog("headless GPU: the display belongs to another GPU - IOSurfaces are copied out to system memory"); }
     return h;
@@ -3068,9 +3272,12 @@ int nvmtl_vk_surface_share_on(void)
     if (on < 0) {
         const char *e = getenv("NVMTL_NO_SURFACE_SHARE");
         on = pnvk_stage_import && g_extfd && g_linmod && !(e && e[0] == '1') && !nvmtl_gpu_headless();
-        nvlog("item 7: IOSurface textures %s (NVK import %s, VK_KHR_external_memory_fd %s, DRM linear %s, NVMTL_NO_SURFACE_SHARE=%s)",
-              on ? "live in the surface's family VRAM (one per surface, every process)" : "private per process (copies)",
-              pnvk_stage_import ? "present" : "ABSENT", g_extfd ? "present" : "ABSENT", g_linmod ? "present" : "ABSENT", e ?: "unset");
+        if (nvmtl_vk_uma())
+            nvlog("item 7: IOSurface textures live in place in the surface's own pages (Intel unified memory, host import - no family VRAM to share)");
+        else
+            nvlog("item 7: IOSurface textures %s (NVK import %s, VK_KHR_external_memory_fd %s, DRM linear %s, NVMTL_NO_SURFACE_SHARE=%s)",
+                  on ? "live in the surface's family VRAM (one per surface, every process)" : "private per process (copies)",
+                  pnvk_stage_import ? "present" : "ABSENT", g_extfd ? "present" : "ABSENT", g_linmod ? "present" : "ABSENT", e ?: "unset");
     }
     return on;
 }
@@ -3080,9 +3287,12 @@ static int nvmtl_vk_surface_mark_newest(uint32_t surfaceID, uint32_t plane, uint
     if (on < 0) {
         const char *e = getenv("NVMTL_NO_SURFACE_PAGEOFF");
         on = pnvk_surface_dirty && !(e && e[0] == '1') && !nvmtl_gpu_headless();
-        nvlog("after a GPU write, IOSurface VRAM is %s (NVK dirty export %s, NVMTL_NO_SURFACE_PAGEOFF=%s)",
-              on ? "marked newest; a CPU lock / the display pipe pages it off (Apple's page-off)" : "copied out eagerly (old)",
-              pnvk_surface_dirty ? "present" : "ABSENT", e ?: "unset");
+        if (nvmtl_vk_uma())
+            nvlog("after a GPU write, the IOSurface's own pages hold the result (Intel unified memory): no copy-out or page-off");
+        else
+            nvlog("after a GPU write, IOSurface VRAM is %s (NVK dirty export %s, NVMTL_NO_SURFACE_PAGEOFF=%s)",
+                  on ? "marked newest; a CPU lock / the display pipe pages it off (Apple's page-off)" : "copied out eagerly (old)",
+                  pnvk_surface_dirty ? "present" : "ABSENT", e ?: "unset");
     }
     if (!on || !g_dev) return -1;
     uint32_t st = pnvk_surface_dirty(g_dev, surfaceID, plane | flags);
@@ -3476,10 +3686,10 @@ static void nvmtl_np_pass_end(VkCommandBuffer cb, int narrow, int wrote)
 // <wtl> Core Animation alternates a few bindings (A, B, A, B) and every change built a whole new descriptor set. The last
 // sets of the command buffer are kept with what each one was written with; a draw whose bindings match one binds it again.
 // Idea from Fromnowon's report (WTLIntelGfx #30); this implementation is our own. NVMTL_DESC_CACHE=0 turns it off.
-#define NVMTL_DC_WAYS 8
+#define NVMTL_DC_WAYS 16   // direct-mapped buckets by content hash (was an 8-way linear scan per draw)
 #define NVMTL_DC_SLOTS 48
 typedef struct { uint16_t i; uint8_t kind; void *h; size_t off; } nvmtl_dc_slot;
-typedef struct { VkDescriptorSet set; unsigned idx; uint32_t hi, n; uint64_t w[4], tb[4]; void *tab; nvmtl_dc_slot s[NVMTL_DC_SLOTS]; } nvmtl_dc_entry;
+typedef struct { VkDescriptorSet set; unsigned idx; uint32_t hi, n, hash; uint64_t w[4], tb[4]; void *tab; nvmtl_dc_slot s[NVMTL_DC_SLOTS]; } nvmtl_dc_entry;
 typedef struct nvmtl_desc_cache { nvmtl_dc_entry e[2][NVMTL_DC_WAYS]; unsigned next[2]; } nvmtl_desc_cache;
 static int nvmtl_desc_cache_on(void)
 {
@@ -4875,6 +5085,37 @@ static VkDescriptorSet nvmtl_snapshot_set_md(nvk_cmdbuf *c, uint32_t which, uint
     return set;
 }
 // <wtl> recent descriptor sets (see nvmtl_desc_cache)
+// Content hash over the texel-buffer mask, hi and the slots this pipeline reads, in index order. The store
+// side mixes the slots it kept; the lookup side mixes the live slots under its mask. Equal masks give
+// equal hashes; a subset mask may miss a usable entry (safe: a new set is made, never a wrong one).
+static inline uint32_t nvmtl_dc_mix(uint32_t h, uint64_t v) { h ^= (uint32_t)v; h *= 16777619u; h ^= (uint32_t)(v >> 32); h *= 16777619u; return h; }
+static uint32_t nvmtl_dc_hash_base(const uint64_t *tb, uint32_t hi)
+{
+    uint32_t h = 2166136261u;
+    for (int k = 0; k < 4; k++) h = nvmtl_dc_mix(h, tb[k]);
+    return nvmtl_dc_mix(h, hi);
+}
+static uint32_t nvmtl_dc_hash_lookup(const nvmtl_bindtable *t, uint32_t which, uint32_t hi, const uint64_t *pm, const uint64_t *tb)
+{
+    // Only the bindings this pipeline reads (set bits of pm, ascending), then the stex range: the same
+    // order and set the store side hashes when its mask equals pm.
+    uint32_t h = nvmtl_dc_hash_base(tb, hi);
+    for (int w = 0; w < 4; w++) {
+        uint64_t bits = pm[w];
+        while (bits) {
+            const uint32_t i = (uint32_t)w * 64 + (uint32_t)__builtin_ctzll(bits);
+            bits &= bits - 1;
+            if (i >= NVMTL_STEX_BASE || i == NVMTL_ADDRESS_BINDING) continue;
+            const nvmtl_slot *b = &t->s[which][i];
+            h = nvmtl_dc_mix(h, i); h = nvmtl_dc_mix(h, b->kind); h = nvmtl_dc_mix(h, (uint64_t)(uintptr_t)b->h); h = nvmtl_dc_mix(h, b->off);
+        }
+    }
+    for (uint32_t i = NVMTL_STEX_BASE; i < NVMTL_STEX_BASE + hi; i++) {
+        const nvmtl_slot *b = &t->s[which][i];
+        h = nvmtl_dc_mix(h, i); h = nvmtl_dc_mix(h, b->kind); h = nvmtl_dc_mix(h, (uint64_t)(uintptr_t)b->h); h = nvmtl_dc_mix(h, b->off);
+    }
+    return h;
+}
 static void nvmtl_dc_store(nvk_cmdbuf *c, nvmtl_bindtable *t, uint32_t which, VkDescriptorSet set, uint32_t hi, const uint64_t *m, const uint64_t *tb)
 {
     if (!nvmtl_desc_cache_on() || (NVMTL_E78_HAS(m, NVMTL_ADDRESS_BINDING) && !nvmtl_table_ubo()) || hi > 256 - NVMTL_STEX_BASE) return;
@@ -4886,8 +5127,13 @@ static void nvmtl_dc_store(nvk_cmdbuf *c, nvmtl_bindtable *t, uint32_t which, Vk
         sl[n++] = (nvmtl_dc_slot){ (uint16_t)i, b->kind, b->h, b->off };
     }
     if (!t->dc && !(t->dc = calloc(1, sizeof *t->dc))) return;
-    nvmtl_dc_entry *e = &t->dc->e[which][t->dc->next[which]++ % NVMTL_DC_WAYS];
-    e->set = set; e->idx = c->nsets - 1; e->hi = hi; e->n = n; e->tab = c->tab_out[which];
+    uint32_t hash = nvmtl_dc_hash_base(tb, hi);
+    for (uint32_t k = 0; k < n; k++) {
+        hash = nvmtl_dc_mix(hash, sl[k].i); hash = nvmtl_dc_mix(hash, sl[k].kind);
+        hash = nvmtl_dc_mix(hash, (uint64_t)(uintptr_t)sl[k].h); hash = nvmtl_dc_mix(hash, sl[k].off);
+    }
+    nvmtl_dc_entry *e = &t->dc->e[which][hash & (NVMTL_DC_WAYS - 1)];
+    e->set = set; e->idx = c->nsets - 1; e->hi = hi; e->n = n; e->hash = hash; e->tab = c->tab_out[which];
     memcpy(e->w, m, sizeof e->w); memcpy(e->tb, tb, sizeof e->tb); memcpy(e->s, sl, n * sizeof *sl);
 }
 static VkDescriptorSet nvmtl_dc_find(nvk_cmdbuf *c, nvmtl_bindtable *t, uint32_t which, uint32_t hi, const uint64_t *pm, const uint64_t *tb)
@@ -4897,12 +5143,13 @@ static VkDescriptorSet nvmtl_dc_find(nvk_cmdbuf *c, nvmtl_bindtable *t, uint32_t
     const nvmtl_address_page *page = (const nvmtl_address_page *)c->address_pages;
     // the set describes one table page; only a table on that page can be reached with a new dynamic offset
     if (table && (!page || c->address_count % NVMTL_TABLES_PER_PAGE == 0)) return VK_NULL_HANDLE;
-    for (unsigned k = 0; k < NVMTL_DC_WAYS; k++) {
-        const nvmtl_dc_entry *e = &t->dc->e[which][k];
-        if (!e->set || hi > e->hi || e->idx >= c->nsets || (VkDescriptorSet)c->sets[e->idx].set != e->set) continue;
-        if (table && e->tab != (void *)page->buffer.buf) continue;
-        if (memcmp(e->tb, tb, sizeof e->tb)) continue;
-        if ((pm[0] & ~e->w[0]) | (pm[1] & ~e->w[1]) | (pm[2] & ~e->w[2]) | (pm[3] & ~e->w[3])) continue;
+    {
+        const uint32_t hash = nvmtl_dc_hash_lookup(t, which, hi, pm, tb);
+        const nvmtl_dc_entry *e = &t->dc->e[which][hash & (NVMTL_DC_WAYS - 1)];
+        if (!e->set || e->hash != hash || hi > e->hi || e->idx >= c->nsets || (VkDescriptorSet)c->sets[e->idx].set != e->set) return VK_NULL_HANDLE;
+        if (table && e->tab != (void *)page->buffer.buf) return VK_NULL_HANDLE;
+        if (memcmp(e->tb, tb, sizeof e->tb)) return VK_NULL_HANDLE;
+        if ((pm[0] & ~e->w[0]) | (pm[1] & ~e->w[1]) | (pm[2] & ~e->w[2]) | (pm[3] & ~e->w[3])) return VK_NULL_HANDLE;
         uint32_t n = 0;
         for (; n < e->n; n++) {
             const nvmtl_dc_slot *a = &e->s[n]; const uint32_t i = a->i;
@@ -4910,7 +5157,7 @@ static VkDescriptorSet nvmtl_dc_find(nvk_cmdbuf *c, nvmtl_bindtable *t, uint32_t
             const nvmtl_slot *b = &t->s[which][i];
             if (a->kind != b->kind || a->h != b->h || a->off != b->off) break;
         }
-        if (n < e->n) continue;
+        if (n < e->n) return VK_NULL_HANDLE;
         uint32_t dyn = 0;
         if (table) { VkDescriptorBufferInfo ai; if (nvmtl_address_snapshot(c, which, &ai)) return VK_NULL_HANDLE; dyn = (uint32_t)ai.offset; }
         // only what this pipeline reads was compared, so only that counts as current in the set
@@ -4920,7 +5167,6 @@ static VkDescriptorSet nvmtl_dc_find(nvk_cmdbuf *c, nvmtl_bindtable *t, uint32_t
         t->lastdyn[which] = c->dyn_out[which] = dyn; t->lasttab[which] = c->tab_out[which] = table ? e->tab : NULL;
         return e->set;
     }
-    return VK_NULL_HANDLE;
 }
 // </wtl>
 static VkDescriptorSet nvmtl_snapshot_set_c(nvk_cmdbuf *c, uint32_t which, const nvk_pipeline *p)
@@ -6373,8 +6619,19 @@ _Static_assert(NVMTL_LOAD_ALL == (1u << (NVMTL_NCOL + 2)) - 1u, "NVMTL_LOAD_ALL 
 _Static_assert(NVMTL_RPX_MAX == 2u * (1u << (NVMTL_NCOL + 2)) - 4u, "NVMTL_RPX_MAX must be every load key, ordinary and narrow, minus the 4 rpv[] and rp hold");
 _Static_assert(NVMTL_LOAD_NARROW == NVMTL_LOAD_ALL + 1u, "NVMTL_LOAD_NARROW must be the bit above every load bit");
 
+static void nvmtl_vs32_pipeline_drop(nvk_pipeline *p)
+{
+    if (!p) return;
+    if (p->vs32_cs_pipe) pvkDestroyPipeline(g_dev, (VkPipeline)p->vs32_cs_pipe, NULL);
+    if (p->vs32_cs_layout) pvkDestroyPipelineLayout(g_dev, (VkPipelineLayout)p->vs32_cs_layout, NULL);
+    if (p->vs32_cs_mod) pvkDestroyShaderModule(g_dev, (VkShaderModule)p->vs32_cs_mod, NULL);
+    p->vs32_cs_pipe = p->vs32_cs_layout = p->vs32_cs_mod = NULL;
+    if (p->vs32_fallback) { nvmtl_vk_pipeline_destroy((nvk_pipeline *)p->vs32_fallback); free(p->vs32_fallback); p->vs32_fallback = NULL; }
+    free(p->vs32_vin); p->vs32_vin = NULL;
+}
 static void nvmtl_failed_pipeline(nvk_pipeline *pipeline)
 {
+    nvmtl_vs32_pipeline_drop(pipeline);
     if (pipeline->pipe) pvkDestroyPipeline(g_dev, (VkPipeline)pipeline->pipe, NULL);
     if (pipeline->mod) pvkDestroyShaderModule(g_dev, (VkShaderModule)pipeline->mod, NULL);
     if (pipeline->layout) pvkDestroyPipelineLayout(g_dev, (VkPipelineLayout)pipeline->layout, NULL);
@@ -6407,12 +6664,12 @@ int nvmtl_vk_pipeline_create_rt(const void *vs, size_t vn, const void *fs, size_
     return nvmtl_vk_pipeline_create_impl(vs, vn, fs, fn, rt->ncol ? rt->cfmt[0] : 0u, rt->dfmt, NULL, vin, samples, td, rt, out);
 }
 static int nvmtl_vk_pipeline_create_impl_lifetime_body(const void *vs, size_t vn, const void *fs, size_t fn, uint32_t vkfmt, uint32_t depthfmt, const void *blend_,
-                                         const void *vin_, uint32_t samples, const nvk_tess_desc *td, const nvk_rt *rt, void *out_, int uniform_layout);
+                                         const void *vin_, uint32_t samples, const nvk_tess_desc *td, const nvk_rt *rt, void *out_, int uniform_layout, int allow_vs32);
 static int nvmtl_vk_pipeline_create_impl(const void *vs, size_t vn, const void *fs, size_t fn, uint32_t vkfmt, uint32_t depthfmt, const void *blend_,
                                          const void *vin_, uint32_t samples, const nvk_tess_desc *td, const nvk_rt *rt, void *out_)
 {
     nvk_pipeline pending = {0};
-    int result = nvmtl_vk_pipeline_create_impl_lifetime_body(vs, vn, fs, fn, vkfmt, depthfmt, blend_, vin_, samples, td, rt, &pending, 0);
+    int result = nvmtl_vk_pipeline_create_impl_lifetime_body(vs, vn, fs, fn, vkfmt, depthfmt, blend_, vin_, samples, td, rt, &pending, 0, 1);
     if (result) { nvmtl_failed_pipeline(&pending); memset(out_, 0, sizeof pending); }
     else *(nvk_pipeline *)out_ = pending;
     return result;
@@ -6447,7 +6704,7 @@ void nvmtl_vk_pipeline_try_gl_uniform(const void *vs, size_t vn, const void *fs,
     if (!candidate) return;
     if (nvmtl_vk_pipeline_create_impl_lifetime_body(modules[0].bytes, modules[0].length,
             modules[1].bytes, modules[1].length, rt->ncol ? rt->cfmt[0] : 0, rt->dfmt,
-            NULL, vin, samples, NULL, rt, candidate, 1)) {
+            NULL, vin, samples, NULL, rt, candidate, 1, 1)) {
         nvmtl_failed_pipeline(candidate); free(candidate);
         if (g_cbuf_stats) syslog(LOG_NOTICE, "NullMoth: uniform-cbuf: optimized pipeline compilation refused; original kept");
         nvlog("uniform-cbuf: optimized GL pipeline refused; original kept"); return;
@@ -6461,8 +6718,33 @@ void nvmtl_vk_pipeline_try_gl_uniform(const void *vs, size_t vn, const void *fs,
         syslog(LOG_NOTICE, "NullMoth: uniform-cbuf: GL pipeline ready (vertex slot %u, %u B; fragment slot %u, %u B); original retained",
                vi, extents[0], fi, extents[1]);
 }
+static int nvmtl_vs32_make_compute(const uint32_t *cs, size_t words, nvk_pipeline *out)
+{
+    if (ensure_descriptors()) return -1;
+    VkShaderModuleCreateInfo smi = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, words * 4, cs };
+    VkShaderModule mod = VK_NULL_HANDLE;
+    if (pvkCreateShaderModule(g_dev, &smi, NULL, &mod) != VK_SUCCESS) { nvlog("vk: vertex SIMD32 compute module refused"); return -1; }
+    VkDescriptorSetLayout sl[3] = { g_setLayout, g_setLayout, g_heapLayout };
+    VkPushConstantRange pcr = { VK_SHADER_STAGE_COMPUTE_BIT, 0, NVMTL_VS32_PC_BYTES };
+    VkPipelineLayoutCreateInfo plci = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, g_heapSet ? 3 : 2, sl, 1, &pcr };
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    if (nvmtl_opaque_CreatePipelineLayout(g_dev, &plci, NULL, (void **)&layout) != VK_SUCCESS) {
+        pvkDestroyShaderModule(g_dev, mod, NULL); nvlog("vk: vertex SIMD32 compute layout refused"); return -1;
+    }
+    VkComputePipelineCreateInfo cpi = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, NULL, 0,
+        { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, &k_simd32, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", NULL },
+        layout, VK_NULL_HANDLE, -1 };
+    VkPipeline pipe = VK_NULL_HANDLE;
+    if (nvmtl_create_compute_pipeline(g_dev, g_pipe_cache, &cpi, NULL, &pipe) != VK_SUCCESS || !pipe) {
+        pvkDestroyPipelineLayout(g_dev, layout, NULL); pvkDestroyShaderModule(g_dev, mod, NULL);
+        nvlog("vk: vertex SIMD32 compute pipeline refused"); return -1;
+    }
+    out->vs32_cs_mod = mod; out->vs32_cs_layout = (void *)layout; out->vs32_cs_pipe = (void *)pipe;
+    return 0;
+}
+
 static int nvmtl_vk_pipeline_create_impl_lifetime_body(const void *vs, size_t vn, const void *fs, size_t fn, uint32_t vkfmt, uint32_t depthfmt, const void *blend_,
-                                         const void *vin_, uint32_t samples, const nvk_tess_desc *td, const nvk_rt *rt, void *out_, int uniform_layout)
+                                         const void *vin_, uint32_t samples, const nvk_tess_desc *td, const nvk_rt *rt, void *out_, int uniform_layout, int allow_vs32)
 {
     if (nvmtl_heap_binding_refused(vs, vn, "vertex") || nvmtl_heap_binding_refused(fs, fn, "fragment")) return -1;
     const nvk_blend_state *blend = (const nvk_blend_state *)blend_; const nvk_vertex_input *vin = (const nvk_vertex_input *)vin_; nvk_pipeline *out = (nvk_pipeline *)out_;
@@ -6504,6 +6786,36 @@ static int nvmtl_vk_pipeline_create_impl_lifetime_body(const void *vs, size_t vn
               td->patch_type == 2 ? "quad" : "triangle", td->n, td->partition, td->winding, fl ? " (vertex order STRAIGHT by NVMTL_TESS_ORDER_FLIP - the negative control)" : "",
               td->stepfn, td->scale_en, td->cpidx, (double)td->maxf, nvb, (int)pidloc, (int)td->inst_loc);
     }
+    const void *vs_mask = vs; size_t vn_mask = vn;
+    NSData *vs32_keep = nil;
+    nvmtl_vs32_mod vs32 = {0};
+    if (allow_vs32 && !td && xg_simd32_wanted() && g_cs_simd32 && xg_spirv_needs_width(vs, vn)) {
+        nvmtl_vs32_vin vin32; memset(&vin32, 0, sizeof vin32);
+        if (vin) {
+            vin32.nattr = vin->nattr < NVMTL_VS32_MAX_ATTR ? vin->nattr : NVMTL_VS32_MAX_ATTR;
+            for (uint32_t k = 0; k < vin32.nattr; k++) {
+                vin32.attr[k].location = vin->attr[k].location; vin32.attr[k].buffer = vin->attr[k].buffer;
+                vin32.attr[k].mtlfmt = vin->attr[k].mtlfmt; vin32.attr[k].offset = vin->attr[k].offset;
+            }
+            for (uint32_t k = 0; k < NVMTL_NVIN && k < NVMTL_VS32_MAX_ATTR; k++) {
+                vin32.layout[k].stride = vin->layout[k].stride; vin32.layout[k].step = vin->layout[k].step; vin32.layout[k].rate = vin->layout[k].rate;
+            }
+        }
+        if (nvmtl_vs32_rewrite_vin((const uint32_t *)vs, vn / 4, vin ? &vin32 : NULL, &vs32) == 0 &&
+            nvmtl_vs32_make_compute(vs32.cs, vs32.cs_words, out) == 0) {
+            vs32_keep = vdata;
+            vdata = [NSData dataWithBytes:vs32.vs length:vs32.vs_words * 4];
+            vs = vdata.bytes; vn = vdata.length;
+            out->vs32 = 1; out->vs32_stride = vs32.stride;
+            nvmtl_vs32_free(&vs32);
+            if (vin) { out->vs32_vin = malloc(sizeof *vin); if (out->vs32_vin) memcpy(out->vs32_vin, vin, sizeof *vin); }
+            vin = NULL;   // the passthrough vertex shader fetches no attributes
+            static int said; if (said++ < 8) nvlog("vk: vertex shader that depends on the SIMD width runs as a 32-wide compute prepass (%u-byte records)", out->vs32_stride);
+        } else {
+            static int said; if (said++ < 8) nvlog("vk: vertex shader that depends on the SIMD width could not be rewritten; it keeps SIMD8");
+            nvmtl_vs32_free(&vs32);
+        }
+    }
     VkVertexInputBindingDescription vib[NVMTL_NVIN]; VkVertexInputAttributeDescription via[NVMTL_NVIN]; uint32_t nvib = 0, nvia = 0;
     VkVertexInputBindingDivisorDescriptionKHR vdiv[NVMTL_NVIN]; uint32_t ndiv = 0;
     out->vin_dyn = 0;
@@ -6516,8 +6828,8 @@ static int nvmtl_vk_pipeline_create_impl_lifetime_body(const void *vs, size_t vn
     out->has_stencil = rt->dfmt >= VK_FORMAT_S8_UINT && rt->dfmt <= VK_FORMAT_D32_SFLOAT_S8_UINT;
     out->view_mask = g_mv_views ? rt->view_mask : 0u;
     for (uint32_t i = 0; samples > 1 && i < rt->ncol; i++) if (rt->cfmt[i]) out->rmask |= 1u << i;
-    out->stex_hi[0] = nvmtl_spirv_stex_hi(vs, vn); out->stex_hi[1] = nvmtl_spirv_stex_hi(fs, fn);
-    nvmtl_spirv_texel_mask(vs, vn, out->tbm[0]); nvmtl_spirv_texel_mask(fs, fn, out->tbm[1]);
+    out->stex_hi[0] = nvmtl_spirv_stex_hi(vs_mask, vn_mask); out->stex_hi[1] = nvmtl_spirv_stex_hi(fs, fn);
+    nvmtl_spirv_texel_mask(vs_mask, vn_mask, out->tbm[0]); nvmtl_spirv_texel_mask(fs, fn, out->tbm[1]);
     out->tbany = 0; for (int k = 0; k < 4; k++) out->tbany |= (out->tbm[0][k] | out->tbm[1][k]) != 0;
     (void)vkfmt;
     VkRenderPass pass = VK_NULL_HANDLE;
@@ -6525,14 +6837,14 @@ static int nvmtl_vk_pipeline_create_impl_lifetime_body(const void *vs, size_t vn
     out->rp = pass;
 
     if (!nvmtl_spirv_ok(vs, vn, "vertex module") || !nvmtl_spirv_ok(fs, fn, "fragment module")) return -1;
-    if (!td) out->gmask_ok = (uint32_t)(nvmtl_spirv_bmask(vs, vn, out->gmask[0]) && nvmtl_spirv_bmask(fs, fn, out->gmask[1]));
-    if (!td) out->gmask2_ok = (uint32_t)(nvmtl_spirv_bmask_x(vs, vn, out->gmask2[0], 1) && nvmtl_spirv_bmask_x(fs, fn, out->gmask2[1], 1));
+    if (!td) out->gmask_ok = (uint32_t)(nvmtl_spirv_bmask(vs_mask, vn_mask, out->gmask[0]) && nvmtl_spirv_bmask(fs, fn, out->gmask[1]));
+    if (!td) out->gmask2_ok = (uint32_t)(nvmtl_spirv_bmask_x(vs_mask, vn_mask, out->gmask2[0], 1) && nvmtl_spirv_bmask_x(fs, fn, out->gmask2[1], 1));
     VkShaderModuleCreateInfo vsm = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, vn, (const uint32_t *)vs };
     uint32_t *fcopy = (uint32_t *)malloc(fn);
     if (!fcopy) { nvlog("vk: out of memory copying the fragment module"); return -1; }
     memcpy(fcopy, fs, fn);
     if (ensure_descriptors()) { free(fcopy); return -1; }
-    if (!g_heapSet && (nvmtl_spirv_uses_set(vs, vn / 4, 2) || nvmtl_spirv_uses_set(fs, fn / 4, 2))) {
+    if (!g_heapSet && (nvmtl_spirv_uses_set(vs_mask, vn_mask / 4, 2) || nvmtl_spirv_uses_set(fs, fn / 4, 2))) {
         free(fcopy); nvlog("vk: render pipeline REFUSED - a shader indexes the bindless heap (set 2) and this device has none"); return -1; }
     nvmtl_spirv_retarget_set(fcopy, fn / 4, 1);
     size_t fbytes = fn; uint32_t fetch_copy_mask = 0;
@@ -6554,7 +6866,7 @@ static int nvmtl_vk_pipeline_create_impl_lifetime_body(const void *vs, size_t vn
     NVMTL_PIPELINE_STAGE(pvkCreateShaderModule(g_dev, &fsm, NULL, &fmod), "vkCreateShaderModule(fragment)");
     VkPipelineShaderStageCreateInfo stages[4] = {
         { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, td ? VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT : VK_SHADER_STAGE_VERTEX_BIT, vmod, "main", NULL },
-        { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fmod, "main", NULL } };
+        { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nvmtl_fs_width(xg_spirv_needs_width(fs, fn) && !nvmtl_blend_dual_src(rt) && !nvmtl_spirv_writes_stencil(fs, fn) && !out->stencil_emu), 0, VK_SHADER_STAGE_FRAGMENT_BIT, fmod, "main", NULL } };
     uint32_t nstages = 2;
     if (td) {
         VkShaderModuleCreateInfo tvi = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, tvsd.length, (const uint32_t *)tvsd.bytes };
@@ -6588,7 +6900,7 @@ static int nvmtl_vk_pipeline_create_impl_lifetime_body(const void *vs, size_t vn
         if (!g_heapSet) sl2[2] = g_emptyLayout;
         sl2[3] = g_fetchLayout; nsl = 4;
     }
-    VkPushConstantRange pc[2]; uint32_t npc = 0;
+    VkPushConstantRange pc[4]; uint32_t npc = 0;
     if (td) pc[npc++] = (VkPushConstantRange){ VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, 0, NVMTL_TESS_PC_BYTES };
     out->stencil_emu = nvmtl_spirv_stencil_emu(fs, fn);
     // NVMTL_SKIP_FS=<hex>[,<hex>...]: draws with a fragment shader of that FNV-1a hash (the trace's "fs %08x") are skipped,
@@ -6599,6 +6911,7 @@ static int nvmtl_vk_pipeline_create_impl_lifetime_body(const void *vs, size_t vn
     if (g_sample_locations) pc[npc++] = (VkPushConstantRange){ VK_SHADER_STAGE_FRAGMENT_BIT, NVMTL_SAMPLE_POSITION_OFFSET,
         out->stencil_emu ? NVMTL_STENCIL_EMU_OFFSET + 4u - NVMTL_SAMPLE_POSITION_OFFSET : NVMTL_SAMPLE_POSITION_BYTES };
     else if (out->stencil_emu) pc[npc++] = (VkPushConstantRange){ VK_SHADER_STAGE_FRAGMENT_BIT, NVMTL_STENCIL_EMU_OFFSET, 4u };
+    if (out->vs32) pc[npc++] = (VkPushConstantRange){ VK_SHADER_STAGE_VERTEX_BIT, 0, NVMTL_VS32_PC_BYTES };
     VkPipelineLayoutCreateInfo plci = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, nsl, sl2, npc, npc ? pc : NULL };
     NVMTL_PIPELINE_STAGE(nvmtl_opaque_CreatePipelineLayout(g_dev, &plci, NULL, &out->layout), "vkCreatePipelineLayout");
 
@@ -6661,12 +6974,20 @@ static int nvmtl_vk_pipeline_create_impl_lifetime_body(const void *vs, size_t vn
         VK_TRUE, VK_TRUE, VK_COMPARE_OP_LESS, VK_FALSE, VK_FALSE, { 0 }, { 0 }, 0.0f, 1.0f };
     VkGraphicsPipelineCreateInfo gp = { VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, NULL, 0, nstages, stages,
         &vi, &ia, td ? &tss : NULL, &vps, &rs, &ms, hasDepth ? &ds : NULL, &cb, &dsci, out->layout, out->rp, 0, VK_NULL_HANDLE, -1 };
-    NVMTL_PIPELINE_STAGE(nvmtl_opaque_CreateGraphicsPipelines(g_dev, VK_NULL_HANDLE, 1, &gp, NULL, &out->pipe), "vkCreateGraphicsPipelines");
+    NVMTL_PIPELINE_STAGE(nvmtl_opaque_CreateGraphicsPipelines(g_dev, g_pipe_cache, 1, &gp, NULL, &out->pipe), "vkCreateGraphicsPipelines");
+    nvmtl_vk_pipe_cache_note_compiled();
     if (tcm) pvkDestroyShaderModule(g_dev, tcm, NULL);
     if (tvm) pvkDestroyShaderModule(g_dev, tvm, NULL);
     pvkDestroyShaderModule(g_dev, fmod, NULL);
     pvkDestroyShaderModule(g_dev, vmod, NULL);
     free(fcopy);
+    if (out->vs32 && vs32_keep) {
+        nvk_pipeline *fb = calloc(1, sizeof *fb);
+        const nvk_vertex_input *vin_fb = (const nvk_vertex_input *)out->vs32_vin;
+        if (fb && nvmtl_vk_pipeline_create_impl_lifetime_body(vs32_keep.bytes, vs32_keep.length, fs, fn, vkfmt, depthfmt, blend_, vin_fb, samples, td, rt, fb, uniform_layout, 0) == 0)
+            out->vs32_fallback = fb;
+        else { free(fb); nvlog("vk: vertex SIMD32 fallback pipeline refused; indirect draws of this pipeline stay on the prepass"); }
+    }
     return 0;
 pipeline_failed:
     if (tcm) pvkDestroyShaderModule(g_dev, tcm, NULL);
@@ -6674,6 +6995,7 @@ pipeline_failed:
     if (fmod) pvkDestroyShaderModule(g_dev, fmod, NULL);
     if (vmod) pvkDestroyShaderModule(g_dev, vmod, NULL);
     free(fcopy);
+    nvmtl_vs32_free(&vs32);
     return -1;
 }
 
@@ -6805,7 +7127,8 @@ static int nvmtl_vk_compute_pipeline_create_g_lifetime_body(const void *cs, size
     VkComputePipelineCreateInfo cpi = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, NULL, 0,
         { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nvmtl_cs_width(out->simd32), 0, VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", NULL },
         out->layout, VK_NULL_HANDLE, -1 };
-    VKCK(nvmtl_opaque_CreateComputePipelines(g_dev, VK_NULL_HANDLE, 1, &cpi, NULL, &out->pipe), "vkCreateComputePipelines");
+    VKCK(nvmtl_opaque_CreateComputePipelines(g_dev, g_pipe_cache, 1, &cpi, NULL, &out->pipe), "vkCreateComputePipelines");
+    nvmtl_vk_pipe_cache_note_compiled();
     out->mod = mod;
     return 0;
 }
@@ -7207,7 +7530,8 @@ static int nvmtl_tabshadow_init(void)
     if (pvkCreateShaderModule(g_dev, &smci, NULL, &g_ts.mod) != VK_SUCCESS || pvkCreatePipelineLayout(g_dev, &plci, NULL, &g_ts.layout) != VK_SUCCESS) { g_ts.state = -1; nvlog("vk: table shadow: shader module or layout refused - shadow off"); return 0; }
     VkComputePipelineCreateInfo cpci = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, NULL, 0,
         { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_COMPUTE_BIT, g_ts.mod, "main", NULL }, g_ts.layout, VK_NULL_HANDLE, 0 };
-    if (pvkCreateComputePipelines(g_dev, VK_NULL_HANDLE, 1, &cpci, NULL, &g_ts.pipe) != VK_SUCCESS) { g_ts.state = -1; nvlog("vk: table shadow: compute pipeline refused - shadow off"); return 0; }
+    if (pvkCreateComputePipelines(g_dev, g_pipe_cache, 1, &cpci, NULL, &g_ts.pipe) != VK_SUCCESS) { g_ts.state = -1; nvlog("vk: table shadow: compute pipeline refused - shadow off"); return 0; }
+    nvmtl_vk_pipe_cache_note_compiled();
     g_ts.state = 1;
     return 1;
 }
@@ -8701,6 +9025,10 @@ int nvmtl_vk_cmd_begin_pass(nvk_cmdbuf *c, const nvk_pass *ps, nvk_pipeline *p)
     if (p->pipe) nvmtl_vk_cmd_bind_pipeline(c, p);
     VkViewport vp = { 0, (float)ps->h, (float)ps->w, -(float)ps->h, 0, 1 }; VkRect2D sc = { { 0, 0 }, { ps->w, ps->h } };
     pvkCmdSetViewport(c->cb, 0, 1, &vp); pvkCmdSetScissor(c->cb, 0, 1, &sc);
+    if (!c->vs32_pass) c->vs32_pass = malloc(sizeof(nvk_pass));
+    if (c->vs32_pass) { memcpy(c->vs32_pass, ps, sizeof(nvk_pass)); c->vs32_pass_ok = 1; }
+    c->vs32_vp[0] = 0; c->vs32_vp[1] = 0; c->vs32_vp[2] = (float)ps->w; c->vs32_vp[3] = (float)ps->h; c->vs32_vp[4] = 0; c->vs32_vp[5] = 1;
+    c->vs32_sc[0] = 0; c->vs32_sc[1] = 0; c->vs32_sc[2] = (int32_t)ps->w; c->vs32_sc[3] = (int32_t)ps->h; c->vs32_sc_ok = 1;
     return 0;
 }
 int nvmtl_vk_cmd_begin_render_ms(nvk_cmdbuf *c, nvk_image *img, nvk_pipeline *p, const float clear[4], uint32_t load, nvk_image *resolve)
@@ -9031,6 +9359,7 @@ void nvmtl_vk_cmd_set_viewport(nvk_cmdbuf *c, float x, float y, float w, float h
     if (!(zn >= 0.0f)) zn = 0.0f; else if (zn > 1.0f) zn = 1.0f;
     if (!(zf >= 0.0f)) zf = isnan(zf) ? 1.0f : 0.0f; else if (zf > 1.0f) zf = 1.0f;
     VkViewport vp = { x, y + h, w, -h, zn, zf }; pvkCmdSetViewport(c->cb, 0, 1, &vp);
+    c->vs32_vp[0] = x; c->vs32_vp[1] = y; c->vs32_vp[2] = w; c->vs32_vp[3] = h; c->vs32_vp[4] = zn; c->vs32_vp[5] = zf;
 }
 static void nvmtl_vk_zero_dummies(void)
 {
@@ -9173,9 +9502,110 @@ static int nvmtl_fetch_split(nvk_cmdbuf *c, uint32_t count, uint32_t instances)
     }
     return count > 3 || instances > 1;
 }
+static int nvmtl_vs32_keep_buf(nvk_cmdbuf *c, nvk_buffer *b)
+{
+    if (!b->buf) return 0;
+    if (c->nvs32_old == c->cvs32_old) {
+        unsigned cap = c->cvs32_old ? c->cvs32_old * 2 : 4;
+        nvk_buffer *g = realloc(c->vs32_old, cap * sizeof *g);
+        if (!g) return -1;
+        c->vs32_old = g; c->cvs32_old = cap;
+    }
+    c->vs32_old[c->nvs32_old++] = *b;
+    memset(b, 0, sizeof *b);
+    return 0;
+}
+static int nvmtl_vs32_buf(nvk_cmdbuf *c, nvk_buffer *b, size_t need, int host)
+{
+    if (b->buf && b->size >= need && (!host || b->map)) return 0;
+    if (b->buf && nvmtl_vs32_keep_buf(c, b)) return -1;
+    if (nvmtl_vk_buffer_create(need, host, b)) return -1;
+    return 0;
+}
+// Run the original vertex shader as a 32-wide compute kernel, then leave the passthrough pipeline ready to draw.
+static int nvmtl_vs32_prepass(nvk_cmdbuf *c, uint32_t first, uint32_t count, uint32_t instances, uint32_t baseInstance,
+                              nvk_buffer *idx, size_t idx_off, int is32, int32_t base_vertex)
+{
+    nvk_pipeline *p = c->bound_pipe;
+    if (!p || !p->vs32 || !p->vs32_cs_pipe || !count) return 0;
+    if (!instances) instances = 1;
+    const uint64_t records = (uint64_t)count * instances;
+    if (records > 0xffffffffull / (p->vs32_stride ? p->vs32_stride : 16)) return -1;
+    const size_t obytes = (size_t)records * p->vs32_stride;
+    if (nvmtl_vs32_buf(c, &c->vs32_out, obytes < 16 ? 16 : obytes, 0) ||
+        nvmtl_vs32_buf(c, &c->vs32_param, NVMTL_VS32_PARAM_BYTES, 1) || !c->vs32_param.map) {
+        nvlog("vk: vertex SIMD32 scratch buffer refused"); return -1;
+    }
+    nvmtl_vs32_params *pm = (nvmtl_vs32_params *)c->vs32_param.map;
+    memset(pm, 0, sizeof *pm);
+    pm->first = first; pm->count = count; pm->base_instance = baseInstance; pm->base_vertex = (uint32_t)base_vertex;
+    pm->instances = instances; pm->indexed = idx ? 1u : 0u; pm->index_u32 = is32 ? 1u : 0u;
+    if (idx) {
+        uint64_t ia = nvmtl_vk_buffer_address(idx);
+        if (!ia) { nvlog("vk: vertex SIMD32 index buffer has no device address"); return -1; }
+        pm->index_addr = ia + idx_off;
+    }
+    const nvk_vertex_input *vin = (const nvk_vertex_input *)p->vs32_vin;
+    nvmtl_bindtable *t = (nvmtl_bindtable *)c->table;
+    if (vin) for (uint32_t k = 0; k < vin->nattr && k < NVMTL_NVIN; k++) {
+        uint32_t b = vin->attr[k].buffer;
+        if (b >= 32) continue;
+        nvmtl_slot *sl = t ? &t->s[0][b] : NULL;
+        if (!sl || sl->kind != NVMTL_SLOT_BUF || !sl->address) { nvlog("vk: vertex SIMD32 attribute buffer %u is not bound", b); return -1; }
+        pm->vb[b] = sl->address + sl->off;
+        pm->stride[b] = vin->layout[b].stride == NVMTL_STRIDE_DYNAMIC ? 0 : vin->layout[b].stride;
+        pm->step[b] = vin->layout[b].step; pm->rate[b] = vin->layout[b].rate ? vin->layout[b].rate : 1;
+    }
+    uint64_t out_addr = nvmtl_vk_buffer_address(&c->vs32_out);
+    uint64_t param_addr = nvmtl_vk_buffer_address(&c->vs32_param);
+    if (!out_addr || !param_addr) { nvlog("vk: vertex SIMD32 buffers have no device address"); return -1; }
+
+    float vp[6]; memcpy(vp, c->vs32_vp, sizeof vp);
+    int32_t sc[4]; memcpy(sc, c->vs32_sc, sizeof sc);
+    uint32_t topo = c->topo;
+    if (c->in_rp) {
+        if (!c->vs32_pass_ok || !c->vs32_pass) { nvlog("vk: vertex SIMD32 draw has no saved render pass"); return -1; }
+        nvmtl_vk_cmd_end_render(c);
+    }
+    VkMemoryBarrier host = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_HOST_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT };
+    pvkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &host, 0, NULL, 0, NULL);
+    VkDescriptorSet s[3] = { nvmtl_snapshot_set_c(c, 0, p), nvmtl_snapshot_set_c(c, 1, p), g_heapSet };
+    if (!s[0] || !s[1]) { c->nobind = 1; return -1; }
+    pvkCmdBindPipeline(c->cb, VK_PIPELINE_BIND_POINT_COMPUTE, (VkPipeline)p->vs32_cs_pipe);
+    pvkCmdBindDescriptorSets(c->cb, VK_PIPELINE_BIND_POINT_COMPUTE, (VkPipelineLayout)p->vs32_cs_layout, 0, g_heapSet ? 3 : 2, s, nvmtl_table_ubo() ? 2 : 0, c->dyn_out);
+    uint64_t pc[2] = { param_addr, out_addr };
+    pvkCmdPushConstants(c->cb, (VkPipelineLayout)p->vs32_cs_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, NVMTL_VS32_PC_BYTES, pc);
+    uint32_t groups = (uint32_t)((records + 31u) / 32u);
+    pvkCmdDispatch(c->cb, groups ? groups : 1, 1, 1);
+    VkMemoryBarrier mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT };
+    pvkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+    if (!c->in_rp) {
+        if (!c->vs32_pass_ok || !c->vs32_pass) return -1;
+        nvk_pass again = *(nvk_pass *)c->vs32_pass;
+        again.load |= NVMTL_LOAD_ALL;
+        if (nvmtl_vk_cmd_begin_pass(c, &again, p)) return -1;
+    }
+    nvmtl_vk_cmd_set_viewport(c, vp[0], vp[1], vp[2], vp[3], vp[4], vp[5]);
+    if (c->vs32_sc_ok) nvmtl_vk_cmd_set_scissor(c, sc[0], sc[1], (uint32_t)sc[2], (uint32_t)sc[3]);
+    nvmtl_vk_cmd_set_topology(c, topo);
+    nvmtl_vk_cmd_bind_pipeline(c, p);
+    nvmtl_vk_cmd_bind_set(c, p);
+    uint32_t vpc[4] = { (uint32_t)out_addr, (uint32_t)(out_addr >> 32), count, 0 };
+    pvkCmdPushConstants(c->cb, (VkPipelineLayout)p->layout, VK_SHADER_STAGE_VERTEX_BIT, 0, NVMTL_VS32_PC_BYTES, vpc);
+    return 1;
+}
 void nvmtl_vk_cmd_draw(nvk_cmdbuf *c, uint32_t first, uint32_t count, uint32_t instances, uint32_t baseInstance)
 {
     if (c->nobind) return;
+    if (c->bound_pipe && c->bound_pipe->vs32) {
+        int pr = nvmtl_vs32_prepass(c, first, count, instances, baseInstance, NULL, 0, 0, 0);
+        if (pr < 0) return;
+        if (pr > 0) {
+            const uint32_t n = instances ? instances : 1;
+            NVMTL_SEMU_DRAW(c, pvkCmdDraw(c->cb, count, n, 0, 0));
+            return;
+        }
+    }
     const uint32_t n = instances ? instances : 1;
     nvmtl_self_tex_barrier(c);   // <wtl>
     const int split = nvmtl_fetch_split(c, count, n);
@@ -9197,9 +9627,11 @@ void nvmtl_vk_cmd_draw(nvk_cmdbuf *c, uint32_t first, uint32_t count, uint32_t i
 }
 void nvmtl_vk_cmd_set_scissor(nvk_cmdbuf *c, int32_t x, int32_t y, uint32_t w, uint32_t h)
 { VkRect2D r = { { x, y }, { w, h } }; pvkCmdSetScissor(c->cb, 0, 1, &r);
-  c->scr_sc[0] = x; c->scr_sc[1] = y; c->scr_sc[2] = x + (int32_t)MIN(w, 1u << 20); c->scr_sc[3] = y + (int32_t)MIN(h, 1u << 20); /* <wtl/> nvmtl_scr_draw */ }
+  c->scr_sc[0] = x; c->scr_sc[1] = y; c->scr_sc[2] = x + (int32_t)MIN(w, 1u << 20); c->scr_sc[3] = y + (int32_t)MIN(h, 1u << 20); /* <wtl/> nvmtl_scr_draw */
+  c->vs32_sc[0] = x; c->vs32_sc[1] = y; c->vs32_sc[2] = (int32_t)w; c->vs32_sc[3] = (int32_t)h; c->vs32_sc_ok = 1; }
 void nvmtl_vk_cmd_bind_pipeline(nvk_cmdbuf *c, nvk_pipeline *p) {
     p = nvmtl_uniform_cbuf_pick(c, p);
+    c->bound_pipe = p;
     if (p->pipe && c->graphics_pipeline == p->pipe) return;
     pvkCmdBindPipeline(c->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, (VkPipeline)p->pipe);
     c->graphics_pipeline = p->pipe;
@@ -9265,6 +9697,15 @@ void nvmtl_vk_cmd_draw_indexed(nvk_cmdbuf *c, nvk_buffer *idx, size_t offset, ui
     if (!nvmtl_index_range_ok(idx, offset)) return;
     pvkCmdBindIndexBuffer(c->cb, (VkBuffer)idx->buf, offset, is32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
     if (c->nobind) return;
+    if (c->bound_pipe && c->bound_pipe->vs32) {
+        int pr = nvmtl_vs32_prepass(c, 0, count, instances, baseInstance, idx, offset, is32, baseVertex);
+        if (pr < 0) return;
+        if (pr > 0) {
+            const uint32_t ni = instances ? instances : 1;
+            NVMTL_SEMU_DRAW(c, pvkCmdDraw(c->cb, count, ni, 0, 0));
+            return;
+        }
+    }
     const uint32_t n = instances ? instances : 1;
     nvmtl_self_tex_barrier(c);   // <wtl>
     const int split = nvmtl_fetch_split(c, count, n);
@@ -9543,6 +9984,11 @@ static void nvmtl_cmd_retire(nvk_cmdbuf *c)
         pthread_mutex_unlock(&g_desc_lock);
     }   // </wtl>
     free(c->sets); c->sets = NULL; c->nsets = c->capsets = 0; c->nobind = 0; c->skipped = 0;
+    if (c->vs32_out.buf) nvmtl_vk_buffer_destroy(&c->vs32_out);
+    if (c->vs32_param.buf) nvmtl_vk_buffer_destroy(&c->vs32_param);
+    for (unsigned i = 0; i < c->nvs32_old; i++) nvmtl_vk_buffer_destroy(&c->vs32_old[i]);
+    free(c->vs32_old); c->vs32_old = NULL; c->nvs32_old = c->cvs32_old = 0;
+    free(c->vs32_pass); c->vs32_pass = NULL; c->vs32_pass_ok = 0;
     c->fetch_last_set = NULL;   // freed with the sets above
     if (c->table) free(((nvmtl_bindtable *)c->table)->dc);   // <wtl>
     free(c->table); c->table = NULL;
@@ -9676,6 +10122,8 @@ static void nvmtl_subwho_note(const char *who, uint64_t ns)
             if (w > 0) off += (size_t)w;
         }
         nvlog("vk: submit census over %llu submissions - %s", (unsigned long long)total, line);
+        if (getenv("NVMTL_PROF_STDERR"))
+            fprintf(stderr, "NVMTL[%d]: submits %llu: %s\n", getpid(), (unsigned long long)total, line);
     }
 }
 int nvmtl_vk_submit_wait_at(nvk_cmdbuf *c, const char *who)
@@ -9719,13 +10167,17 @@ static void nvmtl_xe_apply_band(int band)   // nvmtl_submit_mutex held
     }
     if (!r) cur = band;
 }
-// <wtl> On for WindowServer unless xe-live says 0, or NVMTL_USE_LIST=1; NVMTL_USE_LIST=2: check only.
+// <wtl> Fork: per-submission BO use-list enabled for ALL processes when xe-live is on (NVMTL_USE_LIST=0 disables, 1 forces on, 2 checks only).
 int nvmtl_vk_use_list_mode(void)
 {
-    static int env = -1, ws;
-    if (env < 0) { ws = getprogname() && !strcmp(getprogname(), "WindowServer"); const char *e = getenv("NVMTL_USE_LIST"); env = e && e[0] >= '1' && e[0] <= '2' ? e[0] - '0' : 0; }
-    int m = env;
-    if (!m && ws) m = nvmtl_xe_on();
+    static int env = -1;
+    if (env < 0) {
+        const char *e = getenv("NVMTL_USE_LIST");
+        if (e && e[0] == '0') env = 0;
+        else if (e && e[0] >= '1' && e[0] <= '2') env = e[0] - '0';
+        else env = -2;
+    }
+    int m = env == -2 ? nvmtl_xe_on() : env;
     if (!pxe_submit_list || !pxe_list_check || !pxe_unname) m = 0;
     static _Atomic int cur; static _Atomic uint64_t calls;
     const int was = atomic_exchange(&cur, m);
@@ -10944,6 +11396,12 @@ int nvmtl_vk_image_write_region_level_layer(nvk_queue *q, nvk_image *img, const 
     const size_t bytes = (size_t)cols * rows * bpp;
     // Decide sync vs async. Async gives the upload its own staging buffer + command buffer so the submission
     // can be left in flight; sync keeps the shared per-thread staging buffer and waits (the default path).
+    if (getenv("NVMTL_PROF_STDERR")) {
+        static _Atomic unsigned uploads;
+        if (!(atomic_fetch_add(&uploads, 1) % 1021))
+            fprintf(stderr, "NVMTL[%d]: upload %ux%u type %u level %u slice %u (%zu bytes)\n",
+                    getpid(), w, h, img->mtl_type, level, layer, bytes);
+    }
     nvmtl_up_state upst = { img->up_token };
     uint64_t finish_first = 0;
     const nvmtl_up_submit mode = nvmtl_up_before_upload(&upst, nvmtl_async_tex_upload() || g_up_force_async, &finish_first);
@@ -11042,7 +11500,16 @@ int nvmtl_vk_copy_image_to_buffer_layer(nvk_queue *q, nvk_image *img, uint32_t x
 }
 
 void nvmtl_vk_cmd_draw_indirect(nvk_cmdbuf *c, nvk_buffer *b, size_t off)
-{ if (c->nobind) return; NVMTL_SEMU_DRAW(c, pvkCmdDrawIndirect(c->cb, (VkBuffer)b->buf, off, 1, 0)); }
+{
+    if (c->nobind) return;
+    if (c->bound_pipe && c->bound_pipe->vs32 && c->bound_pipe->vs32_fallback) {
+        nvk_pipeline *fb = (nvk_pipeline *)c->bound_pipe->vs32_fallback;
+        nvmtl_vk_cmd_bind_pipeline(c, fb);
+        nvmtl_vk_cmd_bind_set(c, fb);
+        static int said; if (said++ < 4) nvlog("vk: indirect vertex draw that depends on the SIMD width uses the SIMD8 fallback");
+    }
+    NVMTL_SEMU_DRAW(c, pvkCmdDrawIndirect(c->cb, (VkBuffer)b->buf, off, 1, 0));
+}
 int nvmtl_vk_cmd_draw_patches(nvk_cmdbuf *c, const nvk_pipeline *p, uint64_t fac, uint32_t istride, float scale, uint64_t cpx, uint64_t pix,
                               uint32_t start, uint32_t count, uint32_t instances, uint32_t baseInstance, nvk_buffer *ind, size_t indoff)
 {
@@ -11297,7 +11764,8 @@ static int nvmtl_convinst_init(void)
         VkComputePipelineCreateInfo pi = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, NULL, 0,
                                           stage, layout, VK_NULL_HANDLE, -1 };
         VkPipeline pipeline = VK_NULL_HANDLE;
-        if (pvkCreateComputePipelines(g_dev, VK_NULL_HANDLE, 1, &pi, NULL, &pipeline) == VK_SUCCESS) {
+        if (pvkCreateComputePipelines(g_dev, g_pipe_cache, 1, &pi, NULL, &pipeline) == VK_SUCCESS) {
+            nvmtl_vk_pipe_cache_note_compiled();
             g_convinst_layout = layout; g_convinst_pipeline = pipeline; rc = 0;
         } else {
             nvlog("instance conversion kernel: vkCreateComputePipelines FAILED - the conversion stays on the CPU");
@@ -12709,7 +13177,8 @@ static int vpool_on(void)
 static const char *pool_place_why(int vram)
 {
     if (vram) return "VRAM through BAR1";
-    if (!bar1_on()) return "system RAM BY DESIGN - Shared is system RAM on a discrete GPU (batch 56; NVMTL_SHARED_VRAM=1 opts in)";
+    if (!bar1_on()) return nvmtl_vk_uma() ? "system RAM in place - Intel iGPU unified memory (no separate VRAM)"
+                                          : "system RAM BY DESIGN - Shared is system RAM on a discrete GPU (batch 56; NVMTL_SHARED_VRAM=1 opts in)";
     if (g_bar1_off) return "system RAM - BAR1 REFUSED a VRAM block for this process (see the REFUSED line above)";
     return "system RAM - this request never asked for VRAM (host_visible != 2)";
 }
@@ -13528,6 +13997,7 @@ void nvmtl_vk_pipeline_destroy(nvk_pipeline *p)
     if (p->rp) pvkDestroyRenderPass(g_dev, (VkRenderPass)p->rp, NULL);
     if (p->mod) pvkDestroyShaderModule(g_dev, (VkShaderModule)p->mod, NULL);
     if (p->layout) pvkDestroyPipelineLayout(g_dev, (VkPipelineLayout)p->layout, NULL);
+    nvmtl_vs32_pipeline_drop(p);
     free(p->ag_src);
     memset(p, 0, sizeof *p);
     static _Atomic unsigned long long freed;
