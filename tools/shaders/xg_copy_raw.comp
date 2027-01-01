@@ -1,0 +1,24 @@
+// Tiled memory to linear memory and back, and linear to linear, 16 bytes a thread and without the sampler, which gives four pixels a clock and no more (two when it reads linear memory). The tiled
+// image must not be compressed. Built into plugin/xg_copy_spv.h by tools/shaders/build.sh.
+// A Y tile is 4 KB: 128 bytes by 32 rows, as 8 columns of 16 bytes, each with its 32 rows one after the other. A Ys tile is 64 KB: 512 bytes
+// by 128 rows, the bits of x and y in turns (this table is for 4 bytes a pixel only).
+#version 460
+layout(local_size_x = 4, local_size_y = 16) in;   // 16 threads are 64 bytes by 4 rows: whole cache lines on both sides
+layout(constant_id = 0) const uint IN = 0u;       // 0 out of the tiled memory, 1 into it, 2 linear to linear
+layout(set = 0, binding = 0, std430) readonly buffer A { uvec4 a[]; };
+layout(set = 0, binding = 1, std430) writeonly buffer B { uvec4 b[]; };
+layout(set = 0, binding = 1, std430) writeonly buffer B1 { uint b1[]; };
+layout(push_constant) uniform P { ivec4 r; uint pitch, tiles; ivec2 d; };   // x0 y0 x1 y1, the linear memory's pitch in 16 bytes, the image's in tiles (the top bit for Ys). For 2: tiles is the pitch of what is read, d where it is from r (x in 16 bytes)
+void main()
+{
+    const int q = ((r.x >> 4) << 2) + int(gl_GlobalInvocationID.x), x = q * 4, y = r.y + int(gl_GlobalInvocationID.y);
+    if (y >= r.w || x >= r.z || x + 4 <= r.x) return;
+    const uint lin = uint(y) * pitch + uint(q), tx = uint(q), ty = uint(y);
+    const uint til = IN == 2u ? uint(y + d.y) * tiles + uint(q + d.x) : (tiles & 0x80000000u) == 0u ? ((ty >> 5) * tiles + (tx >> 3)) * 256u + (tx & 7u) * 32u + (ty & 31u)
+        : ((ty >> 7) * (tiles & 0xffffu) + (tx >> 5)) * 4096u + ((ty & 7u) | (tx & 1u) << 3 | (ty & 8u) << 1 | (tx & 2u) << 4 | (ty & 16u) << 2
+            | (tx & 4u) << 5 | (ty & 32u) << 3 | (tx & 8u) << 6 | (ty & 64u) << 4 | (tx & 16u) << 7);
+    const uint from = IN == 1u ? lin : til, to = IN == 1u ? til : lin;
+    const uvec4 v = a[from];
+    if (x >= r.x && x + 4 <= r.z) b[to] = v;
+    else for (int k = 0; k < 4; k++) if (x + k >= r.x && x + k < r.z) b1[to * 4u + uint(k)] = v[k];
+}
