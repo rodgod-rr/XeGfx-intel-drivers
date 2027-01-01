@@ -10,7 +10,7 @@
    2 surfaces) for one process. */
 #include "xg_copy_spv.h"
 enum { XG_COPY_BUFFERS = 1, XG_COPY_SURFACES = 2 };
-static struct { VkDescriptorSetLayout set; VkPipelineLayout layout; VkPipeline pipe[4]; int bad; } g_xgc[3];   // buffer to buffer, image to linear memory, the same with one byte a pixel
+static struct { VkDescriptorSetLayout set; VkPipelineLayout layout; VkPipeline pipe[4]; int bad; } g_xgc[4];   // buffer to buffer, image to linear memory, the same with one byte a pixel, one pixel over linear memory
 static pthread_mutex_t g_xgc_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static int xg_copy_on(int what)
@@ -26,23 +26,24 @@ static int xg_copy_on(int what)
 
 static VkPipeline xg_copy_pipe(int image, uint32_t order)
 {
+    const int fill = image == 3;
     pthread_mutex_lock(&g_xgc_lock);
     __typeof__(&g_xgc[0]) k = &g_xgc[image]; VkShaderModule mod = VK_NULL_HANDLE;
     if (k->pipe[order] || k->bad) goto done;
     k->bad = 1;   // until everything below worked
     if (!k->set) {
         const VkDescriptorSetLayoutBinding b[2] = {
-            { 0, image ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL },
+            { 0, image && !fill ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL },
             { 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL } };
         const VkDescriptorSetLayoutCreateInfo si = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL,
-            VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, 2, b };
-        const VkPushConstantRange push = { VK_SHADER_STAGE_COMPUTE_BIT, 0, image ? 28 : 8 };
+            VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, fill ? 1 : 2, b };
+        const VkPushConstantRange push = { VK_SHADER_STAGE_COMPUTE_BIT, 0, fill ? 16 : image ? 28 : 8 };
         if (pvkCreateDescriptorSetLayout(g_dev, &si, NULL, &k->set) != VK_SUCCESS) { k->set = VK_NULL_HANDLE; goto done; }
         const VkPipelineLayoutCreateInfo li = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, NULL, 0, 1, &k->set, 1, &push };
         if (pvkCreatePipelineLayout(g_dev, &li, NULL, &k->layout) != VK_SUCCESS) { k->layout = VK_NULL_HANDLE; goto done; }
     }
-    const VkShaderModuleCreateInfo sm = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, image == 2 ? sizeof xg_copy_image8_spv : image ? sizeof xg_copy_image_spv : sizeof xg_copy_buffer_spv,
-                                          image == 2 ? xg_copy_image8_spv : image ? xg_copy_image_spv : xg_copy_buffer_spv };
+    const VkShaderModuleCreateInfo sm = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, fill ? sizeof xg_fill_linear_spv : image == 2 ? sizeof xg_copy_image8_spv : image ? sizeof xg_copy_image_spv : sizeof xg_copy_buffer_spv,
+                                          fill ? xg_fill_linear_spv : image == 2 ? xg_copy_image8_spv : image ? xg_copy_image_spv : xg_copy_buffer_spv };
     if (pvkCreateShaderModule(g_dev, &sm, NULL, &mod) != VK_SUCCESS) { mod = VK_NULL_HANDLE; goto done; }
     const VkSpecializationMapEntry me = { 0, 0, 4 }; const VkSpecializationInfo sp = { 1, &me, 4, &order };
     const VkPipelineShaderStageCreateInfo stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", image == 1 ? &sp : NULL };
@@ -51,7 +52,7 @@ static VkPipeline xg_copy_pipe(int image, uint32_t order)
     if (nvmtl_create_compute_pipeline(g_dev, VK_NULL_HANDLE, &pi, NULL, &p) == VK_SUCCESS && p) { k->pipe[order] = p; k->bad = 0; }
 done:
     if (mod) pvkDestroyShaderModule(g_dev, mod, NULL);
-    static int said[3]; if (!said[image]) { said[image] = 1; nvlog_raw("copy by kernel: %s %s", image == 2 ? "image of bytes to linear memory" : image ? "image to linear memory" : "buffer to buffer", k->bad ? "FAILED, back to Vulkan's copies" : "ready"); }
+    static int said[4]; if (!said[image]) { said[image] = 1; nvlog_raw("copy by kernel: %s %s", fill ? "one colour over linear memory" : image == 2 ? "image of bytes to linear memory" : image ? "image to linear memory" : "buffer to buffer", k->bad ? "FAILED, back to Vulkan's copies" : "ready"); }
     VkPipeline out = k->pipe[order];
     pthread_mutex_unlock(&g_xgc_lock);
     return out;
@@ -113,4 +114,26 @@ static void xg_copy_image(nvk_cmdbuf *c, const nvk_image *from, xg_lin to, const
     g_xgc_push(c->cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_xgc[k].layout, 0, 2, w);
     pvkCmdPushConstants(c->cb, g_xgc[k].layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     pvkCmdDispatch(c->cb, (uint32_t)((r[2] + n - 1) / n - r[0] / n + 7) / 8, (uint32_t)(r[3] - r[1] + 7) / 8, 1);
+}
+// A surface cleared whole and not drawn: one pixel over all of it. vkCmdClearColorImage writes linear memory a pixel a clock, 2.84 ms for 2560x1600; this 0.4.
+// NVMTL_FAST_CLEAR=0 (one process) or 1024 in the second number of xe-live: as before.
+static int xg_fill_on(void)
+{
+    static int env = -1; if (env < 0) { const char *e = getenv("NVMTL_FAST_CLEAR"); env = !(e && e[0] == '0') && !(nvmtl_xe_opt_start() & 1024u); }
+    return env && xg_copy_on(XG_COPY_SURFACES);
+}
+static int xg_fill_can(const nvk_image *i)
+{
+    return i->linear && !i->lin_a8 && i->lin_buf && i->bpp == 4 && i->mips <= 1 && i->layers <= 1 && i->samples <= 1 && i->mtl_type == 2 && nvmtl_plain8(i->fmt)
+        && !((i->lin_off | i->lin_pitch) & 15) && (uint64_t)i->w * i->h >= 200u * 150u && xg_fill_on() && xg_copy_pipe(3, 0);
+}
+static void xg_fill_image(nvk_cmdbuf *c, const nvk_image *i, uint32_t v)   // the caller's barriers around it: compute stage, shader write
+{
+    const VkDescriptorBufferInfo bi = { (VkBuffer)i->lin_buf, i->lin_off, (VkDeviceSize)i->lin_pitch * (i->h - 1) + (VkDeviceSize)i->w * 4 };
+    const VkWriteDescriptorSet w = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, VK_NULL_HANDLE, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &bi, NULL };
+    const uint32_t pc[4] = { i->w, i->h, i->lin_pitch / 16, v };
+    pvkCmdBindPipeline(c->cb, VK_PIPELINE_BIND_POINT_COMPUTE, xg_copy_pipe(3, 0));
+    g_xgc_push(c->cb, VK_PIPELINE_BIND_POINT_COMPUTE, g_xgc[3].layout, 0, 1, &w);
+    pvkCmdPushConstants(c->cb, g_xgc[3].layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
+    pvkCmdDispatch(c->cb, (i->w + 31) / 32, (i->h + 7) / 8, 1);
 }

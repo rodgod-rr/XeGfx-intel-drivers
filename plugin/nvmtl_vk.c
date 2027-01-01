@@ -8132,6 +8132,7 @@ static void nvmtl_clear_colour(VkClearColorValue *cv, uint32_t fmt, const float 
     }
 }
 
+static int nvmtl_plain8(uint32_t fmt); unsigned nvmtl_xe_opt_start(void);   // <wtl/>
 #include "xg_copy.h"   // <wtl/>
 // <wtl> Tiled stand-in for a linear target. IOSurfaces are linear here, and drawing into linear memory costs the UHD about 3.5
 // times a tiled image. On leaving full screen WindowServer redraws each background window whole, 6 to 8 layers of it, into its
@@ -9203,6 +9204,20 @@ int nvmtl_vk_cmd_clear_image(nvk_cmdbuf *c, nvk_image *img, const float clear[4]
     if (nvmtl_dup_on()) nvmtl_dup_write(c, img, NULL, nvmtl_dup_mix(7, clear, 16), 1);   // <wtl/>
     if (c->scr && img == c->scr_dst) nvmtl_vk_scr_drop(c);   // <wtl/>
     VkImageSubresourceRange range = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    if (!c->in_rp && nvmtl_hz_mode() <= 0 && xg_fill_can(img)) {   // <wtl> linear memory: by a kernel, the colour rounded as the hardware rounds it
+        float q[4]; memcpy(q, clear, sizeof q); nvmtl_lsh_colour(img->fmt, q);
+        uint32_t u[4]; for (int i = 0; i < 4; i++) u[i] = (uint32_t)lrintf(q[i] * 255.f);
+        const uint32_t v = img->fmt == VK_FORMAT_B8G8R8A8_UNORM ? u[2] | u[1] << 8 | u[0] << 16 | u[3] << 24 : u[0] | u[1] << 8 | u[2] << 16 | u[3] << 24;
+        const VkImageMemoryBarrier pre = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, (VkImage)img->img, range };
+        const VkMemoryBarrier post = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT };
+        nvmtl_hz_work(c->cb, 0);
+        pvkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, NULL, 0, NULL, 1, &pre);
+        xg_fill_image(c, img, v);
+        pvkCmdPipelineBarrier(c->cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &post, 0, NULL, 0, NULL);
+        img->layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        return 0;
+    }   // </wtl>
     VkImageMemoryBarrier toDst = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL,
         0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
         VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, (VkImage)img->img, range };

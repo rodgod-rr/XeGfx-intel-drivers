@@ -1,0 +1,15 @@
+// One 32-bit pixel over a rectangle of linear memory, 4 pixels a write: a window cleared and not drawn. Built into plugin/xg_copy_spv.h by
+// tools/shaders/build.sh. What lies outside the rectangle, the end of each row too, is not touched.
+#version 460
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0, std430) writeonly buffer B { uvec4 b[]; };
+layout(set = 0, binding = 0, std430) writeonly buffer B1 { uint b1[]; };
+layout(push_constant) uniform P { uint w, h, pitch, v; };   // the size in pixels, the pitch in 16 bytes, the pixel
+void main()
+{
+    const uint q = gl_GlobalInvocationID.x, x = q * 4u, y = gl_GlobalInvocationID.y;
+    if (y >= h || x >= w) return;
+    const uint at = y * pitch + q;
+    if (x + 4u <= w) b[at] = uvec4(v);
+    else for (uint k = 0u; x + k < w; k++) b1[at * 4u + k] = v;
+}
