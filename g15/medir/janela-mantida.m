@@ -1,5 +1,5 @@
 // janela-mantida <semente> <envios> [modo] : milhares de operacoes sorteadas sobre 5 janelas lineares; depois de cada envio copia a janela e soma. A mesma semente tem de dar a mesma lista
-// com o alvo mantido ligado e desligado (NVMTL_TILE_KEEP=0). modo: 0 so o que um programa faz na placa; 1 + processador com lock, replaceRegion, nucleo, outra fila; 2 + outro processo (placa e processador)
+// com o alvo mantido ligado e desligado (NVMTL_TILE_KEEP=0). modo: 0 so o que um programa faz na placa; 1 + processador com lock, replaceRegion, nucleo, outra fila; 2 + outro processo (placa e processador); 4: um envio em cada 4 e escrita de fora ou do processador
 #import <Metal/Metal.h>
 #import <IOSurface/IOSurface.h>
 #include <dlfcn.h>
@@ -54,7 +54,7 @@ int main(int ac, char **av) { @autoreleasepool {
     static int erros; uint64_t tot = 0; int cont[16] = { 0 };
     void (^fecha)(int) = ^(int b) { if (!ult[b]) return; [ult[b] waitUntilCompleted]; if (ult[b].error) { erros++; fprintf(stderr, "erro %s\n", ult[b].error.description.UTF8String); } };
     for (int n = 0; n < N; n++) @autoreleasepool { const int b = n % NB; if (ult[b]) { fecha(b); const int q = ql[b]; const uint64_t h = soma(st[b].contents, (size_t)SW[q] * SH[q]); tot = tot * 31 + h; printf("%d %016llx\n", n - NB, h); }
-        int s = ale(10) < 7 ? (n / 40) % NS : ale(NS); id<MTLCommandQueue> q = Q[modo && ale(20) == 0]; if (q == Q[1]) for (int i = 0; i < NB; i++) fecha(i); id<MTLCommandBuffer> cb = [q commandBuffer]; int op = ale(100); id<MTLTexture> t = T[s]; if (ale(8) == 0) t = T[s] = tex(S[s], F[SF[s]], 0);
+        int s = ale(10) < 7 ? (n / 40) % NS : ale(NS); id<MTLCommandQueue> q = Q[modo && ale(20) == 0]; if (q == Q[1]) for (int i = 0; i < NB; i++) fecha(i); id<MTLCommandBuffer> cb = [q commandBuffer]; int op = ale(100); if (modo == 4) { s = (n / 30) & 1 ? 2 : 4; const int w = ale(12); op = w < 2 ? 99 : w == 2 ? 91 : ale(30); q = Q[0]; } id<MTLTexture> t = T[s]; if (ale(8) == 0) t = T[s] = tex(S[s], F[SF[s]], 0);
         if (op < 52) { cont[0]++; passada(cb, t, SF[s], 0, 1 + ale(3), 0, nil); }
         else if (op < 60) { cont[1]++; passada(cb, t, SF[s], 0, 1, 1, nil); }
         else if (op < 65) { cont[2]++; passada(cb, t, SF[s], 1, ale(3), 0, nil); }
@@ -73,4 +73,4 @@ int main(int ac, char **av) { @autoreleasepool {
         if (ale(6) == 0) { [cb commit]; cb = [q commandBuffer]; }   // a leitura num envio separado
         id<MTLBlitCommandEncoder> e = [cb blitCommandEncoder]; [e copyFromTexture:T[s] sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(SW[s], SH[s], 1) toBuffer:st[b] destinationOffset:0 destinationBytesPerRow:SW[s] * 4 destinationBytesPerImage:0]; [e endEncoding]; [cb commit]; ult[b] = cb; ql[b] = s; if (q == Q[1]) fecha(b); }
     for (int i = 0; i < NB; i++) fecha(i); for (int i = 0; i < NS; i++) { IOSurfaceLock(S[i], kIOSurfaceLockReadOnly, 0); printf("janela %d %016llx\n", i, soma(IOSurfaceGetBaseAddress(S[i]), IOSurfaceGetAllocSize(S[i]) / 4)); IOSurfaceUnlock(S[i], kIOSurfaceLockReadOnly, 0); }
-    printf("erros %d\n", erros); fprintf(stderr, "feitos:"); for (int i = 0; i < 15; i++) fprintf(stderr, " %d", cont[i]); fprintf(stderr, "\n"); if (filho) { close(pi[1]); } } return 0; }
+    printf("erros %d\n", erros); if (getenv("DORME")) { fprintf(stderr, "dormindo\n"); sleep(atoi(getenv("DORME"))); } fprintf(stderr, "feitos:"); for (int i = 0; i < 15; i++) fprintf(stderr, " %d", cont[i]); fprintf(stderr, "\n"); if (filho) { close(pi[1]); } } return 0; }
