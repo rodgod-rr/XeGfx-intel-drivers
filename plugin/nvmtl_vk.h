@@ -141,6 +141,9 @@ typedef struct { void *cb; void *fb; void *pool; void *dset[2]; void *depth_view
                     counts them in at_n passes, at_clr pixels cleared, at_load the first pass kept what the window held, scr_ts the copy in wrote the start time */
                  void *at_pool; uint32_t at_fmt; uint64_t at_clr; uint8_t at_on, at_use, at_n, at_open, at_kern, at_load, scr_ts; /* </wtl> */
                  struct { struct nvmtl_src_entry *e; nvk_image *from; } src[6]; unsigned nsrc; void *src_pre;   /* <wtl> windows read from a tiled copy, and the command buffer that makes the copies (xg_srctile.h) </wtl> */
+                 /* <wtl> a window kept in tiles (xg_tilekeep.h): tk its image as this command buffer uses it, scr_stray the surface was also written some other
+                    way, tkw the surfaces it writes, said right before it is submitted </wtl> */
+                 void *tk, *tkw[8]; uint32_t tkwp[8]; uint8_t ntkw, tkw_over, scr_stray;
                  struct nvmtl_cov *cov; uint8_t cov_lines;   /* <wtl> covered layers (nvmtl_cov_*) </wtl> */
                  void *bmem[192]; unsigned nbmem;   /* <wtl> use list, checking only: what the buffers and textures bound live in (nvmtl_vk_use_list) </wtl> */
                  /* passtime extras: draws, colour 0 (1 load, 2 linear memory), and a pipeline statistics pool for shaded pixels */
@@ -295,6 +298,10 @@ int  nvmtl_vk_pipeline_create_vin_ms(const void *vs, size_t vn, const void *fs, 
 void nvmtl_vk_cmd_set_viewport(nvk_cmdbuf *c, float x, float y, float w, float h, float zn, float zf);
 void nvmtl_vk_cmd_draw(nvk_cmdbuf *c, uint32_t first, uint32_t count, uint32_t instances, uint32_t baseInstance);
 int  nvmtl_vk_cmd_clear_image(nvk_cmdbuf *c, nvk_image *img, const float clear[4]);
+/* <wtl> a window kept in tiles (xg_tilekeep.h) */
+int  nvmtl_vk_tk_on(void), nvmtl_vk_tk_has(uint32_t id);
+void nvmtl_vk_tk_writes(nvk_cmdbuf *c, void *surf, uint32_t plane), nvmtl_vk_tk_wrote(uint32_t id), nvmtl_vk_tk_bump(uint32_t id, int before, uint32_t got);
+void nvmtl_vk_tk_tag(uint32_t id, uint64_t was, int none, uint64_t now), nvmtl_vk_tk_alien(void), nvmtl_vk_tk_shader_writes(void *surf); /* </wtl> */
 void nvmtl_vk_cmd_set_scissor(nvk_cmdbuf *c, int32_t x, int32_t y, uint32_t w, uint32_t h);
 void nvmtl_vk_cmd_set_cull(nvk_cmdbuf *c, int mode);
 int  nvmtl_vk_cmd_set_topology(nvk_cmdbuf *c, unsigned mtlType);

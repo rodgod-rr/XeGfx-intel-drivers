@@ -36,6 +36,10 @@ static void nvbt(const char *tag, int *count, int max);
         { static int said; if (!said++) nvlog("newBufferWithBytesNoCopy: NULL pointer, %lu bytes -> a zero-filled buffer of our own; its deallocator gets (NULL, %lu)", (unsigned long)a1, (unsigned long)a1); }
         return z;
     }
+    if (nvmtl_vk_tk_on()) {   // <wtl> the pages of a surface as a plain buffer: what the GPU writes there says nothing about the surface (xg_tilekeep.h)
+        mach_vm_address_t at = (mach_vm_address_t)a0; mach_vm_size_t n = 0; natural_t depth = 99; vm_region_submap_info_data_64_t ri; mach_msg_type_number_t nri = VM_REGION_SUBMAP_INFO_COUNT_64;
+        if (mach_vm_region_recurse(mach_task_self(), &at, &n, &depth, (vm_region_recurse_info_t)&ri, &nri) == KERN_SUCCESS && ri.user_tag == VM_MEMORY_IOSURFACE && at <= (mach_vm_address_t)a0) nvmtl_vk_tk_alien();
+    }   // </wtl>
     NVMTLBuffer *b = [NVMTLBuffer new];
     b->_storage = sm;
     b->_ropt = a2 & ((MTLResourceOptions)0xF | ((MTLResourceOptions)0x3 << MTLResourceHazardTrackingModeShift));

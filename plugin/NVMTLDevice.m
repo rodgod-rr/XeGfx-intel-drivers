@@ -2173,6 +2173,7 @@ static char nvmtl_surface_cache_key;
         if (surf && [(id)made isKindOfClass:[NVMTLTexture class]]) {
             NVMTLTexture *b = ((NVMTLTexture *)made)->_parent ?: (NVMTLTexture *)made;
             if (b->_hostImg && b->_surf == surf) drop = nvmtl_hkeep_touch(b);
+            if (nvmtl_vk_tk_on() && (!d.usage || (d.usage & MTLTextureUsageShaderWrite))) nvmtl_vk_tk_shader_writes(surf);   // xg_tilekeep.h
         }
         // </wtl>
         return made;

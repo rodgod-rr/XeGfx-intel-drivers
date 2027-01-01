@@ -1292,7 +1292,7 @@ void nvmtl_vk_buffer_retire(nvk_buffer *b);
 #include <errno.h>
 // <wtl> The surface behind the stand-in of the screen (nvmtl_scr_*, nvmtl_vk.c) is about to be used by something that needs it itself.
 static inline void nvmtl_scr_touch(NVMTLCommandBuffer *cb, NVMTLTexture *r, uint8_t why) {
-    if (cb && cb->_c.scr_tid && !cb->_c.scr_hold && r->_surf && IOSurfaceGetID(r->_surf) == cb->_c.scr_tid) { if (!cb->_c.scr_bad) cb->_c.scr_bad = why; nvmtl_vk_scr_drop(&cb->_c); } }
+    if (cb && cb->_c.scr_tid && !cb->_c.scr_hold && r->_surf && IOSurfaceGetID(r->_surf) == cb->_c.scr_tid) { if (why == 1) cb->_c.scr_stray = 1; if (!cb->_c.scr_bad) cb->_c.scr_bad = why; nvmtl_vk_scr_drop(&cb->_c); } }
 // </wtl>
 // <wtl> The panel's own surfaces in X tiles, where the display is one that shows them so (display 12: the kernel says). The GPU writes a composited pixel into the linear
 // surface in 0.79 ns and into X tiles in 0.20 to 0.37, and the display scans out both. WindowServer keeps one texture per panel surface, so the
@@ -2064,7 +2064,11 @@ BOOL nvmtl_ws_kernel_waits(void);   // NVMTLEventSync.m
             return YES;
         }
         uint32_t seed = 0;
-        if (!nvmtl_noseed() && IOSurfaceLock(r->_surf, 0, NULL) == kIOReturnSuccess) IOSurfaceUnlock(r->_surf, 0, &seed);
+        if (!nvmtl_noseed()) {   // <wtl> this driver's own step of the seed is told apart from anybody else's (xg_tilekeep.h)
+            uint32_t got = 0; const uint32_t sid = IOSurfaceGetID(r->_surf); nvmtl_vk_tk_bump(sid, 1, 0);
+            const int ok = IOSurfaceLock(r->_surf, 0, &got) == kIOReturnSuccess; nvmtl_vk_tk_bump(sid, 0, ok ? got : 0);
+            if (ok) IOSurfaceUnlock(r->_surf, 0, &seed);
+        }   // </wtl>
         r->_surfSeed = seed ? seed : IOSurfaceGetSeed(r->_surf); r->_surfSynced = YES;
         return YES;
     }
@@ -2326,7 +2330,7 @@ static void nvmtl_mip_fill(NVMTLTexture *t, const void *bytes, size_t row, MTLRe
 }
 static void nvmtl_mip_autofill(NVMTLTexture *t, const void *bytes, size_t row, MTLRegion region, NSUInteger level) { nvmtl_mip_fill(t, bytes, row, region, level, NO); }
 - (void)replaceRegion:(MTLRegion)region mipmapLevel:(NSUInteger)level withBytes:(const void *)bytes bytesPerRow:(NSUInteger)row {
-    { NVMTLTexture *op = _parent ?: self; if (op->_surf) nvmtl_op_wrote(nil, op); }   // <wtl/>
+    { NVMTLTexture *op = _parent ?: self; if (op->_surf) { nvmtl_op_wrote(nil, op); nvmtl_vk_tk_wrote(IOSurfaceGetID(op->_surf)); } }   // <wtl/>
     if (!nvmtl_region_fits(region, level, 0)) { nvlog("replaceRegion: the region does not fit the copy path — REFUSED"); return; }
     if (_y422) { if ([self nvmtlY422Region:region level:level slice:0 what:"replaceRegion"]) [self nvmtlY422Replace:region withBytes:bytes bytesPerRow:row]; return; }
     if (level >= [self mipmapLevelCount]) { nvlog("replaceRegion: mip level %lu — this texture has %lu", (unsigned long)level, (unsigned long)[self mipmapLevelCount]); return; }
@@ -2343,10 +2347,11 @@ static void nvmtl_mip_autofill(NVMTLTexture *t, const void *bytes, size_t row, M
                                                 (uint32_t)region.size.width, (uint32_t)region.size.height, (uint32_t)level + _baseLevel, _baseSlice))
         nvlog("replaceRegion: upload FAILED");
     else { [self nvmtlSurfaceOut]; nvmtl_mip_autofill(self, bytes, row, region, level); }
+    { NVMTLTexture *op = _parent ?: self; if (op->_surf) nvmtl_vk_tk_wrote(IOSurfaceGetID(op->_surf)); }   // <wtl/>
 }
 - (void)replaceRegion:(MTLRegion)region mipmapLevel:(NSUInteger)level slice:(NSUInteger)slice
             withBytes:(const void *)bytes bytesPerRow:(NSUInteger)row bytesPerImage:(NSUInteger)img {
-    { NVMTLTexture *op = _parent ?: self; if (op->_surf) nvmtl_op_wrote(nil, op); }   // <wtl/>
+    { NVMTLTexture *op = _parent ?: self; if (op->_surf) { nvmtl_op_wrote(nil, op); nvmtl_vk_tk_wrote(IOSurfaceGetID(op->_surf)); } }   // <wtl/>
     if (!nvmtl_region_fits(region, level, slice)) { nvlog("replaceRegion:slice: the region does not fit the copy path — REFUSED"); return; }
     if (_y422) { if ([self nvmtlY422Region:region level:level slice:slice what:"replaceRegion"]) [self nvmtlY422Replace:region withBytes:bytes bytesPerRow:row]; return; }
     if (_tbView) {
@@ -2365,6 +2370,7 @@ static void nvmtl_mip_autofill(NVMTLTexture *t, const void *bytes, size_t row, M
                                                      (uint32_t)region.size.width, (uint32_t)region.size.height, (uint32_t)level + _baseLevel, (uint32_t)(vol ? region.origin.z + zi : slice + _baseSlice));
     if (rc) nvlog("replaceRegion:slice: upload FAILED");
     else { [self nvmtlSurfaceOut]; if (!vol) nvmtl_mip_autofill(self, bytes, row, region, level); }
+    { NVMTLTexture *op = _parent ?: self; if (op->_surf) nvmtl_vk_tk_wrote(IOSurfaceGetID(op->_surf)); }   // <wtl/>
 }
 // A view of a texture buffer is another texel-buffer view of the same bytes. Apple's GL asks for one whenever a buffer
 // texture is sampled through a sampler of another type (Minecraft 26's R8Sint/R32Float buffer textures), every draw
@@ -8190,6 +8196,7 @@ destinationBytesPerImage:(NSUInteger)img options:(MTLBlitOption)opt { NVPROF(NVP
                 _c.scr_tsurf = sid; _c.scr_first = !had; _c.scr_new = !sr->_drawn && nvmtl_surf_untouched(sr) && !had;
                 // held for the pass to judge (nvmtl_scr_pass: a view of another format copies back there); another image over the same surface copies back now
                 _c.scr_hold = !_c.scr || (_c.scr_surf == sid && [sr nvi] == (nvk_image *)_c.scr_dst);
+                if (_c.scr_e && !_c.scr && _c.scr_tid == sid) _c.scr_stray = 1;   // its stand-in was left: straight to the surface
             }   // </wtl>
             if (d.colorAttachments[0].loadAction == MTLLoadActionClear) nvmtl_surface_overwrite_recorded(self, sr);
             else nvmtl_surface_in_for_cb(self, sr);
@@ -8334,7 +8341,7 @@ static void nvmtl_late_present(void) {
     }
     if ([drawable respondsToSelector:@selector(texture)]) {
         _present = (NVMTLTexture *)[(id<CAMetalDrawable>)drawable texture];
-        nvmtl_surf_dirty(self, _present);
+        const uint8_t stray = _c.scr_stray; nvmtl_surf_dirty(self, _present); _c.scr_stray = stray;   // <wtl/> shown, not written
     }
     if (!_presentations) _presentations = [NSMutableArray new];
     [_presentations addObject:[action copy]];

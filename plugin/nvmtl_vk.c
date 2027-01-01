@@ -8501,14 +8501,17 @@ static void nvmtl_at_say(uint32_t w, uint32_t h)   // each pass over a window, w
         U(q[0]), U(q[1]), U(q[2]), U(q[3]), U(q[4]), U(q[5]), U(q[6]), U(q[7]));
 #undef U
 }
+#include "xg_tilekeep.h"   // <wtl/>
 // At the start of a pass: 1 when it draws into the stand-in. Copies back first when this pass needs the surface itself.
-static int nvmtl_scr_pass(nvk_cmdbuf *c, const nvk_pass *ps, const nvk_pipeline *p, uint32_t ncol, const uint32_t *cf)
+static int nvmtl_scr_pass_(nvk_cmdbuf *c, const nvk_pass *ps, const nvk_pipeline *p, uint32_t ncol, const uint32_t *cf)
 {
     nvk_image *t = ps->col[0]; c->scr_trk = c->scr_open = 0;
     const int on = c->scr || c->scr_tsurf ? nvmtl_scr_on() : 0;
     if (!on && !c->scr) { if (c->scr_tsurf) nvmtl_scr_say(1); return 0; }
     if (on >= 3) c->at_on = (uint8_t)on;   // <wtl/> an app's window
-    int ok = t && t->linear && !t->storage && !c->in_rp && ncol == 1 && cf[0] && p->samples <= 1 && !p->has_depth && !p->view_mask && ps->layers <= 1 && !ps->ds && !ps->res[0] && (t->bpp == 4 || (on >= 3 && t->fmt == VK_FORMAT_R8_UNORM && !t->lin_a8)) && t->mtl_type == 2
+    // <wtl> with a depth or stencil buffer, an image of its own: only for a window kept in tiles (xg_tilekeep.h), as Chromium paints over the pieces of a page
+    const int deep = on == 3 && (p->has_depth || ps->ds) && nvmtl_lsh_depth() && nvmtl_vk_tk_on();
+    int ok = t && t->linear && !t->storage && !c->in_rp && ncol == 1 && cf[0] && p->samples <= 1 && (deep || (!p->has_depth && !ps->ds)) && !p->view_mask && ps->layers <= 1 && !ps->res[0] && (t->bpp == 4 || (on >= 3 && t->fmt == VK_FORMAT_R8_UNORM && !t->lin_a8)) && t->mtl_type == 2
         && !ps->col_level[0] && !ps->col_layer[0] && cf[0] == t->fmt && (!ps->colfmt[0] || ps->colfmt[0] == t->fmt)
         && ps->colw[0] == ps->w && ps->colh[0] == ps->h && t->w == ps->w && t->h == ps->h && (uint64_t)t->w * t->h >= (on >= 3 ? (unsigned)XG_AT_MIN : 1000000u) && nvmtl_hz_mode() <= 0;
     if (on >= 3 && t && c->scr_tsurf && (uint64_t)t->w * t->h >= (unsigned)XG_AT_MIN) {
@@ -8521,6 +8524,7 @@ static int nvmtl_scr_pass(nvk_cmdbuf *c, const nvk_pass *ps, const nvk_pipeline 
     int uses = t && t == c->scr_dst;
     for (uint32_t i = 0; i < NVMTL_NCOL; i++) { if (i && ps->col[i]) { ok = 0; uses |= ps->col[i] == c->scr_dst; } if (ps->res[i] && ps->res[i] == c->scr_dst) uses = 1; }
     if (c->scr && ((uses && (!ok || c->self_early)) || c->scr_off)) nvmtl_vk_scr_drop(c);
+    if (c->scr_tid && c->scr_tid == c->scr_tsurf && (!ok || c->scr_off || c->scr_bad || (t && (c->scr_w != t->w || c->scr_h != t->h)))) c->scr_stray = 1;   // straight to the surface
     if (!ok || !c->scr_tsurf || (c->scr && !uses)) return 0;
     if (c->scr_tid && (c->scr_tid != c->scr_tsurf || c->scr_w != t->w || c->scr_h != t->h)) return 0;   // one surface in each command buffer
     if (on >= 3 && (c->scr_off || c->scr_bad)) return 0;   // <wtl/> the stand-in left, or would have: what comes after is not its gain
@@ -8529,12 +8533,14 @@ static int nvmtl_scr_pass(nvk_cmdbuf *c, const nvk_pass *ps, const nvk_pipeline 
     c->scr_sc[0] = c->scr_sc[1] = 0; c->scr_sc[2] = (int32_t)t->w; c->scr_sc[3] = (int32_t)t->h; memset(c->scr_ps, 0, sizeof c->scr_ps); c->scr_trk = 1;
     const int clears = !(ps->load & NVMTL_LOAD_COLOUR(0));
     const int zero = fresh && !clears && c->scr_new;   // <wtl/> a new surface: nothing to copy in, the stand-in starts at zero
-    if (on >= 3 && fresh) nvmtl_at_start(c, t, !clears && !zero);
+    if (on >= 3 && fresh && deep) { c->at_load = !clears && !zero; c->at_fmt = t->fmt; c->at_use = 0; }   // <wtl/>
+    else if (on >= 3 && fresh) nvmtl_at_start(c, t, !clears && !zero);
     if (on >= 3 && clears) c->at_clr += (uint64_t)t->w * t->h;
-    if (!c->scr && !c->scr_e && !c->scr_off && c->scr_first && !c->self_early && c->nlshs < 8 && (on == 2 || (on >= 3 ? c->at_use || on == 5 : clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < atomic_load(&g_scr_until)))) {
+    nvmtl_tk_use *const tk = on == 3 && !c->scr && !c->scr_e && !c->scr_off && c->scr_first && !c->self_early ? xg_tk_want(t, c->scr_tid) : NULL;   // <wtl/>
+    if (!c->scr && !c->scr_e && !c->scr_off && c->scr_first && !c->self_early && c->nlshs < 8 && (tk || on == 2 || (on >= 3 ? (c->at_use && !deep) || on == 5 : clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < atomic_load(&g_scr_until)))) {
         VkCommandBuffer cb = VK_NULL_HANDLE; const VkCommandBufferAllocateInfo ai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, (VkCommandPool)c->pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1 };
-        nvmtl_lsh_entry *e = nvmtl_lsh_get(t->fmt, t->bpp, t->w, t->h, on >= 3 ? 1 : 2);
-        if (e) c->lshs[c->nlshs++] = e;
+        nvmtl_lsh_entry *e = tk ? &tk->e : nvmtl_lsh_get(t->fmt, t->bpp, t->w, t->h, on >= 3 ? 1 : 2);
+        if (tk) c->tk = tk; else if (e) c->lshs[c->nlshs++] = e;
         if (e && nvmtl_opaque_AllocateCommandBuffers(g_dev, &ai, &cb) == VK_SUCCESS) {
             c->scr = c->scr_e = e; c->scr_dst = t; c->scr_img = t->img; c->scr_surf = c->scr_tsurf; c->scr_pre = (void *)cb; c->scr_clr = (uint8_t)clears; c->scr_zero = (uint8_t)zero;
             c->scr_was = t->layout; t->layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL; e->img.layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
@@ -8544,6 +8550,12 @@ static int nvmtl_scr_pass(nvk_cmdbuf *c, const nvk_pass *ps, const nvk_pipeline 
     c->scr_open = c->scr != NULL;
     return c->scr_open;
 }
+static int nvmtl_scr_pass(nvk_cmdbuf *c, const nvk_pass *ps, const nvk_pipeline *p, uint32_t ncol, const uint32_t *cf)
+{
+    const int r = nvmtl_scr_pass_(c, ps, p, ncol, cf);
+    if (!r && c->scr_e && c->scr_tsurf == c->scr_tid) c->scr_stray = 1;
+    return r;
+}
 // Right before the submission: copy back, record the copy in, and judge whether the next frames gain. Costs measured on the 13450HX's UHD, in
 // ns a pixel: 0.76 drawn straight, 0.30 drawn tiled, 0.75 copied back (0.30 by the kernel of xg_copy.h), 0.28 copied in (g15/medir/tela-comum.m).
 static VkCommandBuffer nvmtl_scr_submit(nvk_cmdbuf *c)
@@ -8551,6 +8563,7 @@ static VkCommandBuffer nvmtl_scr_submit(nvk_cmdbuf *c)
     if (c->in_rp) return VK_NULL_HANDLE;
     const int early = c->scr_off || c->scr_bad;
     if (c->scr) { nvmtl_scr_copy_back(c); c->scr = c->scr_dst = NULL; }
+    xg_tk_end(c);   // <wtl/>
     if (c->at_on >= 3) { if (c->scr_np) nvmtl_at_submit(c); }   // an app's window: judged when its pixels are counted
     else if (c->scr_np) {
         const double whole = (double)c->scr_w * c->scr_h, area = (double)nvmtl_r_area(c->scr_all), gain = .46 * (double)c->scr_sum - (xg_copy_on(XG_COPY_SURFACES) ? .3 : .75) * area - .28 * (c->scr_read ? whole : area);
@@ -8563,10 +8576,13 @@ static VkCommandBuffer nvmtl_scr_submit(nvk_cmdbuf *c)
         const uint64_t n = atomic_fetch_add(&g_scr_stat[0], 1) + 1; if (c->scr_e) { atomic_fetch_add(&g_scr_stat[1], 1); atomic_fetch_add(&g_scr_stat[3], c->scr_sum / 1000); }
         if (!(n & 4095) || n == 64 || n == 512) nvmtl_scr_say(0);
     }
+    if (!c->scr_e || c->tk || c->scr_clr || (!c->scr_read && nvmtl_r_empty(c->scr_all))) return VK_NULL_HANDLE;   // a kept image: xg_tk_submit
+    const int32_t all[4] = { 0, 0, (int32_t)c->scr_w, (int32_t)c->scr_h };
+    return nvmtl_scr_copy_in(c, c->scr_read ? all : c->scr_all, c->scr_zero);
+}
+static VkCommandBuffer nvmtl_scr_copy_in(nvk_cmdbuf *c, const int32_t o[4], int zero)
+{
     nvmtl_lsh_entry *e = (nvmtl_lsh_entry *)c->scr_e; VkCommandBuffer cb = (VkCommandBuffer)c->scr_pre;
-    if (!e || c->scr_clr || (!c->scr_read && nvmtl_r_empty(c->scr_all))) return VK_NULL_HANDLE;
-    const int zero = c->scr_zero;
-    const int32_t all[4] = { 0, 0, (int32_t)c->scr_w, (int32_t)c->scr_h }, *o = c->scr_read ? all : c->scr_all;
     const VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, NULL };
     const VkImageSubresourceRange r = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
     if (pvkBeginCommandBuffer(cb, &bi) != VK_SUCCESS) { nvlog("screen: the copy in could not be recorded - this frame has old pixels"); return VK_NULL_HANDLE; }
@@ -9202,6 +9218,7 @@ static void nvmtl_vk_zero_dummies(void)
 int nvmtl_vk_cmd_clear_image(nvk_cmdbuf *c, nvk_image *img, const float clear[4])
 {
     if (nvmtl_dup_on()) nvmtl_dup_write(c, img, NULL, nvmtl_dup_mix(7, clear, 16), 1);   // <wtl/>
+    if (c->scr_e && img->img == c->scr_img) c->scr_stray = 1;   // <wtl/> xg_tilekeep.h
     if (c->scr && img == c->scr_dst) nvmtl_vk_scr_drop(c);   // <wtl/>
     VkImageSubresourceRange range = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
     if (!c->in_rp && nvmtl_hz_mode() <= 0 && xg_fill_can(img)) {   // <wtl> linear memory: by a kernel, the colour rounded as the hardware rounds it
@@ -9643,7 +9660,7 @@ void nvmtl_vk_cmd_end_render(nvk_cmdbuf *c) {
 
 static void nvmtl_cmd_retire(nvk_cmdbuf *c)
 {
-    nvmtl_fcopy_release(c); nvmtl_lsh_release(c); nvmtl_src_release(c); nvmtl_cov_release(c); nvmtl_dup_release(c);
+    nvmtl_fcopy_release(c); nvmtl_lsh_release(c); nvmtl_src_release(c); xg_tk_release(c); nvmtl_cov_release(c); nvmtl_dup_release(c);
     nvmtl_counter_retire(c);
     nvmtl_vk_cmd_retire_occlusion(c);
     nvmtl_at_release(c);   // <wtl/>
@@ -9959,7 +9976,7 @@ int nvmtl_vk_submit_begin_at(nvk_cmdbuf *c, nvmtl_inflight *f, const char *who)
         g_pre_cur = up;
     }
     const uint64_t sD = nvmtl_perf_now();
-    VkCommandBuffer cbs[5]; uint32_t ncb = 0; const VkCommandBuffer src_in = nvmtl_src_submit(c);   // <wtl/> under the lock: which copies are still good depends on the order of the submissions
+    VkCommandBuffer cbs[6]; uint32_t ncb = 0; const VkCommandBuffer src_in = nvmtl_src_submit(c), tk_in = xg_tk_submit(c);   // <wtl/> under the lock: which copies are still good depends on the order of the submissions
     if (counter_reset) cbs[ncb++] = counter_reset;
     if (pre->begun) {
         VkResult pr = VK_SUCCESS;
@@ -9976,6 +9993,7 @@ int nvmtl_vk_submit_begin_at(nvk_cmdbuf *c, nvmtl_inflight *f, const char *who)
     }
     if (src_in) cbs[ncb++] = src_in;   // <wtl/>
     if (scr_in) cbs[ncb++] = scr_in;   // <wtl/>
+    if (tk_in) cbs[ncb++] = tk_in;   // <wtl/>
     cbs[ncb++] = c->cb;
     VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 0, NULL, NULL, ncb, cbs, 0, NULL };
     c->wseq = wseq;
