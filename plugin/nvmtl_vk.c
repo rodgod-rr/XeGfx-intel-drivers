@@ -8142,6 +8142,19 @@ enum { NVMTL_LSH_MAX = 12, NVMTL_LSH_SEEN = 3 };
 typedef struct { nvk_image img; uint32_t fmt, w, h; int busy; uint64_t used; uint8_t run; } nvmtl_lsh_entry;   // run: made at once for a window that gains (nvmtl_lsh_get), and gone when it rests
 static nvmtl_lsh_entry g_lsh[NVMTL_LSH_MAX]; static int g_lsh_resting;
 static pthread_mutex_t g_lsh_lock = PTHREAD_MUTEX_INITIALIZER;
+// WindowServer draws some large surfaces only a few times: the windows it takes for minimize, restore, zoom and full screen, each new. Their first
+// passes went straight to linear memory, 12 to 27 ms for one that takes 3 to 5 in tiles, which is the hitch these animations start with. With this
+// a stand-in is made at the first pass, and a pass that draws over what the surface held gets one as well (mode 2 of nvmtl_scr_on).
+// The panel's own surfaces are in tiles and are not touched. NVMTL_WS_TILES=0 or 1 for one process.
+static int nvmtl_ws_tiles(void)
+{
+    static int env = -1, ws;
+    if (env < 0) {
+        ws = getprogname() && !strcmp(getprogname(), "WindowServer") && nvmtl_vk_vendor() == 0x8086; const char *e = getenv("NVMTL_WS_TILES");
+        env = e && *e ? (e[0] == '1' ? 2 : 1) : 0;
+    }
+    return env ? env == 2 : ws && nvmtl_xe_on() && !(nvmtl_xe_opt() & 33554432u);
+}
 static int nvmtl_lsh_on(void)
 {
     static int env = -1, ws;
@@ -8205,20 +8218,22 @@ static void nvmtl_lsh_rest(void *unused)
     if (left) dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 2000000000), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), NULL, nvmtl_lsh_rest);
 }
 // quick: the caller knows it gains, so a size never seen before gets one too, 256 pixels higher and wider at most, in the place of the last one that was too small.
+// quick 2: the same and never larger, for a stand-in that shaders read in the surface's place: their coordinates are fractions of its size.
 static nvmtl_lsh_entry *nvmtl_lsh_get(uint32_t fmt, uint32_t bpp, uint32_t w, uint32_t h, int quick)
 {
     static struct { uint32_t fmt, w, h, n; } seen[16]; static unsigned at;
     const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     nvmtl_lsh_entry *e = NULL, *room = NULL; nvk_image old; memset(&old, 0, sizeof old); int runs = 0;
     pthread_mutex_lock(&g_lsh_lock);
-    if (nvmtl_lsh_larger()) {   // the smallest that holds it
+    const int larger = nvmtl_lsh_larger() && quick != 2;
+    if (larger) {   // the smallest that holds it
         for (unsigned i = 0; i < NVMTL_LSH_MAX; i++) { nvmtl_lsh_entry *g = &g_lsh[i];
             if (!g->busy && g->img.img && g->fmt == fmt && g->w >= w && g->h >= h && (uint64_t)g->w * g->h <= 2ull * w * h && (!e || (uint64_t)g->w * g->h < (uint64_t)e->w * e->h)) e = g; }
         if (e) { e->busy = 1; e->used = now; pthread_mutex_unlock(&g_lsh_lock); return e; }
     }
     // only a size already drawn a few times: a window being resized has a new one every frame, and an image made for each would cost more
-    if (nvmtl_lsh_larger() && w >= 1024) w = (w + 255) & ~255u;   // made a little wider, for the next sizes
-    if (quick) h = (h + 255) & ~255u;
+    if (larger && w >= 1024) w = (w + 255) & ~255u;   // made a little wider, for the next sizes
+    if (quick == 1) h = (h + 255) & ~255u;
     unsigned k = 0; while (!quick && k < 16 && !(seen[k].fmt == fmt && seen[k].w == w && seen[k].h == h)) k++;
     if (k == 16) { k = at++ % 16; seen[k].fmt = fmt; seen[k].w = w; seen[k].h = h; seen[k].n = 0; }
         if (!quick && seen[k].n < NVMTL_LSH_SEEN) { seen[k].n++; pthread_mutex_unlock(&g_lsh_lock); return NULL; }
@@ -8268,7 +8283,7 @@ static nvmtl_lsh_entry *nvmtl_lsh_for(nvk_cmdbuf *c, const nvk_pass *ps, const n
     if ((ps->colfmt[0] && ps->colfmt[0] != t->fmt) || ps->colw[0] != ps->w || ps->colh[0] != ps->h || t->w != ps->w || t->h != ps->h) return NULL;
     for (uint32_t i = 1; i < NVMTL_NCOL; i++) if (ps->col[i]) return NULL;
     if (t->bpp != 4 || (uint64_t)ps->w * ps->h < 256u * 256u || c->in_rp || c->nlshs >= 8 || !nvmtl_lsh_on()) return NULL;
-    return nvmtl_lsh_get(t->fmt, t->bpp, ps->w, ps->h, 0);
+    return nvmtl_lsh_get(t->fmt, t->bpp, ps->w, ps->h, (uint64_t)ps->w * ps->h >= 1000000u && nvmtl_ws_tiles());
 }
 // A stand-in to its surface by the kernel of xg_copy.h, barriers included. The surface keeps its pixels outside r and its layout is linear memory
 // whatever its name, so it only takes the name a pass would leave it with.
@@ -8341,12 +8356,14 @@ static void nvmtl_lsh_finish(nvk_cmdbuf *c)
 // command buffer of its own that goes ahead. Any use of the surface that cannot take the image (a blit, a kernel, its own target as a
 // texture) copies back first and ends it for that command buffer. Copies cost: a frame with one pass is dearer this way, so it is used
 // only while the frames just before it would have gained, measured by the areas they drew.
-// Off for WindowServer, whose panel surfaces are in tiles themselves where the display can (nvmtl_tile_turn): NVMTL_SCREEN_TILED=1 for one process, 2 always.
+// WindowServer's panel surfaces are in tiles themselves where the display can (nvmtl_tile_turn); its other large surfaces go this way, always (nvmtl_ws_tiles).
+// NVMTL_SCREEN_TILED=1 for one process, 2 always.
 // The other processes, for their windows: where the pixels painted say it pays (xg_apptile.h, mode 3), unless xe-live says 0, read once;
 // NVMTL_APP_TILED=1 and 3 for one process (3 only counts: mode 4), 0 off, 2 (mode 5) always.
 #include "xg_apptile.h"
 static xg_at g_at; static pthread_mutex_t g_at_lock = PTHREAD_MUTEX_INITIALIZER; static int g_at_tell;
 int nvmtl_vk_app_tiles(void);
+static _Atomic uint64_t g_scr_lost;   // mode 2 by nvmtl_ws_tiles: until when it rests, after a command buffer that lost by it
 static int nvmtl_scr_on(void)
 {
     static int env = -1, ws;
@@ -8359,7 +8376,7 @@ static int nvmtl_scr_on(void)
         }
         env = m;
     }
-    return env;
+    return env ? env : nvmtl_ws_tiles() && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= atomic_load(&g_scr_lost) ? 2 : 0;
 }
 int nvmtl_vk_app_tiles(void) { return nvmtl_scr_on() >= 3; }
 static _Atomic uint64_t g_scr_until, g_scr_stat[6];   // until when frames are expected to gain; command buffers seen, with the image, dropped early, Mpx/1000 drawn, copied back, copied in
@@ -8515,7 +8532,7 @@ static int nvmtl_scr_pass(nvk_cmdbuf *c, const nvk_pass *ps, const nvk_pipeline 
     if (on >= 3 && clears) c->at_clr += (uint64_t)t->w * t->h;
     if (!c->scr && !c->scr_e && !c->scr_off && c->scr_first && !c->self_early && c->nlshs < 8 && (on == 2 || (on >= 3 ? c->at_use || on == 5 : clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < atomic_load(&g_scr_until)))) {
         VkCommandBuffer cb = VK_NULL_HANDLE; const VkCommandBufferAllocateInfo ai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, (VkCommandPool)c->pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1 };
-        nvmtl_lsh_entry *e = nvmtl_lsh_get(t->fmt, t->bpp, t->w, t->h, on >= 3);
+        nvmtl_lsh_entry *e = nvmtl_lsh_get(t->fmt, t->bpp, t->w, t->h, on >= 3 ? 1 : 2);
         if (e) c->lshs[c->nlshs++] = e;
         if (e && nvmtl_opaque_AllocateCommandBuffers(g_dev, &ai, &cb) == VK_SUCCESS) {
             c->scr = c->scr_e = e; c->scr_dst = t; c->scr_img = t->img; c->scr_surf = c->scr_tsurf; c->scr_pre = (void *)cb; c->scr_clr = (uint8_t)clears; c->scr_zero = (uint8_t)zero;
@@ -8539,6 +8556,8 @@ static VkCommandBuffer nvmtl_scr_submit(nvk_cmdbuf *c)
         const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         if (gain > .15 * whole) atomic_fetch_add(&g_scr_gain, 1);
         if (early) atomic_fetch_add(&g_scr_why[c->scr_bad & 7], 1);
+        static _Atomic int left; const int l = !c->scr_e ? atomic_load(&left) : early ? atomic_fetch_add(&left, 1) + 1 : (atomic_store(&left, 0), 0);
+        if (c->scr_e && (l >= 4 || gain < -.3 * whole)) { atomic_store(&left, 0); atomic_store(&g_scr_lost, now + 500000000ull); }   // four in a row that left it early, or one that lost
         if (early) atomic_store(&g_scr_until, 0); else if (gain > .15 * whole) atomic_store(&g_scr_until, now + 100000000ull); else if (gain < -.3 * whole) atomic_store(&g_scr_until, 0);
         const uint64_t n = atomic_fetch_add(&g_scr_stat[0], 1) + 1; if (c->scr_e) { atomic_fetch_add(&g_scr_stat[1], 1); atomic_fetch_add(&g_scr_stat[3], c->scr_sum / 1000); }
         if (!(n & 4095) || n == 64 || n == 512) nvmtl_scr_say(0);
