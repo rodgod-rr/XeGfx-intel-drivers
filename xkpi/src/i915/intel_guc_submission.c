@@ -35,6 +35,7 @@
 #include "i915_irq.h"
 #include "i915_trace.h"
 #include "xg_aging.h"
+#include "xg_pm.h"
 
 /**
  * DOC: GuC-based command submission
@@ -1982,6 +1983,14 @@ void intel_guc_submission_reset(struct intel_guc *guc, intel_engine_mask_t stall
 
 	/* GuC is blown away, drop all references to contexts */
 	xa_destroy(&guc->context_lookup);
+
+	/*
+	 * XeGfx: programs go on closing while the GPU is down for a sleep, and their contexts wait in destroyed_contexts.
+	 * intel_uc_reset_prepare() flushes that list only if the GuC was ready, and after intel_uc_suspend() it is not. The
+	 * new GuC never heard of them: it refuses to deregister them (0x100), the answer that would give the gt-pm
+	 * reference back never comes, and the next sleep finds a GPU that is never idle (issue 64).
+	 */
+	guc_flush_destroyed_contexts(guc);
 }
 
 static void guc_cancel_context_requests(struct intel_context *ce)
@@ -3527,10 +3536,11 @@ static void guc_flush_destroyed_contexts(struct intel_guc *guc)
 	struct intel_context *ce;
 	unsigned long flags;
 
-	GEM_BUG_ON(!submission_disabled(guc) &&
-		   guc_submission_initialized(guc));
-
-	while (!list_empty(&guc->submission_state.destroyed_contexts)) {
+	/*
+	 * XeGfx: also called with the submission enabled, by intel_guc_submission_reset() after a sleep. So the list is
+	 * looked at with its lock held: guc_context_destroy() may be about to add to it.
+	 */
+	for (;;) {
 		spin_lock_irqsave(&guc->submission_state.lock, flags);
 		ce = list_first_entry_or_null(&guc->submission_state.destroyed_contexts,
 					      struct intel_context,
@@ -3601,8 +3611,15 @@ static void destroyed_worker_func(struct work_struct *w)
 	if (!intel_guc_is_ready(guc))
 		return;
 
+	/*
+	 * XeGfx: nor wait here for a GPU on its way down: intel_uc_suspend() waits for this worker. The contexts stay in
+	 * the list, for intel_guc_submission_reset().
+	 */
+	if (!xg_rpm_try_get())
+		return;
 	with_intel_gt_pm(gt, wakeref)
 		deregister_destroyed_contexts(guc);
+	xg_rpm_put();
 }
 
 static void guc_context_destroy(struct kref *kref)
