@@ -11,6 +11,9 @@
 //  - WebKit's hold lasts until 34 ms after it lets go;
 //  - for Chromium the picture is held until its GPU process has handed over a frame of the new size drawn anew, plus 34 ms; 500 ms at most, what
 //    Chromium itself waits outside full screen.
+// A page that was changing all the time before the change (an answer being written) often arranges itself only in a later task than the one that drew
+// the first frame of the new size, behind the work it already had: the picture then waits three more of its own frames (34 ms more, 350 at most).
+// Claude goes wrong only while an answer comes in. Electron 20, 33 and 45 with a page that does this: 25 of 36 wrong before, 0 of 26 after.
 // The two processes talk by notify(3): <..>.want.<pid> has the size, <..>.frame.<pid> says it is there. Outside a change nothing is walked.
 // 67108864 in xe-live's second number turns it off; NVMTL_FULLSCREEN_PICTURE=0 for one process.
 #include <crt_externs.h>
@@ -20,6 +23,8 @@
 #define NVMTL_FS_AFTER_MS 34
 #define NVMTL_FS_WEAK_MS 200
 #define NVMTL_FS_MOST_MS  500
+#define NVMTL_FS_BUSY_MS  350
+#define NVMTL_FS_PAUSE_MS 350
 static BOOL nvmtl_fs_on(void) {
     static int env = -2; if (env == -2) { const char *e = getenv("NVMTL_FULLSCREEN_PICTURE"); env = e && (*e == '0' || *e == '1') ? *e - '0' : -1; }
     return env >= 0 ? env : nvmtl_xe_on() && !(nvmtl_xe_opt() & 67108864u);
@@ -30,10 +35,37 @@ static void nvmtl_fs_after(int ms, dispatch_block_t b) { dispatch_after(dispatch
 // ---- Chromium's GPU process: called before and after each -[CALayer setContents:], on its main thread
 @protocol nvmtl_fs_transaction + (void)flush; + (BOOL)addCommitHandler:(void (^)(void))b forPhase:(unsigned)p; @end
 #define NVMTL_FS_CA ((Class<nvmtl_fs_transaction>)objc_getClass("CATransaction"))   // QuartzCore is not linked
-static struct { int want, frame; uint64_t size, until; BOOL pending; CFMutableSetRef old; Class plain; NSHashTable<CALayer *> *__strong roots; } gFs = { -1, -1 };
+static struct { int want, frame; uint64_t size, until; BOOL pending; CFMutableSetRef old; Class plain; NSHashTable<CALayer *> *__strong roots;
+    uint64_t beat[2][32], busy, told; unsigned beats[2], turn, nviews; struct { const void *root; double w, h; } view[8]; } gFs = { -1, -1 };
 static CALayer *nvmtl_fs_root(CALayer *l) { while (l.superlayer) l = l.superlayer; return l; }
 static void nvmtl_fs_collect(CALayer *l) { id c = l.contents; if (c) CFSetAddValue(gFs.old, (__bridge void *)c); for (CALayer *s in l.sublayers) nvmtl_fs_collect(s); }
 struct nvmtl_fs_sum { double w, h, fresh, old, right; };
+// A page inside the window (Electron's views) is clipped to its own size, which the program changes by itself, later than the window.
+static void nvmtl_fs_views(CALayer *l, CALayer *root, double w, double h) {   // those that go to an edge of the window, before the change
+    if (l.masksToBounds && gFs.nviews < 8) {
+        const CGRect r = [l convertRect:l.bounds toLayer:root]; const double x = r.origin.x + r.size.width, y = r.origin.y + r.size.height;
+        if (r.size.width * r.size.height > w * h / 4 && (fabs(x - w) < 1.5 || fabs(y - h) < 1.5) && (w - r.size.width > 1.5 || h - r.size.height > 1.5)) {
+            gFs.view[gFs.nviews].root = (__bridge void *)root; gFs.view[gFs.nviews].w = r.size.width; gFs.view[gFs.nviews++].h = r.size.height; }
+    }
+    for (CALayer *s in l.sublayers) nvmtl_fs_views(s, root, w, h);
+}
+static BOOL nvmtl_fs_behind(CALayer *l, CALayer *root) {   // one still has the size it had
+    if (l.masksToBounds) for (unsigned i = 0; i < gFs.nviews; i++) if (gFs.view[i].root == (__bridge void *)root && fabs(l.bounds.size.width - gFs.view[i].w) < 1 && fabs(l.bounds.size.height - gFs.view[i].h) < 1) return YES;
+    for (CALayer *s in l.sublayers) if (nvmtl_fs_behind(s, root)) return YES;
+    return NO;
+}
+static uint64_t nvmtl_fs_busy(uint64_t now) {   // ns to wait for a page that has drawn all through the last second, without a pause
+    unsigned n = 0, film = 0; uint64_t next = now, last = 0; const uint64_t from = now > NSEC_PER_SEC ? now - NSEC_PER_SEC : 0;
+    for (unsigned i = 0; i < 32; i++) {   // from the newest
+        const uint64_t b = gFs.beat[0][(gFs.beats[0] - i) % 32]; if (b < from) break;
+        if (next - b > NVMTL_FS_PAUSE_MS * NSEC_PER_MSEC) return 0;
+        if (!n++) last = b;
+        next = b;
+    }
+    for (unsigned i = 0; i < 32; i++) film += gFs.beat[1][i] >= from && gFs.beat[1][i];
+    if (n < 4 || film >= n || (n < 32 && next - from > NVMTL_FS_PAUSE_MS * NSEC_PER_MSEC)) return 0;
+    return MIN(3 * (last - next) / (n - 1) + NVMTL_FS_AFTER_MS * NSEC_PER_MSEC, NVMTL_FS_BUSY_MS * NSEC_PER_MSEC);
+}
 static void nvmtl_fs_add(CALayer *l, CALayer *root, struct nvmtl_fs_sum *z) {
     id c = l.contents;
     if (c || (!l.sublayers.count && object_getClass(l) != gFs.plain)) {   // or a video: a layer of another class
@@ -55,14 +87,26 @@ static void nvmtl_fs_wanted(CALayer *l) {   // before the layer gets its new con
     int news = 0; if (notify_check(gFs.want, &news) != NOTIFY_STATUS_OK || !news) return;
     uint64_t s = 0; if (notify_get_state(gFs.want, &s) != NOTIFY_STATUS_OK || !s) return;
     const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    if (now > gFs.until) { 
+    if (now > gFs.until) {
+        gFs.busy = nvmtl_fs_busy(now); gFs.nviews = 0;
         if (!gFs.old) gFs.old = CFSetCreateMutable(NULL, 0, &kCFTypeSetCallBacks);   // kept alive: a new surface must not get the address of an old one
-        CFSetRemoveAllValues(gFs.old); for (CALayer *root in gFs.roots) nvmtl_fs_collect(root);
+        CFSetRemoveAllValues(gFs.old); for (CALayer *root in gFs.roots) { nvmtl_fs_collect(root); struct nvmtl_fs_sum z = { 0 }; nvmtl_fs_add(root, root, &z); nvmtl_fs_views(root, root, z.w, z.h); }
         nvmtl_fs_after(NVMTL_FS_MOST_MS + 200, ^{ if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) > gFs.until) nvmtl_fs_forget(); });
     }
+    if (gFs.size != s) { gFs.turn++; gFs.told = 0; }
     gFs.size = s; gFs.until = now + (NVMTL_FS_MOST_MS + 100) * 1000000ull;
 }
+static void nvmtl_fs_tell(uint64_t what) { notify_set_state(gFs.frame, what); char n[80]; snprintf(n, sizeof n, NVMTL_FS_FRAME, getppid()); notify_post(n); }
+static void nvmtl_fs_beat(CALayer *l) {   // a frame of the page (0), or of a video (1): that fills all it is clipped to, and a good part of the window
+    CALayer *s = l.superlayer, *w; while (s && !s.masksToBounds) s = s.superlayer; if (!s) return;
+    const CGSize z = [l convertRect:l.bounds toLayer:s].size, c = s.bounds.size;   // a video is small and stretched
+    const double a = z.width * z.height; if (a <= 0) return;
+    w = s; for (CALayer *u = s.superlayer; u; u = u.superlayer) if (u.masksToBounds) w = u;
+    const BOOL all = a >= .9 * c.width * c.height, film = all && a > .25 * w.bounds.size.width * w.bounds.size.height; if (all && !film) return;
+    const uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (now - gFs.beat[film][gFs.beats[film] % 32] > 4 * NSEC_PER_MSEC) gFs.beat[film][++gFs.beats[film] % 32] = now;   // many layers, one frame
+}
 static void nvmtl_fs_given(CALayer *l) {
+    if (!gFs.size && gFs.want >= 0 && pthread_main_np()) nvmtl_fs_beat(l);
     if (!gFs.size || gFs.pending || !pthread_main_np()) return;
     if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) > gFs.until) { nvmtl_fs_forget(); return; }
     gFs.pending = YES;
@@ -71,8 +115,13 @@ static void nvmtl_fs_given(CALayer *l) {
         CALayer *root = nvmtl_fs_root(l); struct nvmtl_fs_sum z = { 0 }; nvmtl_fs_add(root, root, &z);
         // 2: drawn anew, for the most part, up to the right edge (a page is given an in-between size first, and only the last one reaches it).
         // 1: nothing old, but not known to be the last: that, or a video alone.
-        if (fabs(z.w - (double)(gFs.size >> 32)) > 1.5 || fabs(z.h - (double)(uint32_t)gFs.size) > 1.5 || z.fresh < z.old) return;
-        notify_set_state(gFs.frame, z.fresh > z.old && z.right >= z.w - 2 ? 2 : 1); char n[80]; snprintf(n, sizeof n, NVMTL_FS_FRAME, getppid()); notify_post(n);
+        const double dw = z.w - (double)(gFs.size >> 32), dh = z.h - (double)(uint32_t)gFs.size;   // a video of 1080 lines has 1088
+        if (dw < -1.5 || dh < -1.5 || dw > 9 || dh > 9 || z.fresh < z.old || nvmtl_fs_behind(root, root)) return;
+        if (z.fresh <= z.old || z.right < z.w - 2) { if (!gFs.told) nvmtl_fs_tell(1); return; }
+        if (gFs.told == 2 || !gFs.busy) { gFs.told = 2; nvmtl_fs_tell(2); return; }   // at every frame: the first may come before the other side holds
+        if (gFs.told) return;
+        gFs.told = 1;
+        nvmtl_fs_tell(4); const unsigned turn = gFs.turn; nvmtl_fs_after((int)(gFs.busy / NSEC_PER_MSEC), ^{ if (gFs.turn == turn) { gFs.told = 2; nvmtl_fs_tell(2); } });   // 4: there, still arranging itself
     } forPhase:2];
 }
 static void nvmtl_fs_gpu_start(void) {
@@ -84,7 +133,7 @@ static void nvmtl_fs_gpu_start(void) {
 @interface NSObject (nvmtl_fs) - (NSInteger)windowNumber; - (id)windowWithWindowNumber:(NSInteger)n; + (id)sharedApplication; - (NSUInteger)occlusionState; - (id)contentView; - (CGRect)bounds; - (id)_holdResizeSnapshotWithReason:(NSString *)r; @end
 static NSString *const nvmtl_fs_reason = @"waiting for the page";
 static NSMutableDictionary<NSNumber *, NSNumber *> *gFsWindows;   // window number: which change. Main thread
-static IMP gFsOcclusion, gFsHold; static dispatch_block_t gFsLet; static uint64_t gFsSince, gFsTurn, gFsWeak; static NSInteger gFsHeld; static int gFsWant = -1, gFsFrame = -1;
+static IMP gFsOcclusion, gFsHold; static dispatch_block_t gFsLet; static uint64_t gFsSince, gFsTurn, gFsWeak, gFsThere; static NSInteger gFsHeld; static int gFsWant = -1, gFsFrame = -1;
 static NSUInteger nvmtl_fs_occlusion(id w, SEL sel) {
     const NSUInteger s = ((NSUInteger (*)(id, SEL))gFsOcclusion)(w, sel);
     return pthread_main_np() && gFsWindows.count && gFsWindows[@([w windowNumber])] ? s | 2 /* NSWindowOcclusionStateVisible */ : s;
@@ -115,8 +164,9 @@ static BOOL nvmtl_fs_ready(id w) {   // at the first change of a program that dr
         notify_register_dispatch(n, &gFsFrame, dispatch_get_main_queue(), ^(int k) {
             if (!gFsLet) return;
             uint64_t s = 0; notify_get_state(k, &s); const uint64_t turn = gFsTurn;
+            if (s == 4) { gFsThere = turn; return; }
             if (s != 2) { if (gFsWeak == turn) return; gFsWeak = turn; }   // from the first of these
-            nvmtl_fs_after(s == 2 ? NVMTL_FS_AFTER_MS : NVMTL_FS_WEAK_MS, ^{ if (gFsTurn == turn) nvmtl_fs_let(s == 2 ? "the new page" : "nothing old"); });
+            nvmtl_fs_after(s == 2 ? NVMTL_FS_AFTER_MS : NVMTL_FS_WEAK_MS, ^{ if (gFsTurn == turn && (s == 2 || gFsThere != turn)) nvmtl_fs_let(s == 2 ? "the new page" : "nothing old"); });
         });
     }
     nvlog("full screen: the picture waits for the page (%s)", nvmtl_fs_chromium() ? "Chromium" : "WebKit");
