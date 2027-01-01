@@ -574,10 +574,15 @@ static NSString *nvmtl_spvcache_dir(void) {
         NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:@"nvmtl-xe/spvcache"];
         // WindowServer's sandbox allows writes only inside its own named folders (…/C/WindowServer, …/T/WindowServer):
         // both folders above refused it, so it translated every CoreAnimation shader again on each boot (N-89, Tahoe).
-        NSString *own = nil;
+        NSString *own = nil, *shared = nil;
         { char ucd[PATH_MAX]; const size_t n = confstr(_CS_DARWIN_USER_CACHE_DIR, ucd, sizeof ucd);
-          if (n > 0 && n <= sizeof ucd) own = [[@(ucd) stringByAppendingPathComponent:@(getprogname())] stringByAppendingPathComponent:@"nvmtl-xe/spvcache"]; }
+          if (n > 0 && n <= sizeof ucd) {
+              // One folder for every unsandboxed app of this user: the per-programme folder below made each app
+              // translate the shared system libraries (QuartzCore, WebKit) into its own private cache.
+              shared = [[@(ucd) stringByAppendingPathComponent:@"nvmtl-xe"] stringByAppendingPathComponent:@"spvcache"];
+              own = [[@(ucd) stringByAppendingPathComponent:@(getprogname())] stringByAppendingPathComponent:@"nvmtl-xe/spvcache"]; } }
         if (nvmtl_dir_writable(beside)) { dir = beside; nvlog("spvcache: caching in %s", beside.UTF8String); }
+        else if (nvmtl_dir_writable(shared)) { dir = shared; nvlog("spvcache: %s is not writable here - caching in the shared %s", beside.UTF8String, shared.UTF8String); }
         else if (nvmtl_dir_writable(own)) { dir = own; nvlog("spvcache: %s is not writable here - caching in %s", beside.UTF8String, own.UTF8String); }
         else if (nvmtl_dir_writable(tmp)) { dir = tmp; nvlog("spvcache: %s is not writable here - caching in %s", beside.UTF8String, tmp.UTF8String); }
         else nvlog("spvcache: no writable folder in this process (%s, %s) - translated shaders are not cached", beside.UTF8String, tmp.UTF8String);
@@ -743,7 +748,7 @@ static BOOL nvmtl_run_air_opt(const char *input, const char *output) {
             while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
             nvlog("library: nvmtl-air-dis exceeded 20-second limit"); return NO;
         }
-        usleep(10000);
+        usleep(1000);
     }
 }
 
@@ -1359,13 +1364,17 @@ NSData *nvmtl_compile_library_entry(NSData *air, NSString *ll, NSString *stage, 
 // shader on the thread that asks. It does the work the application's own request would do, through the same
 // single-flight entry (nvmtl_compile_library_entry), so a shader is translated once whoever asks first. Only the plain
 // translation is made here: variants that depend on function-constant values, and functions that need linking at pipeline
-// creation, are left to the pipeline path. NVMTL_PRETRANSLATE=0 or unset: nothing runs. NVMTL_PRETRANSLATE_THREADS (1..4, 2).
+// creation, are left to the pipeline path. Defaults to xe-live except in WebKit's GPU process.
+// NVMTL_PRETRANSLATE_THREADS (1..4, 2).
 typedef struct { void *lib; void *name; } nvmtl_pre_job;
 static _Atomic unsigned long gPreQueued, gPreDone, gPreTranslated, gPreCached, gPreSkipped, gPreFailed;
 static nvmtl_pool *nvmtl_pre_pool(void) {
     static nvmtl_pool pool; static dispatch_once_t once;
     dispatch_once(&once, ^{
-        const char *t = getenv("NVMTL_PRETRANSLATE_THREADS"); int n = t ? atoi(t) : 2;
+        const char *t = getenv("NVMTL_PRETRANSLATE_THREADS");
+        // One background thread on a small machine: two translators saturate both cores and starve the draws
+        // the translations were meant to speed up. NVMTL_PRETRANSLATE_THREADS (1..4) overrides.
+        int n = t ? atoi(t) : ([NSProcessInfo processInfo].activeProcessorCount <= 4 ? 1 : 2);
         nvmtl_pool_init(&pool, n < 1 ? 1 : n > 4 ? 4 : n, 1);
     });
     return &pool;
@@ -1396,7 +1405,18 @@ static void nvmtl_pre_run(void *ctx) {
 }
 void nvmtl_pretranslate_library(NVMTLLibrary *lib) {
     const char *on = getenv("NVMTL_PRETRANSLATE");
-    if (!on || strcmp(on, "1") || !lib || !lib->_fns.count || !lib->_airs || !nvmtl_xlate_ready()) return;
+    const BOOL enabled = (on && *on) ? (on[0] != '0') : (!nvmtl_webkit_paint() && nvmtl_xe_on());
+    if (!enabled || !lib || !lib->_fns.count || !lib->_airs || !nvmtl_xlate_ready()) return;
+    // A process budget, not a whole-library queue: a 60 MB system metallib queues hundreds of entries nobody
+    // draws, at background priority, for minutes. Past the budget the on-demand path (with the single-flight
+    // above) compiles what is actually asked for. NVMTL_PRETRANSLATE_MAX=0 removes the bound.
+    static long preMax = -1;
+    if (preMax < 0) { const char *e = getenv("NVMTL_PRETRANSLATE_MAX"); preMax = e ? atol(e) : 256; if (preMax < 0) preMax = 0; }
+    if (preMax && atomic_load(&gPreQueued) >= (unsigned long)preMax) {
+        nvlog("pretranslate: library of %lu entry points not queued - this process reached its %ld-shader budget; the rest compile on demand",
+              (unsigned long)lib->_fns.count, preMax);
+        return;
+    }
     unsigned long n = 0;
     for (NSString *name in lib->_fns) {
         nvmtl_pre_job *j = malloc(sizeof *j); if (!j) break;
@@ -1864,6 +1884,10 @@ NSData *nvmtl_translate_with_fc(NSString *ll, NSString *stage, const uint32_t *i
 #define NVMTL_FCWARM_JOIN_SEC 15        // chosen: ~5x the longest measured translation (3.2 s), well inside WindowServer's 40 s
                                         // watchdog; only a set already being translated is waited for (see nvmtl_fcwarm_join)
 static int nvmtl_fcwarm_on(void) {
+    // Do not replay other pages' recorded variants while WebKit is waiting
+    // for a frame. The requested variant still uses the normal memory and
+    // disk caches, including single-flight compilation on a miss.
+    if (nvmtl_webkit_paint()) return 0;
     static int on = -1;
     if (on < 0) { const char *e = getenv("NVMTL_FCWARM_OFF"); on = (e && *e && *e != '0') ? 0 : 1; }
     return on;
@@ -3218,10 +3242,17 @@ id<MTLFunction> nvmtl_link_stage(id<MTLFunction> kIn, MTLLinkedFunctions *lfIn, 
     //    functionHandleWithFunction reads; only functions with AIR are recorded, since a handle is a
     //    name-to-index mapping and an AIR-less candidate could never be dispatched anyway.
     if (!fn->_needsLink) {
-        NSMutableArray *handleFns = [NSMutableArray new];
-        for (id c in (lfIn.functions ?: @[]))
-            if ([c isKindOfClass:[NVMTLFunction class]] && ((NVMTLFunction *)c)->_air.length)
-                [handleFns addObject:c];
+        // Most calls carry no linked functions at all: find out without allocating the array first.
+        BOOL anyAir = NO;
+        for (id c in lfIn.functions)
+            if ([c isKindOfClass:[NVMTLFunction class]] && ((NVMTLFunction *)c)->_air.length) { anyAir = YES; break; }
+        NSMutableArray *handleFns = nil;
+        if (anyAir) {
+            handleFns = [NSMutableArray new];
+            for (id c in lfIn.functions)
+                if ([c isKindOfClass:[NVMTLFunction class]] && ((NVMTLFunction *)c)->_air.length)
+                    [handleFns addObject:c];
+        }
         if (handleFns.count && !objc_getAssociatedObject(k, &kNVMTLTableFns)) {
             objc_setAssociatedObject(k, &kNVMTLTableFns, [handleFns copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             FILE *lg = nvmtl_log_begin();
