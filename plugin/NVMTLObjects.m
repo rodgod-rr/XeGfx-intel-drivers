@@ -8388,9 +8388,11 @@ static void nvmtl_late_present(void) {
 // 67108864 turns something OFF too, re-read: the picture of a window going full screen no longer waits for the page (xg_fullscreen.h).
 // 134217728 turns something OFF too, read when a process starts: 64 bytes more per row in the surfaces of Chromium and Safari (xg_pitch.h).
 // 33554432 turns something OFF, for WindowServer, re-read: a large surface in linear memory drawn in tiles from its first pass on (nvmtl_ws_tiles).
+// 1024, 4096 and 8192 turn things OFF, read when a process starts: a surface cleared by a kernel and copies of memory as it is (xg_copy.h, which
+// WindowServer re-reads), windows kept in tiles (xg_tilekeep.h).
 // For measuring only: 131072 of the second number, the time of each pass of WindowServer (nvmtl_pt_live), 16777216, what each draw paints (xg_drawlist.h), and 4194304 of the first, the CPU profile.
 #define NVMTL_XE_LIVE_MEASURE 4194304u
-#define NVMTL_XE_LIVE2_CHOICE (131072u | 1048576u | 16777216u | 33554432u | 67108864u | 134217728u | 268435456u | 536870912u | 1073741824u | 2147483648u)
+#define NVMTL_XE_LIVE2_CHOICE (1024u | 4096u | 8192u | 131072u | 1048576u | 16777216u | 33554432u | 67108864u | 134217728u | 268435456u | 536870912u | 1073741824u | 2147483648u)
 // got: how many numbers the file gave. *a: 1 on, 0 off, and the measuring bit; *b: the choices
 static void nvmtl_xe_live_rule(int got, unsigned *a, unsigned *b) {
     const int off = got >= 1 && *a == 0;
