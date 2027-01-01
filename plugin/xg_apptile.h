@@ -14,9 +14,13 @@
 enum { XG_AT_SIZES = 16, XG_AT_EVERY = 16, XG_AT_MIN = 200000 /* pixels of a window worth following */ };
 typedef struct { uint32_t w, h, fmt, cbs, good; int on; uint64_t seen, counted; } xg_at_size;
 /* A window being resized has a new size in every frame, and none lives long enough to be judged: what the last ones of the same format
-   showed, whatever their size, starts a new size when it is not older than XG_AT_RUN. */
+   showed, whatever their size, starts a new size when it is not older than XG_AT_RUN. The first frames of a resize are the largest when
+   a window shrinks, and learning it anew each time painted three of them straight. A surface of a new size has nothing in it yet, so all
+   of it is painted, which says little of a window at rest but much of the next new size: what the first XG_AT_YOUNG command buffers of
+   each size showed is kept apart (young) and does not age. One loss there forgets it. */
 #define XG_AT_RUN 500000000ull
-typedef struct { uint32_t fmt, good; uint64_t at; } xg_at_run;
+#define XG_AT_YOUNG 2
+typedef struct { uint32_t fmt, good, young; uint64_t at; } xg_at_run;
 typedef struct { xg_at_size s[XG_AT_SIZES]; xg_at_run r[4]; } xg_at;
 
 /* ns gained by the stand-in, by costs measured on the 13450HX's UHD, ns a pixel (g15/medir/janela-app.m): 0.78 painted straight and
@@ -40,14 +44,14 @@ static inline xg_at_run *xg_at_runs(xg_at *t, uint32_t fmt)
 {
     xg_at_run *old = &t->r[0];
     for (int i = 0; i < 4; i++) { if (t->r[i].at && t->r[i].fmt == fmt) return &t->r[i]; if (t->r[i].at < old->at) old = &t->r[i]; }
-    old->fmt = fmt; old->good = 0; old->at = 0; return old;
+    old->fmt = fmt; old->good = old->young = 0; old->at = 0; return old;
 }
 /* A command buffer starts to draw over a window of this size: 1 = in the stand-in. *count: this one should count its pixels, as the first
    ones do, one in 16 after that (one in 8 while it draws straight), the first after a rest, and all of them once one gained, until it is settled. */
 static inline int xg_at_want(xg_at *t, uint32_t w, uint32_t h, uint32_t fmt, uint64_t now, int *count)
 {
     xg_at_size *s = xg_at_find(t, w, h, fmt, 1);
-    if (!s->cbs) { const xg_at_run *r = xg_at_runs(t, fmt); if (r->good >= 2 && now - r->at < XG_AT_RUN) { s->on = 1; s->good = 2; } }
+    if (!s->cbs) { const xg_at_run *r = xg_at_runs(t, fmt); if ((r->good >= 2 && now - r->at < XG_AT_RUN) || r->young >= 2) { s->on = 1; s->good = 2; } }
     *count = s->cbs < 4 || (!s->on && s->good) || !(s->cbs % (s->on ? XG_AT_EVERY : XG_AT_EVERY / 2)) || now - s->counted > 250000000ull;
     s->cbs++; s->seen = now; if (*count) s->counted = now;
     return s->on;
@@ -57,9 +61,9 @@ static inline double xg_at_result(xg_at *t, uint32_t w, uint32_t h, uint32_t fmt
 {
     const double g = xg_at_gain(painted, out, in, kernel); xg_at_size *s = xg_at_find(t, w, h, fmt, 0);
     if (!s) return g;   /* its place went to another size */
-    xg_at_run *r = xg_at_runs(t, fmt); r->at = s->seen;
-    if (g > 100000. && g > .15 * .78 * (double)painted) { r->good++; if (++s->good >= 2) s->on = 1; }
-    else { s->good = 0; if (g < 0) { s->on = 0; r->good = 0; } }
+    xg_at_run *r = xg_at_runs(t, fmt); r->at = s->seen; const int young = s->cbs <= XG_AT_YOUNG;
+    if (g > 100000. && g > .15 * .78 * (double)painted) { r->good++; if (young) r->young++; if (++s->good >= 2) s->on = 1; }
+    else { s->good = 0; if (g < 0) { s->on = 0; r->good = 0; if (young) r->young = 0; } }
     return g;
 }
 #endif

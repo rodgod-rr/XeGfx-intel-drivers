@@ -28,7 +28,14 @@ int main(void)
     xg_at_result(&t, W, H - 3, 1, 3ull * A, A, A, 1); is("a size nobody asked about says nothing", xg_at_want(&t, W, H - 4, 1, now += 8 * S, &c), 0);
     for (int i = 0; i < 2; i++) { xg_at_want(&t, W, H - 10 - i, 1, now += 8 * S, &c); xg_at_result(&t, W, H - 10 - i, 1, A + A / 4, A, 0, 1); }
     is("two new sizes that gained turn the third on", xg_at_want(&t, W, H - 12, 1, now += 8 * S, &c), 1);
-    is("half a second later it is off", xg_at_want(&t, W, H - 13, 1, now += 600ull * S, &c), 0);
+    /* what new sizes showed in their first command buffers lasts: the next resize starts with it, however late */
+    is("an hour later it is still on", xg_at_want(&t, W, H - 13, 1, now += 3600000ull * S, &c), 1); is("and still counted", c, 1);
+    xg_at_result(&t, W, H - 13, 1, A / 20, A / 20, A, 1); is("until a new size loses", xg_at_want(&t, W, H - 14, 1, now += 8 * S, &c), 0);
+    /* gains of a size that is not new any more say so for half a second only */
+    for (int i = 0; i < 6; i++) xg_at_want(&t, W, H - 15, 1, now += 8 * S, &c);
+    for (int i = 0; i < 2; i++) xg_at_result(&t, W, H - 15, 1, 3ull * A, A, A, 1);
+    is("gains of an old size, right after", xg_at_want(&t, W, H - 16, 1, now += 8 * S, &c), 1);
+    is("half a second later it is off", xg_at_want(&t, W, H - 17, 1, now += 600ull * S, &c), 0);
     is("another format too", xg_at_want(&t, W, H, 2, now, &c), 0);
     /* a neutral one keeps it on, a loss turns it off at once and two gains bring it back */
     xg_at_result(&t, W, H, 1, A + A / 20, A, A, 1); is("hardly any gain keeps it", xg_at_want(&t, W, H, 1, now += 8 * S, &c), 1);
