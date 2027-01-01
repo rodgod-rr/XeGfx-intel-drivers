@@ -4185,6 +4185,8 @@ static nvk_cmdbuf *nvmtl_hz_blit_open(NVMTLCommandBuffer *cb, id src, id dst) {
 }
 #define NVMTL_HZ_BLIT(src, dst) __attribute__((cleanup(nvmtl_hz_blit_close))) nvk_cmdbuf *hzblit_ = nvmtl_hz_blit_open(_cb, (id)(src), (id)(dst)); (void)hzblit_
 #include "xg_srcdraw.h"   // <wtl/>
+static uint8_t nvmtl_cov_pipeline(NVMTLRenderPipelineState *p);   // <wtl/>
+#include "xg_drawlist.h"   // <wtl/>
 @implementation NVMTLRenderCommandEncoder
 // NVMTL_HAZARD: end the pass, take a full barrier and begin it again with every attachment loaded (as a pipeline with
 // fewer attachments does). forceFull: this encoder keeps render passes from here on.
@@ -5059,6 +5061,7 @@ bound:   // <wtl/>
     if ([self nvmtlVertexInputs]) return;
     nvtrace("  direct start %lu count %lu instances %lu", (unsigned long)start, (unsigned long)count, (unsigned long)instances);
     nvmtl_op_draw(self, baseInstance, instances);   // <wtl/>
+    if (_dlOn != 1) nvmtl_dl_draw(self, nil, 0, count, NO, (NSInteger)start, instances, type);   // <wtl/>
     nvmtl_vk_cmd_draw(&_cb->_c, (uint32_t)start, (uint32_t)count, (uint32_t)instances, (uint32_t)baseInstance);
 }
 - (int)nvmtlVertexInputs {
@@ -5518,6 +5521,7 @@ static uint8_t nvmtl_cov_pipeline(NVMTLRenderPipelineState *p) {
     if ([self nvmtlVertexInputs]) return;
     nvtrace("  indexed count %lu u32 %d off %lu instances %lu baseVertex %ld", (unsigned long)count, it == MTLIndexTypeUInt32, (unsigned long)off, (unsigned long)instances, (long)baseVertex);
     nvmtl_op_draw(self, baseInstance, instances);   // <wtl/>
+    if (_dlOn != 1) nvmtl_dl_draw(self, b, off, count, it == MTLIndexTypeUInt32, baseVertex, instances, type);   // <wtl/>
     if (count == 6 && instances == 1 && !baseInstance && type == MTLPrimitiveTypeTriangle && nvmtl_vk_cov_on()   // <wtl/>
         && [self nvmtlCoveredDraw:b offset:off is32:it == MTLIndexTypeUInt32 baseVertex:baseVertex]) return;
     nvmtl_vk_cmd_draw_indexed(&_cb->_c, &b->_b, off, (uint32_t)count, it == MTLIndexTypeUInt32,
@@ -8376,9 +8380,9 @@ static void nvmtl_late_present(void) {
 // 2147483648 turns something OFF, for Safari's GPU process (and Mail's), re-read: a piece of a page waits for the GPU again (xg_readerwait.h).
 // 67108864 turns something OFF too, re-read: the picture of a window going full screen no longer waits for the page (xg_fullscreen.h).
 // 134217728 turns something OFF too, read when a process starts: 64 bytes more per row in the surfaces of Chromium and Safari (xg_pitch.h).
-// For measuring only: 131072 of the second number, the time of each pass of WindowServer (nvmtl_pt_live), and 4194304 of the first, the CPU profile.
+// For measuring only: 131072 of the second number, the time of each pass of WindowServer (nvmtl_pt_live), 16777216, what each draw paints (xg_drawlist.h), and 4194304 of the first, the CPU profile.
 #define NVMTL_XE_LIVE_MEASURE 4194304u
-#define NVMTL_XE_LIVE2_CHOICE (131072u | 67108864u | 134217728u | 268435456u | 536870912u | 1073741824u | 2147483648u)
+#define NVMTL_XE_LIVE2_CHOICE (131072u | 1048576u | 16777216u | 67108864u | 134217728u | 268435456u | 536870912u | 1073741824u | 2147483648u)
 // got: how many numbers the file gave. *a: 1 on, 0 off, and the measuring bit; *b: the choices
 static void nvmtl_xe_live_rule(int got, unsigned *a, unsigned *b) {
     const int off = got >= 1 && *a == 0;
