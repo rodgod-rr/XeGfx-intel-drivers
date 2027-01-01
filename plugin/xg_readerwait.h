@@ -10,7 +10,9 @@
 //  - the compositor said within the last 2 s that it waits (a notify state: none while another GPU's driver composites, or an older
 //    plugin does). It goes on waiting for 4 s after the switch is turned off, so no app is left believing it.
 //  - every surface the command buffer writes is a CoreAnimation layer's own ("CA Whippet Drawable"), drawn in its own pages. Any other
-//    surface may be read with the CPU right after "scheduled", and IOSurfaceLock does not wait for the GPU here.
+//    surface may be read with the CPU right after "scheduled", and IOSurfaceLock does not wait for the GPU here. The Chromium-family
+//    GPU helpers (Chrome, Electron, Helium) are the exception: they hand their IOSurfaces to a CALayerHost and never CPU-read a
+//    presented surface in that process, so their surfaces count as layers too (NVMTL_READER_CHROMIUM=0 opts out; upstream #63).
 //  - whoever asks for "scheduled" is CoreAnimation handing the layer over. -[CALayer renderInContext:] and the like ask for it too and then
 //    read the layer with the CPU: those wait for the GPU (nvmtl_rw_asked).
 //  - none took over 6 ms to finish in the last half second, waited for or not, and fewer than three are on their way: a loaded GPU must
@@ -116,13 +118,14 @@ static void nvmtl_rw_wait(NVMTLCommandBuffer *cb) {   // before the submit, outs
     if (!cb->_rwReads.count) return;
     static _Atomic unsigned held, late; static _Atomic uint64_t total; static _Atomic unsigned worst;
     const uint64_t t0 = nvmtl_rw_now(); BOOL waited = NO, given = NO;
+    unsigned pollus = 50;   // back off while waiting: a surface finishing in 20 ms was polled 400 times at a fixed 50 us
     for (NVMTLTexture *r in cb->_rwReads) for (;;) {
         nvmtl_busy_tag t;
         if (!nvmtl_busy_read(r->_surf, r->_plane, &t) || t.done) break;
         const uint64_t raw = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
         if (t.stamp_ns <= raw && raw - t.stamp_ns > NVMTL_BUSY_STALE_NS) break;   // its app is gone
         if (nvmtl_rw_now() - t0 > NVMTL_RW_MAX_NS) { given = YES; break; }
-        waited = YES; usleep(50);
+        waited = YES; usleep(pollus); if (pollus < 250) pollus += 25;
     }
     cb->_rwReads = nil;
     if (!waited) return;
@@ -156,9 +159,41 @@ static BOOL nvmtl_rw_told(void) {   // does the compositor wait? Asked four time
     }
     const uint64_t s = atomic_load(&state); return s && (s > now || now - s < NVMTL_RW_FRESH_NS);
 }
+// Chromium-family GPU helpers (Chrome/Electron/Helium): their GPU process presents IOSurfaces through a
+// CALayerHost and does not CPU-read them there, so the compositor is their only reader, like a CA drawable
+// (upstream #63). OPT-IN ONLY for now (NVMTL_READER_CHROMIUM=1): with the scope on, Helium's GPU process
+// crashed under debug-timing runs; the leave-path race is not root-caused yet, so nothing outside an
+// explicit test opts in. WebKit.GPU and WindowServer never match.
+static BOOL nvmtl_rw_chromium(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("NVMTL_READER_CHROMIUM");
+        v = e && e[0] == '1' ? 1 : 0;
+    }
+    return v == 1;
+}
 static BOOL nvmtl_rw_layer(NVMTLTexture *r) {
     if (!r->_surf || !r->_hostImg) return NO;
-    if (!r->_rwLayer) { CFTypeRef n = IOSurfaceCopyValue(r->_surf, kIOSurfaceName); r->_rwLayer = n && CFGetTypeID(n) == CFStringGetTypeID() && CFEqual(n, CFSTR("CA Whippet Drawable")) ? 1 : 2; if (n) CFRelease(n); }
+    if (!r->_rwLayer) {
+        CFTypeRef n = IOSurfaceCopyValue(r->_surf, kIOSurfaceName);
+        const BOOL wippet = n && CFGetTypeID(n) == CFStringGetTypeID() && CFEqual(n, CFSTR("CA Whippet Drawable"));
+        static int dbg = -1; if (dbg < 0) { const char *e = getenv("NVMTL_RW_DEBUG"); dbg = e && e[0] == '1'; }
+        if (dbg && n && CFGetTypeID(n) == CFStringGetTypeID()) {
+            static NSMutableSet *seen; static pthread_mutex_t seenLock = PTHREAD_MUTEX_INITIALIZER;
+            NSString *name = (__bridge NSString *)n;
+            pthread_mutex_lock(&seenLock);
+            if (!seen) seen = [NSMutableSet new];
+            if (![seen containsObject:name] && seen.count < 32) {
+                [seen addObject:name];
+                fprintf(stderr, "NVMTL[%d]: RWDEBUG surface name \"%s\" chromium=%d in %s\n",
+                        getpid(), [name UTF8String] ?: "(null)", nvmtl_rw_chromium(), getprogname() ?: "?");
+                fflush(stderr);
+            }
+            pthread_mutex_unlock(&seenLock);
+        }
+        r->_rwLayer = (wippet || nvmtl_rw_chromium()) ? 1 : 2;
+        if (n) CFRelease(n);
+    }
     return r->_rwLayer == 1;
 }
 static BOOL nvmtl_busy_marks_on(void);   // NVMTLEventSync.m
@@ -194,6 +229,8 @@ static void nvmtl_rw_asked(NVMTLCommandBuffer *cb) {
     if (!cb->_rwLeftAt) return;
     const BOOL first = cb->_rwAsked++ == 0;
     if (nvmtl_rw_key() == 3) return;
+    // Chromium scope deliberately does NOT return here yet: faking "scheduled" before execution lets the
+    // app reuse/release the surface while the GPU still draws it (bisecting a GPU-process crash, #63).
     void *b[40]; const int n = backtrace(b, 40);
     for (int i = 1; i < n; i++) { const int w = nvmtl_rw_who(b[i]); if (w == 1 || (w == 2 && first)) return; }
     static _Atomic unsigned reads; const unsigned k = atomic_fetch_add(&reads, 1) + 1;
