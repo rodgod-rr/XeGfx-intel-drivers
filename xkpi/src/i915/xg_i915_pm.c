@@ -801,6 +801,44 @@ xg_i915_pm_down(void)
 	return (READ_ONCE(xg_pm_is_down) ? 1 : 0);
 }
 
+static struct drm_i915_private *xg_peek_gpu;	/* never detached again, so the recorder may keep it */
+
+void
+xg_i915_peek_init(void)
+{
+	struct pci_dev *pdev;
+	struct drm_i915_private *i915 = xg_pm_i915(&pdev);
+
+	if (i915 == NULL)
+		return;
+	WRITE_ONCE(xg_peek_gpu, i915);
+	pci_dev_put(pdev);
+}
+
+void
+xg_i915_peek(struct xg_i915_peek *p)
+{
+	struct drm_i915_private *i915 = READ_ONCE(xg_peek_gpu);
+	struct intel_gt *gt;
+
+	memset(p, 0, sizeof(*p));
+	if (i915 == NULL)
+		return;
+	gt = to_gt(i915);
+	p->users = atomic_read(&xg_rpm_users);
+	p->exec = atomic_read(&xg_exec_in);
+	p->g2h = atomic_read(&gt->uc.guc.outstanding_submission_g2h);
+	p->down = READ_ONCE(xg_pm_is_down);
+	p->resets = i915_reset_count(&i915->gpu_error);
+	p->awake = intel_gt_pm_is_awake(gt);
+	/* needs no forcewake (gen12's __read_cagf); all ones when the power went between the check and the read */
+	if (p->awake && !p->down && p->users >= 0) {
+		p->mhz = intel_rps_read_actual_frequency_fw(&gt->rps);
+		if (p->mhz > 5000)
+			p->mhz = 0;
+	}
+}
+
 int
 xg_i915_pm_info(char *buf, unsigned long len)
 {

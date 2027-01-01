@@ -79,18 +79,27 @@ nap() { sleep "$1" & wait $!; }   # a plain sleep would hold the trap back until
 # What is left when the rest of this script is done: a look every 5 s, and every minute after the first 5 (WindowServer may have started again).
 gc6_rest() { while [ -n "$GC6" ]; do gc6_look; [ -n "$GC6" ] || break; if [ $SECONDS -lt 300 ]; then nap 5; else nap 60; fi; done; }
 
+# The flight recorder (boot-arg xegfxbox, off otherwise; shim/include/xg_box.h, tools/xgbox.c): for a Mac that freezes and leaves no report
+# (issue 23). Its program writes box-1.txt and box-2.txt here every second, and the logs below are then kept for as long as the Mac is on. It is
+# told to end before this script does: with xegfxbox=2 the kernel takes a recorder that stays silent for a frozen Mac.
+BOX=; [ -z "$XE" ] || case "$BA" in *" xegfxbox=1 "*|*" xegfxbox=2 "*) BOX=1;; esac
+boxp=; boxn=0
+box_on() { [ -n "$BOX" ] && [ $boxn -lt 5 ] && { [ -z "$boxp" ] || ! kill -0 "$boxp" 2>/dev/null; } || return 0
+  [ -z "$boxp" ] || diz "o gravador saiu; comecando outro"; /Library/XeGfx-G15/xgbox "$D" 2>> "$D/guarda.log" & boxp=$!; boxn=$((boxn+1)); }
+box_bye() { [ -z "$boxp" ] || { kill -TERM "$boxp"; wait "$boxp"; } 2>/dev/null; }
+
 [ -n "$XE$GC6" ] || exit 0
 D=/Library/XeGfx-G15/logs/$(date +%Y%m%d-%H%M%S); mkdir -p "$D"
 diz() { echo "$(date '+%T') $*" >> "$D/guarda.log"; }
 diz "boot-args:$BA"; diz "guardas: $(nvram -p | grep -E 'xegfx|nullmoth-nv|nvrm-gc6' | tr '\t\n' '= ')"
-trap 'xe_bye; gc6_bye; exit 0' TERM
+trap 'xe_bye; gc6_bye; box_bye; exit 0' TERM
 [ -n "$XE" ] || { gc6_rest; chmod -R a+rX /Library/XeGfx-G15/logs; exit 0; }
 # a guarda de boot da NVIDIA contaria as quedas do WindowServer daqui contra a RTX e a desligaria no boot normal
 launchctl bootout system/com.nullmoth.bootguard 2>/dev/null
 kmutil showloaded 2>/dev/null | grep -vE 'com\.apple\.(iokit|driver|kpi|kec|filesystems)' > "$D/kexts.txt"
 s() { sysctl -n "$1" 2>/dev/null; }
 bons=0; ws0=; case "$BA" in *" xegfxboot=1 "*) NAT=1;; *) NAT=;; esac
-for i in $(seq 1 720); do
+i=0; while i=$((i+1)); [ "$i" -le 720 ] || [ -n "$BOX" ]; do box_on
   ws=$(pgrep -x WindowServer | head -1); q=$(s debug.xeaccel_iop_ok)
   sysctl -b debug.xegfx_log > "$D/xegfx.log.n" 2>/dev/null && mv -f "$D/xegfx.log.n" "$D/xegfx.log"
   ruim=; xe_trouble "$D/xegfx.log" "$q" && ruim=1
@@ -104,7 +113,7 @@ for i in $(seq 1 720); do
     # zero e -s, nunca -d: apagar nao chega a NVRAM sem um desligamento limpo (N-283), e depois de um corte seco o boot seguinte subiria sem Metal
     [ "$bons" = 36 ] && { nvram xegfx-boot-starts=%00 2>/dev/null; nvram -s 2>/dev/null; diz "$(xe_said "$(nvram xegfx-boot-starts 2>/dev/null | awk -F'\t' '{print $2}')")"
       # modo medida: sem as sondas a cada 5 s (dmesg, logs, sync) depois de confirmar o boot
-      [ -f /Library/XeGfx-G15/sem-sonda ] && { diz "sem-sonda: a guarda sai depois da confirmacao"; gc6_rest; chmod -R a+rX /Library/XeGfx-G15/logs; exit 0; }; }
+      [ -z "$BOX" ] && [ -f /Library/XeGfx-G15/sem-sonda ] && { diz "sem-sonda: a guarda sai depois da confirmacao"; gc6_rest; chmod -R a+rX /Library/XeGfx-G15/logs; exit 0; }; }
   fi
   ws0=$ws; [ $((i % 6)) = 0 ] && { cp /private/tmp/nvmtl*.log "$D/" 2>/dev/null
     ioreg -r -c XeGfxBoot -d1 > "$D/boot-nativo.txt" 2>/dev/null; ioreg -r -c XeGfxResident -d1 -w0 > "$D/residente.txt" 2>/dev/null; }

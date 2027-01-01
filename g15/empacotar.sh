@@ -16,9 +16,9 @@ mkdir -p "$P/kexts" "$P/nvmtl-xe" "$P/NVMTLDriverXe.bundle/Contents/MacOS"
 O=${XEGFX_OUT:-$XB/out}   # saida do plugin e do tradutor
 if [ -n "${XEGFX_KEXTS:-}" ]; then   # pacote anterior: mesmos kexts e xgprobe, so o plugin e o tradutor sao novos
   ( cd "$XEGFX_KEXTS" && grep -E ' \./(kexts/|xgprobe)' SHA256SUMS | shasum -a 256 -c --quiet ) || { echo "kexts de $XEGFX_KEXTS nao conferem"; exit 1; }
-  ditto "$XEGFX_KEXTS/kexts" "$P/kexts"; XGPROBE=$XEGFX_KEXTS/xgprobe
+  ditto "$XEGFX_KEXTS/kexts" "$P/kexts"; XGPROBE=$XEGFX_KEXTS/xgprobe; XGBOX=$XEGFX_KEXTS/xgbox
 else
-  XGPROBE=$R/out/xgprobe
+  XGPROBE=$R/out/xgprobe; XGBOX=$R/out/xgbox
   ditto "$R/out/XeGfx.kext" "$P/kexts/XeGfx.kext"
   ditto "$XB/kexts/XeGfxAccel/26/XeGfxAccel.kext" "$P/kexts/XeGfxAccel.kext"
   ditto "$XB/kexts/XeGfxIntelFB/XeGfxIntelFB.kext" "$P/kexts/XeGfxIntelFB.kext"
@@ -36,7 +36,7 @@ if [ -n "${XEGFX_IDS:-}" ]; then
   [ "$n" = 4 ] || { echo "esperava 4 kexts com o id ffff, achei $n"; exit 1; }
   echo "ids: $casa (nucleo e tela so entram com xegfxboot=1; o acelerador, so depois que o nucleo reserva a GPU)"
 fi
-cp "$XGPROBE" "$P/xgprobe"
+cp "$XGPROBE" "$P/xgprobe"; [ ! -f "$XGBOX" ] || cp "$XGBOX" "$P/xgbox"   # a package from before 0.3.3 has no recorder
 for t in mtlprobe mtlbench; do
   xcrun clang -arch x86_64 -fobjc-arc -O2 -mmacosx-version-min=15.0 "$R/userland/tools/$t.m" -o "$P/$t" -framework Foundation -framework Metal -framework IOKit -framework IOSurface
 done

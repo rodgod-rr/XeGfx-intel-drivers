@@ -341,4 +341,5 @@ xg_i915_map_init(void)
 	xg_vm_x_copies_init();
 	xg_fd_map_close = xg_map_close;
 	xg_fd_map_ioctl = xg_map_ioctl;
+	xg_i915_peek_init();
 }

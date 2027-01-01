@@ -96,6 +96,21 @@ XeGfx 会在 NVRAM 中为每次启动计数，直到桌面运行满三分钟，�
 
 如果 macOS 拒绝该命令，请使用 OpenCore 的 **Reset NVRAM**。不要把这两个名字留在 `NVRAM > Delete` 中：那样每次启动都会清除计数，启动卡死之后就没有机制能关闭 XeGfx。
 
+## 如果整台 Mac 卡死
+
+适用于完全停住且没有 panic 报告的 Mac。它只做记录，不能防止卡死。
+
+1. 在 boot-args 中加入 `xegfxbox=2` 并重启，照常使用。
+2. 卡死时，记下时间以及还有什么有反应（指针、Caps Lock 灯、声音）。**等满两分钟**再按住电源键。它可能在一分钟后自行重启：那是记录器触发的 panic，是好结果。
+3. 重新开机，在再次重启之前运行：
+
+```bash
+cd /Library/XeGfx-G15/logs && D=$(ls -d 2* | tail -2 | head -1) && zip ~/Desktop/xegfx-box.zip $D/box-*.txt $D/guarda.log $D/xegfx.log
+```
+
+4. 把 `xegfx-box.zip` 附到你的 issue；如果 `/Library/Logs/DiagnosticReports` 中有那个时间的 `.panic` 文件，也请附上。请说明你是否等了两分钟。
+5. 用完后去掉 `xegfxbox=2`：它每秒都写磁盘。
+
 ## 回退（卸载）
 
 `sudo bash instalar.sh voltar` 会移除全部内容并重建内核集合。从恢复模式执行：`bash "/Volumes/<data volume>/Library/XeGfx-G15/instalar.sh" voltar "/Volumes/<data volume>"`。
@@ -143,6 +158,7 @@ XeGfx 会在 NVRAM 中为每次启动计数，直到桌面运行满三分钟，�
 | `-xegfxvmtrace` | 归还的图像内存保留 10 秒，之后对它的写入会记入日志（`LATE WRITE`）。仅用于测试 issue 32；`debug.xegfx_vm_trace` |
 | `-xegfxchunk` | 内存超过 48 GB 时也使用 16 页的块；因 issue 32 的 panic，默认在这种机器上关闭。仅用于测试 |
 | `xeintelfbscalerfix=0` | display 13：不设置在非原生分辨率下让扫描线保持位置的三个寄存器；仅在这些分辨率下画面倾斜时使用 |
+| `xegfxbox=1` 或 `2` | 仅用于查明 Mac 为何整机卡死：持续记录直到最后一秒，见下文。`2` 还会在内核仍在运行时，让卡死的 Mac 在一分钟后 panic。平时不要使用：它每秒都写磁盘 |
 | `-xegfxvtd` | 即使 VT-d 在转换核显自身的内存地址也照样启动；XeGfx 不支持这种情况（会停止并在日志中说明） |
 | `-xegfxoff` | XeGfx 永不启动，无论有没有 `xegfxboot=1` |
 | `xegfxvideo=0` | 禁用 Intel 视频解码器与编码器 |

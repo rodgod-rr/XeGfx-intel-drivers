@@ -78,6 +78,16 @@ void xg_i915_pm_leave(void);
 int xg_i915_pm_cut(void);
 int xg_i915_pm_down(void);
 int xg_i915_pm_info(char *buf, unsigned long len);
+/* a look from a timer, for the recorder (xg_box.h): no lock, no wait, the GPU is not woken and not touched while it sleeps. All
+ * zero until xg_i915_map_init(), which calls peek_init */
+struct xg_i915_peek {
+	int		users, exec;	/* runtime references (very negative: closed for a sleep) and submissions inside */
+	int		g2h;		/* answers the GuC still owes */
+	int		awake, down;
+	unsigned int	mhz, resets;
+};
+void xg_i915_peek(struct xg_i915_peek *p);
+void xg_i915_peek_init(void);
 /* a GPU that i915 gave up on after a failed reset is started again when somebody asks for it: at most this many times in ten
  * minutes (0 = never). wedge: give it up on purpose, for a test; 0 or a negative errno */
 extern int xg_revive_max;

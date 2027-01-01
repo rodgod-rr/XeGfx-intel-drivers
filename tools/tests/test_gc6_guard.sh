@@ -12,7 +12,7 @@ stub ioreg 'case "$*" in *NVRMGC6Status*) awk -v n="$now" "\$1<=n{l=\$0} END{sub
 for c in kmutil dmesg launchctl sync; do stub $c :; done
 # only its folder and its clock are replaced: a sleep moves the time on, and at the second in "end" the Mac is gone
 sed -e "s#^export PATH=.*#export PATH=$T/bin:/usr/bin:/bin:/usr/sbin:/sbin; tick() { SECONDS=\$((SECONDS + \$1)); echo \$SECONDS > \$W/now; if [ -f \$W/term ] \&\& [ \$SECONDS -ge \$(<\$W/term) ]; then rm \$W/term; kill -TERM \$\$; fi; [ \$SECONDS -lt \$(<\$W/end) ] || kill -9 \$\$; }#" \
-    -e "s#/Library/XeGfx-G15#\$W/lib#g" -e 's/seq 1 720/seq 1 60/' -e 's/^nap() .*/nap() { tick "$1"; }/' "${GUARD:-$R/g15/guarda.sh}" > "$T/guarda.sh"
+    -e "s#/Library/XeGfx-G15#\$W/lib#g" -e 's/-le 720 /-le 60 /' -e 's/^nap() .*/nap() { tick "$1"; }/' "${GUARD:-$R/g15/guarda.sh}" > "$T/guarda.sh"
 grep -q '^nap() { tick' "$T/guarda.sh" && ! grep -q '^[^#]*sleep' "$T/guarda.sh" || { echo "the clock was not replaced"; exit 1; }
 st() { echo "$1 \"Wanted\"=Yes,\"State\"=\"$2\",\"Cut\"=\"yes\",\"CutWhy\"=\"\",\"CutNow\"=No,\"Entries\"=$3,\"Exits\"=$4,\"Failures\"=0,\"Cuts\"=$3,\"CutBusy\"=0,\"BackMs\"=1200,\"HeldOff\"=${5:-No},\"Why\"=\"\""; }
 # one <name> <when it was confirmed: a-b seconds, or never> <boot args> <count before> <end> <flags...>
@@ -104,6 +104,21 @@ x "display: after one look at the desktop it stays" never %01 250 term=17 pcount
 x "display: 15 s after the desktop" 25-32 %01 250 term=25 pcount=%01 "panel=%00 1"
 x "display: it stays when the Mac hangs" never %01 65 pcount=%01 "panel=%01 0"
 x "display: it stays when the GPU hung" never %01 250 hang=70 term=80 pcount=%01 "panel=%01 0"
+# the flight recorder (xegfxbox): "box" is what its program must have said, "rounds" the fewest looks the guard must have had (60 is its hour here)
+bx() { ! skip "$1" || return 0; N=$((N + 1)); export W=$T/$(printf %03d $N); mkdir "$W" "$W/lib"; printf '#!/bin/bash\necho "on $(ls -d "$1" | grep -c /logs/)" >> "$W/boxsaid"; [ ! -f "$W/always" ] || exit 1; [ ! -f "$W/dies" ] || { rm "$W/dies"; exit 1; }\ntrap "echo bye >> $W/boxsaid; exit 0" TERM; while kill -0 $PPID 2>/dev/null; do sleep 0.2; done\n' > "$W/lib/xgbox"; chmod 755 "$W/lib/xgbox"
+  bxone "$@" > "$W/said" 2>&1 & [ -z "${ONLY:-}" ] || wait; }
+bxone() { local name=$1 box=$2 rounds=$3 got n; echo 0 > "$W/now"; echo "$4" > "$W/args"; echo %01 > "$W/xcount"; echo "$5" > "$W/end"; : > "$W/status"; shift 5
+  while [ $# -gt 0 ]; do case $1 in probe) touch "$W/lib/sem-sonda";; *=*) echo "${1#*=}" > "$W/${1%%=*}";; *) touch "$W/$1";; esac; shift; done
+  { bash "$T/guarda.sh" > "$W/out" 2>&1; } 2>/dev/null; got=$(cat "$W/boxsaid" 2>/dev/null | tr '\n' ' '); n=$(cat "$W"/lib/logs/*/guarda.log 2>/dev/null | grep -c estagio=)
+  if [ "$got" = "$box" ] && [ "$n" -ge "$rounds" ] && { [ "$rounds" -gt 60 ] || [ "$n" -le 60 ]; } && [ ! -s "$W/out" ]; then echo "ok: [box] $name"; else echo "BAD: [box] $name: '$got' in $n looks, expected '$box' in $rounds; $(head -3 "$W/out")"; fi; }
+bx "the recorder runs, and ends when the Mac is restarted" "on 1 bye " 5 "xegfxboot=1 xegfxbox=2" 300 term=60
+bx "the recorder: the guard goes on after its hour" "on 1 bye " 75 "xegfxboot=1 xegfxbox=1" 900 term=400
+bx "the recorder: also with the probes off" "on 1 bye " 75 "xegfxboot=1 xegfxbox=2" 900 term=400 probe
+bx "the recorder that died is started again" "on 1 on 1 bye " 5 "xegfxboot=1 xegfxbox=2" 300 term=60 dies
+bx "the recorder that always dies is given up" "on 1 on 1 on 1 on 1 on 1 " 75 "xegfxboot=1 xegfxbox=2" 900 term=400 always
+bx "no recorder without the argument" "" 50 "xegfxboot=1" 900 term=400
+bx "no recorder with xegfxbox=0" "" 50 "xegfxboot=1 xegfxbox=0" 900 term=400
+bx "no recorder without XeGfx" "" 0 "xegfxbox=2 nvrmgc6=1" 100 term=60
 # in real time: a shutdown does not wait for the pause between two looks
 real() { export W=$T/real; mkdir "$W"; awake > "$W/status"; echo 30 > "$W/now"; echo "nvrmgc6=1" > "$W/args"; echo %01 > "$W/count"; mkdir "$W/lib"
   sed -e "s#^export PATH=.*#export PATH=$T/bin:/usr/bin:/bin:/usr/sbin:/sbin#" -e "s#/Library/XeGfx-G15#$W/lib#g" "${GUARD:-$R/g15/guarda.sh}" > "$W/guarda.sh"

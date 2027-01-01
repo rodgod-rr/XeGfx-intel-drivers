@@ -232,17 +232,17 @@ XeGfxResident::callPlatformFunction(const OSSymbol *name, bool wait, void *p1, v
 }
 OSDefineMetaClassAndStructors(XeGfxResident, IOService)
 
+extern "C" void xg_log_tail(char *b, unsigned long size);
+
 static void
 xg_wdog_fire(thread_call_param_t, thread_call_param_t)
 {
 	/* the panic report is the only record a stall leaves, so it carries the end of the driver's log (N-224) */
 	static char tail[3072];
-	size_t n = MIN(gLogLen, sizeof(tail) - 1);
 
 	if (!gRunning)
 		return;
-	memcpy(tail, gLog + gLogLen - n, n);	/* no lock: the stalled thread may hold it; a torn line is fine here */
-	tail[n] = 0;
+	xg_log_tail(tail, sizeof(tail));
 	panic("XeGfx: stage %d stalled for %d s at progress %d\n--- last driver log ---\n%s", gRunning, gWdog,
 	    xg_progress, tail);
 }
@@ -1752,6 +1752,19 @@ xegfx_log_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 	return err;
 }
 
+/* the end of the driver's log for a panic report: no lock, a stalled thread may hold it; a torn line is fine there */
+extern "C" void
+xg_log_tail(char *b, unsigned long size)
+{
+	size_t n = MIN(gLogLen, size - 1);
+
+	memcpy(b, gLog + gLogLen - n, n);
+	b[n] = 0;
+}
+
+bool xg_box_start(void);	/* xg_box.cpp */
+static bool gBoxOn;
+
 extern "C" void
 xg_unimpl(const char *name)
 {
@@ -1779,6 +1792,7 @@ _start(kmod_info_t *ki, void *)
 	strlcpy(xg_env, "compat.linuxkpi.i915_disable_display=1 compat.linuxkpi.i915_enable_guc=3", sizeof(xg_env));
 	for (auto *o : gOids)
 		sysctl_register_oid(o);
+	gBoxOn = xg_box_start();
 	IOService::publishResource("XeGfxArm");
 	return KERN_SUCCESS;
 }
@@ -1786,7 +1800,7 @@ _start(kmod_info_t *ki, void *)
 extern "C" kern_return_t
 _stop(kmod_info_t *, void *)
 {
-	if (gStage > 0)
+	if (gStage > 0 || gBoxOn)
 		return KERN_FAILURE;	/* no teardown yet */
 	for (auto *o : gOids)
 		sysctl_unregister_oid(o);

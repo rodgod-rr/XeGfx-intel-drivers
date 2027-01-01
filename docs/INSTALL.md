@@ -97,6 +97,23 @@ One variable per command: given both at once, `nvram` writes only the first. On 
 
 If macOS refuses the command, use **Reset NVRAM** in OpenCore. Do not leave these names in `NVRAM > Delete`: the counts would be cleared at every start, and nothing would turn XeGfx off after a start that hangs.
 
+## If the whole Mac freezes
+
+For a Mac that stops completely, with no panic report. This only records; it does not prevent the freeze.
+
+1. Add `xegfxbox=2` to the boot-args and restart. Use the Mac as usual.
+2. When it freezes, note the time and what still reacts (pointer, Caps Lock light, sound). **Wait two full minutes** before you hold the power button. It may restart by itself after one: that is the recorder's panic, and a good result.
+3. Start the Mac again and, before another restart, run:
+
+```bash
+cd /Library/XeGfx-G15/logs && D=$(ls -d 2* | tail -2 | head -1) && zip ~/Desktop/xegfx-box.zip $D/box-*.txt $D/guarda.log $D/xegfx.log
+```
+
+4. Attach `xegfx-box.zip` to your issue, and the newest `.panic` file in `/Library/Logs/DiagnosticReports` if there is one from that time. Say whether you waited the two minutes.
+5. Take `xegfxbox=2` out when you are done: it writes to the disk every second.
+
+What it tells: lines that go on until the power was cut mean that programs still ran, and only the picture or the keyboard was gone. Lines that stop and a panic report that names `XeGfx box` mean that the kernel still ran and programs did not. Lines that stop and no report mean that no processor answered any more, which points below the driver's own code: power, sleep states, memory or another part of the machine.
+
 ## Going back
 
 `sudo bash instalar.sh voltar` takes everything out and rebuilds the collection. From Recovery: `bash "/Volumes/<data volume>/Library/XeGfx-G15/instalar.sh" voltar "/Volumes/<data volume>"`.
@@ -144,6 +161,7 @@ Do not run `spindump` or `stackshot` with the driver loaded: they panicked anoth
 | `-xegfxvmtrace` | picture memory given back is held for 10 s, and a late write to it goes to the log (`LATE WRITE`). Only for a test, issue 32; `debug.xegfx_vm_trace` |
 | `-xegfxchunk` | the blocks of 16 pages also with more than 48 GB of memory, where they are off because of the panics of issue 32. Only for a test |
 | `xeintelfbscalerfix=0` | display 13: leaves out three registers that keep the lines in place at a resolution other than the panel's own; only if the picture is skewed there |
+| `xegfxbox=1` or `2` | only to find out why a Mac freezes: records what is going on until the last second, see below. `2` also makes a frozen Mac panic after a minute, if its kernel still runs. Leave it out otherwise: it writes to the disk every second |
 | `-xegfxvtd` | starts even when VT-d translates the iGPU's own memory addresses, which XeGfx does not support (it stops and says so in the log) |
 | `-xegfxoff` | XeGfx never starts, with or without `xegfxboot=1` |
 | `xegfxvideo=0` | no Intel video decoders or encoders |

@@ -63,6 +63,8 @@ for kc in "$HOME"/abi-src/*/kc/BootKernelExtensions.kc; do
     python3 "$ROOT/tools/shadow_check.py" "$ROOT/out/XeGfx.kext" --kc "$kc"; exit 1; }
 done
 fi
+# the flight recorder's writer, which the guard starts with the boot-arg xegfxbox
+xcrun clang -O2 -Wall -Wextra -Werror -arch x86_64 -mmacosx-version-min=11.0 -I "$ROOT/shim/include" -o "$ROOT/out/xgbox" "$ROOT/tools/xgbox.c" || exit 1
 # the userspace probe the guard runs after the stages; needs libdrm's uapi headers (XEGFX_DRM_INC)
 INC=${XEGFX_DRM_INC:-$HOME/src/xe-userland/drm/include/drm}
 if [ -f "$INC/i915_drm.h" ]; then

@@ -25,7 +25,7 @@ for d, _, fs in os.walk(root):
         if home in b: n += b.count(home); open(p, 'wb').write(b.replace(home, fill))
 print('build paths replaced:', n)
 PY
-for k in "$T"/kexts/*.kext "$T/NVMTLDriverXe.bundle" "$T"/nvmtl-xe/*.dylib "$T/mtlprobe" "$T/mtlbench" "$T/xgprobe" $(ls -d "$T"/optional/*.kext 2>/dev/null); do
+for k in "$T"/kexts/*.kext "$T/NVMTLDriverXe.bundle" "$T"/nvmtl-xe/*.dylib "$T/mtlprobe" "$T/mtlbench" "$T/xgprobe" $(ls "$T/xgbox" 2>/dev/null) $(ls -d "$T"/optional/*.kext 2>/dev/null); do
   codesign -f -s - "$k" 2>/dev/null; codesign --verify --strict "$k"; done
 cp "$R/g15/instalar.sh" "$R/g15/guarda.sh" "$R/g15/g15.xegfx.plist" "$R/tools/report.sh" "$R/tools/xegfx-mux" "$R/NOTICE" "$R/LICENSE" "$R/docs/INSTALL.md" "$R/docs/INSTALL.zh-CN.md" "$T/"
 mkdir "$T/licenses"; cp "$R"/licenses/* "$T/licenses/"

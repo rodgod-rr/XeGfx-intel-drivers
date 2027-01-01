@@ -8,7 +8,7 @@ fn() { awk -v f="$2" 'index($0, f "(") == 1 && !p {if ($0 ~ /;$/) next; print pr
   for f in xg_vm_x_map_user xg_vm_refs xg_vm_look xg_vm_x_copies xg_vm_alone_of xg_vm_x_copies_init; do fn "$X" $f; done
   fn "$X" xg_vm_x_release | sed 's/xm->md->complete();/(void)0;/'; } | sed 's/^extern "C" //' > "$T/real_xnu.cpp"
 { sed -n '/^struct xg_map {/,/^#define XG_LEFT_PERIOD/p' "$M"; for f in xg_map_put xg_map_free xg_left_worker xg_map_munmap xg_map_close; do fn "$M" $f; done
-  fn "$M" xg_i915_map_init | sed 's/xg_i915_map_init/xg_i915_map_init_test/; /xg_fd_map/d'; } > "$T/real_map.c"
+  fn "$M" xg_i915_map_init | sed 's/xg_i915_map_init/xg_i915_map_init_test/; /xg_fd_map/d; /xg_i915_peek_init/d'; } > "$T/real_map.c"
 F="-std=c++17 -g -Wall -Wno-unused-function -Wno-invalid-offsetof -Wno-unused-parameter -fno-sanitize-recover=all"
 ( c++ $F -O1 -fsanitize=thread -I"$T" "$C" -o "$T/t" && "$T/t" ) & a=$!; c++ $F -O1 -fsanitize=address,undefined -I"$T" "$C" -o "$T/a"; "$T/a" > /dev/null; wait $a
 : > "$T/n"; k=0; mut() { k=$((k+1)); local D="$T/m$k"; mkdir -p "$D"; cp "$T"/real_* "$D/"; perl -0pi -e "$3" "$D/$2"; cmp -s "$T/$2" "$D/$2" && { echo "the mistake did not go in: $1"; exit 1; }
