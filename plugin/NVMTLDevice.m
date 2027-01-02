@@ -2050,8 +2050,9 @@ static int nvmtl_surface_image_create(NVMTLTexture *t, IOSurfaceRef surf, NSUInt
             && (!nvmtl_vk_surface_host_import(IOSurfaceGetBaseAddress(surf), IOSurfaceGetAllocSize(surf), &t->_hostBuf)
                 || !nvmtl_vk_surface_alias_import(IOSurfaceGetID(surf), &t->_hostBuf, &t->_hostAlias))) {
             const int tx = nplanes <= 1 && !a8 && nvmtl_tile_born(surf, w, h, bpp, row);   // <wtl/> a panel surface already in X tiles
-            if (!(tx ? nvmtl_vk_image_create_buffer_alias_x : nvmtl_vk_image_create_buffer_alias)(w, h, vkf, bpp, a8, stex, 1, &t->_hostBuf, poff, row, &t->_i)) {
-                t->_tiledX = tx;   // <wtl/>
+            const int ty = !tx && nplanes <= 1 && !a8 && nvmtl_page_tiled(surf, w, h, bpp, row);   // <wtl/> a piece of a page in Y tiles
+            if (!(tx ? nvmtl_vk_image_create_buffer_alias_x : ty ? nvmtl_vk_image_create_buffer_alias_y : nvmtl_vk_image_create_buffer_alias)(w, h, vkf, bpp, a8, stex, 1, &t->_hostBuf, poff, ty ? row & ~(size_t)127 : row, &t->_i)) {
+                t->_tiledX = tx; t->_ptOn = ty;   // <wtl/>
                 t->_hostState = 1; t->_hostImg = YES; t->_surfSeed = IOSurfaceGetSeed(surf); t->_surfSynced = YES;
                 static unsigned n; if (n++ < 8 || n % 2000 == 0)
                     nvlog("surface %u %ux%u pitch %zu plane %lu/%zu at +%zu -> an image in the surface's own pages (no copies)", (unsigned)IOSurfaceGetID(surf), w, h, row,

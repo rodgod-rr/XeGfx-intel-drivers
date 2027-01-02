@@ -101,7 +101,7 @@ static void nvmtl_rw_say(void) {   // at each commit; the notify call itself at 
     if (said && now - said < 500000000ull) return;
     if (!atomic_compare_exchange_strong(&gRwSaid, &said, now)) return;
     const int t = nvmtl_rw_token(); if (t >= 0) notify_set_state(t, now);
-    nvmtl_rw_say_late();
+    nvmtl_rw_say_late(); nvmtl_pt_say();   // xg_pagetile.h
     if (!said) nvlog("reader-waits: this process waits for the windows it reads (state %s)", t >= 0 ? "published" : "NOT published");
 }
 static NVMTLCommandBuffer *nvmtl_rw_other_queue(NVMTLCommandBuffer *cb, NVMTLTexture *r);   // NVMTLEventSync.m: this process writes r on another queue

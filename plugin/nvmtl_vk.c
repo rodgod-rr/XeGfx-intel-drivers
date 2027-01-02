@@ -12702,6 +12702,13 @@ int nvmtl_vk_image_create_buffer_alias_x(uint32_t w, uint32_t h, uint32_t vkfmt,
     if (nvmtl_vk_init() || !g_linmod || nvmtl_vk_vendor() != 0x8086 || row_pitch % 512 || h % 8 || offset % 4096) return -1;
     return nvmtl_vk_image_create_buffer_alias_any(1, w, h, vkfmt, bpp, a8, storage, render, b, offset, row_pitch, out);
 }
+// The same in Y tiles (128 bytes by 32 rows, 4 KB each): the layout the GPU draws and reads fastest. Never for the display.
+int nvmtl_vk_image_create_buffer_alias_y(uint32_t w, uint32_t h, uint32_t vkfmt, uint32_t bpp, int a8, int storage, int render,
+                                       const nvk_buffer *b, size_t offset, size_t row_pitch, nvk_image *out)
+{
+    if (nvmtl_vk_init() || !g_linmod || nvmtl_vk_vendor() != 0x8086 || row_pitch % 128 || h % 32 || offset % 4096) return -1;
+    return nvmtl_vk_image_create_buffer_alias_any(2, w, h, vkfmt, bpp, a8, storage, render, b, offset, row_pitch, out);
+}
 // </wtl>
 static int nvmtl_vk_image_create_buffer_alias_lifetime_body(int xtile, uint32_t w, uint32_t h, uint32_t vkfmt, uint32_t bpp, int a8, int storage, int render,
                                        const nvk_buffer *b, size_t offset, size_t row_pitch, nvk_image *out)
@@ -12729,7 +12736,7 @@ static int nvmtl_vk_image_create_buffer_alias_lifetime_body(int xtile, uint32_t 
         nvlog("buffer texture: VkFormat %u linear features 0x%x drop%s%s", vkfmt, (unsigned)lf, wantS != storage ? " ShaderWrite" : "", wantR != render ? " RenderTarget" : "");
     memset(out, 0, sizeof *out); out->w = w; out->h = h; out->mips = 1; out->fmt = vkfmt; out->bpp = bpp; out->linear = !xtile;
     out->storage = storage ? 1 : 0; out->mtl_type = 2; out->layers = 1;
-    const uint64_t mod = xtile ? (1ull << 56) | 1 : 0;   // I915_FORMAT_MOD_X_TILED, or linear
+    const uint64_t mod = xtile ? (1ull << 56) | (unsigned)xtile : 0;   // I915_FORMAT_MOD_X_TILED or _Y_TILED, or linear
     VkSubresourceLayout pl = { 0, 0, (VkDeviceSize)row_pitch, 0, 0 };
     VkImageDrmFormatModifierExplicitCreateInfoEXT eci = { VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT, NULL,
         mod, 1, &pl };
@@ -12823,7 +12830,7 @@ static int nvmtl_vk_image_create_buffer_alias_lifetime_body(int xtile, uint32_t 
     VKCK(nvmtl_opaque_CreateImageView(g_dev, &vci, NULL, &out->view), "vkCreateImageView(buffer texture)");
 
     nvlog("buffer texture: %ux%u VkFormat %u pitch %zu bound at %zu (%s, align %llu, size %llu, storage %d, render %d, view formats 0x%x)", w, h, vkfmt, row_pitch, at,
-          xtile ? "X tiles" : g_linmod ? "DRM linear" : "LINEAR", (unsigned long long)mr.alignment, (unsigned long long)mr.size, storage, render, out->vfl);
+          xtile == 2 ? "Y tiles" : xtile ? "X tiles" : g_linmod ? "DRM linear" : "LINEAR", (unsigned long long)mr.alignment, (unsigned long long)mr.size, storage, render, out->vfl);
     return 0;
 }
 

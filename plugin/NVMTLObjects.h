@@ -122,6 +122,8 @@ static inline uint32_t nvmtl_vk_layers_for_desc(uint32_t t, uint32_t n, uint32_t
 extern id gNVMTLMainDevice;
 int nvmtl_xe_on(void), nvmtl_xe_on_start(void), nvmtl_xe_measure(void); unsigned nvmtl_xe_opt(void), nvmtl_xe_opt_start(void);
 static int nvmtl_tile_born(IOSurfaceRef surf, uint32_t w, uint32_t h, uint32_t bpp, size_t row);   // <wtl/> NVMTLObjects.m
+static int nvmtl_page_tiled(IOSurfaceRef surf, uint32_t w, uint32_t h, uint32_t bpp, size_t row);   // <wtl/> xg_pagetile.h
+static void nvmtl_pt_say(void); static void nvmtl_pt_born(NVMTLTexture *r);   // <wtl/> xg_pagetile.h
 @interface NVMTLLibrary : NSObject <MTLLibrary> { @public NSDictionary<NSString *, NSData *> *_fns; NSMutableDictionary<NSString *, NSData *> *_compiledFns; NSDictionary<NSString *, NSString *> *_stages, *_airs; NSArray<NSString *> *_externs;
   NSData *_raw; id _appleTwin; BOOL _twinTried; NSString *_rawPath; } @end
 @interface NVMTLRenderPipelineState : NSObject <MTLRenderPipelineState> { @public nvk_pipeline _p;
@@ -297,7 +299,7 @@ id<MTLCounterSet> nvmtl_timestamp_counter_set(void);
   void *_tbView, *_tbAlias; BOOL _tbStorage;
   int _resRefs;
   int _nviews;
-  nvk_image _tileOther; BOOL _tiledX; uint64_t _tileNext;   // <wtl/> nvmtl_tile_turn: the same pages in the other layout, whether _i is the X-tiled one, when to try again
+  nvk_image _tileOther; BOOL _tiledX, _ptAsked, _ptOn; uint64_t _tileNext;   // <wtl/> nvmtl_tile_turn: the same pages in the other layout, whether _i is the X-tiled one, when to try again
   int _rstate;
   uint64_t _lastUse;
   int _lruReg, _wantOn;

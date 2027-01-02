@@ -1575,6 +1575,7 @@ static int nvmtl_op_default(void) { return nvmtl_xe_on(); }   // <wtl>
 static int nvmtl_op_log(void) { static int on = -1; if (on < 0) on = getenv("NVMTL_OPAQUE_LOG") != NULL; return on; }
 #include "xg_opaque.h"   // </wtl>
 #include "xg_readerwait.h"   // <wtl/>
+#include "xg_pagetile.h"   // <wtl/>
 static void nvmtl_surface_in_for_cb(NVMTLCommandBuffer *cb, NVMTLTexture *t) {
     if (!t) return;
     NVMTLTexture *r = t->_parent ? t->_parent : t;
@@ -8172,6 +8173,7 @@ destinationBytesPerImage:(NSUInteger)img options:(MTLBlitOption)opt { NVPROF(NVP
     _nEnc++;
     e->_cb = self; e->_target = (NVMTLTexture *)d.colorAttachments[0].texture;
     if (e->_target) nvmtl_tile_turn(e->_target->_parent ?: e->_target);   // <wtl/>
+    if (e->_target) nvmtl_pt_born(e->_target->_parent ?: e->_target);   // <wtl/> xg_pagetile.h
     if (e->_target) nvmtl_surface_cpu_dump(e->_target->_parent ?: e->_target);   // the final display surface is never sampled
     _c.scr_tsurf = 0;   // <wtl/>
     if (_c.at_on) { NVMTLTexture *w = e->_target ? (e->_target->_parent ?: e->_target) : nil; if (!w || !w->_surf || IOSurfaceGetID(w->_surf) != _c.scr_tid) nvmtl_vk_scr_leave(&_c); }   // <wtl/>
@@ -8387,12 +8389,13 @@ static void nvmtl_late_present(void) {
 // 2147483648 turns something OFF, for Safari's GPU process (and Mail's), re-read: a piece of a page waits for the GPU again (xg_readerwait.h).
 // 67108864 turns something OFF too, re-read: the picture of a window going full screen no longer waits for the page (xg_fullscreen.h).
 // 134217728 turns something OFF too, read when a process starts: 64 bytes more per row in the surfaces of Chromium and Safari (xg_pitch.h).
+// 8388608 turns something OFF, re-read by WindowServer: the pieces of a Chromium page in tiles (xg_pagetile.h).
 // 33554432 turns something OFF, for WindowServer, re-read: a large surface in linear memory drawn in tiles from its first pass on (nvmtl_ws_tiles).
 // 1024, 4096 and 8192 turn things OFF, read when a process starts: a surface cleared by a kernel and copies of memory as it is (xg_copy.h, which
 // WindowServer re-reads), windows kept in tiles (xg_tilekeep.h).
 // For measuring only: 131072 of the second number, the time of each pass of WindowServer (nvmtl_pt_live), 16777216, what each draw paints (xg_drawlist.h), and 4194304 of the first, the CPU profile.
 #define NVMTL_XE_LIVE_MEASURE 4194304u
-#define NVMTL_XE_LIVE2_CHOICE (1024u | 4096u | 8192u | 131072u | 1048576u | 16777216u | 33554432u | 67108864u | 134217728u | 268435456u | 536870912u | 1073741824u | 2147483648u)
+#define NVMTL_XE_LIVE2_CHOICE (1024u | 4096u | 8192u | 131072u | 1048576u | 8388608u | 16777216u | 33554432u | 67108864u | 134217728u | 268435456u | 536870912u | 1073741824u | 2147483648u)
 // got: how many numbers the file gave. *a: 1 on, 0 off, and the measuring bit; *b: the choices
 static void nvmtl_xe_live_rule(int got, unsigned *a, unsigned *b) {
     const int off = got >= 1 && *a == 0;
@@ -8547,7 +8550,7 @@ static void nvmtl_ca_periodic_count(uint64_t ns) {
     const BOOL bare = !surf && !_sawSurf && !_present && !_presentations.count && nvmtl_xe_app_wait();   // <wtl/>
     if (nvmtl_xe_app_wait()) atomic_fetch_add(&gCommits, 1);   // <wtl/>
     nvmtl_op_commit(self);   // <wtl/> before the app's buffers can change
-    nvmtl_rw_wait(self); const BOOL left = nvmtl_rw_leave(self);   // <wtl> WindowServer may wait for this app's window instead (xg_readerwait.h) </wtl>
+    nvmtl_rw_wait(self); const BOOL left = nvmtl_rw_leave(self);
     [self nvmtlSubmitWithEvents];
     if (readBack) {
         // bounded like the kernel's own wait: a command buffer that waits for an event of a later commit must not hold
