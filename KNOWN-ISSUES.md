@@ -1,6 +1,6 @@
 # Known issues
 
-What is still open in 0.3.2, the latest release. Seen on the G15 unless the row says otherwise. Problems that a published version fixed are
+What is still open in 0.3.2, the latest release, and in 0.3.3-beta.1. Seen on the G15 unless the row says otherwise. Problems that a published version fixed are
 in the [CHANGELOG](CHANGELOG.md): if you still see one of them, open an issue.
 
 ## Fixed in 0.3.2, waiting for a word from the laptop that had it
@@ -13,7 +13,7 @@ If you had one of these, tell us in the issue how 0.3.2 does, whether it works o
 | S3 sleep on display 13 | On an XPS 13 9320 (`a7a0`, [#39](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/39)) the screen stayed black after S3. With 0.3.2-beta.1 it woke with a picture six times, and then WindowServer closed at a wake and the GPU was not found again. 0.3.2 starts a lost GPU again, which was not enough there ([#64](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/64)); 0.3.3 removes what kept the GPU busy after a wake (programs that closed during the sleep) and sets up again a GPU that was left on and lost its power, not confirmed there yet. Three earlier sleeps there never came back at all; the cause of those is not known. |
 | Sleep on Tiger Lake | On an Inspiron 3501 (`9a49`, [#44](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/44)) the GPU stopped answering after a wake, and the next sleep ended in a panic after 180 seconds. The sleep no longer waits without a limit, and a GPU given up as lost is started again. Why the GPU stopped answering is not known. |
 | Picture that tears and slides when the cursor moves | On display 13 with a fast screen, 1920x1080 at 60, 90 and 144 Hz in the report ([#50](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/50)). `-xeintelfbnohwc` avoids it. |
-| Panel stays black after it was off | On a ThinkBook 14 G6 (`a7a0`, panel IVO M140NWHE R0, [#46](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/46)), with `xeintelfbpower=229376`. 0.3.2 trains the link with a second try and was not enough ([#60](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/60)); 0.3.3 changes three more things, not yet tested there. With the default display power it always woke. If it still fails, the log says what the port and the panel were showing (`grep why`). |
+| Panel stays black after it was off | On a ThinkBook 14 G6 (`a7a0`, panel IVO M140NWHE R0, [#46](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/46)), with `xeintelfbpower=229376`. 0.3.2 trains the link with a second try and was not enough ([#60](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/60)); 0.3.3-beta.1 does everything that still differed from Linux and adds a third try, not yet tested there. With the default display power it always woke. If it still fails, the log says what the port and the panel were showing (`grep why`). |
 | Brightness stuck at the maximum after the panel was off | On an X1 Yoga Gen 6 (`9a49`) with `xeintelfbpower=98304` ([#43](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/43)). If it still happens, try `xeintelfbaux=9`. Without `xeintelfbpower` the panel stays on and it does not happen. |
 | Brightness that goes up with every restart | With Night Shift on ([#41](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/41)). Seen and fixed on the G15 too, in one restart. |
 
@@ -39,6 +39,8 @@ If you had one of these, tell us in the issue how 0.3.2 does, whether it works o
 | Video encoding in command-line tools | A program that never touches Metal, such as `ffmpeg`, does not find our encoder and stops with error -12908 ([#35](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/35)). Such a program can load it with `DYLD_INSERT_LIBRARIES`. |
 | Core ML and Vision with two GPUs | They run on the NVIDIA GPU and wake it: Apple takes the first GPU that is not low-power. The file `/Library/GPUBundles/nvmtl-xe/ml-on-intel` keeps them on the Intel GPU, where they run slower. |
 | `simd_*` functions outside compute | In fragment and vertex shaders the width is the one Mesa chooses (8, 16 or 32), and the driver cannot promise 32. Not tested there. |
+| HEVC video that starts between two key pictures | The first pictures can be green instead of an error, up to the next key picture. H.264 is fixed in 0.3.3-beta.1 ([#66](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/66)). |
+| macOS 27 | Not supported. On 27.3 with an `46a6` laptop the desktop shows black bands and broken redraws ([#71](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/71)); the cause is not known. |
 | Camera RAW | Developing a 60 MP photo takes about 18 s on a 16 EU GPU, against 12 s on the CPU. |
 | Tiger Lake | On an IdeaPad 5 (`9a49`, [#2](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/2)) with 0.1.6, Geekbench 6 Metal crashed in Horizon Detection and full-screen animations lagged. No newer report. |
 

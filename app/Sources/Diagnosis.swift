@@ -14,8 +14,9 @@ private let gpuKnown: [String: (Level, Loc)] = [
     "a78b": (.recommended, Loc("testada todos os dias num Dell G15 5530, e um relato de uso em outro notebook", "in daily use on a Dell G15 5530, and a working report from another laptop")),
     "46a8": (.recommended, Loc("confirmada em três notebooks, o último relato na 0.3.0", "confirmed on three laptops, the latest report with 0.3.0")),
     "9a49": (.reported, Loc("quatro relatos de uso, os últimos na 0.3.1", "four working reports, the latest with 0.3.1")),
-    "46a6": (.reported, Loc("seis relatos de uso, o último na 0.3.1", "six working reports, the latest with 0.3.1")),
+    "46a6": (.reported, Loc("oito relatos de uso, os últimos na 0.3.2", "eight working reports, the latest with 0.3.2")),
     "a7a0": (.reported, Loc("três relatos de uso, o último na 0.3.0", "three working reports, the latest with 0.3.0")),
+    "a7a8": (.reported, Loc("dois relatos de uso, na 0.3.2", "two working reports, with 0.3.2")),
     "a7a1": (.reported, Loc("um relato de uso, na 0.3.1", "one working report, with 0.3.1")),
     "46a3": (.reported, Loc("um relato de uso, numa 0.2.2-beta.1 modificada", "one working report, with a modified 0.2.2-beta.1"))]
 private let cpuKnown: [(String, Level, Loc)] = [
@@ -23,6 +24,7 @@ private let cpuKnown: [(String, Level, Loc)] = [
     ("i9-13900H", .reported, Loc("há relato de uso", "reported by a user")), ("i7-12700F", .reported, Loc("há relato de uso", "reported by a user")),
     ("i5-1235U", .reported, Loc("há relato de uso", "reported by a user")), ("i7-1265U", .reported, Loc("há relato de uso", "reported by a user")),
     ("i5-12450H", .reported, Loc("há relato de uso", "reported by a user")), ("i5-12500H", .reported, Loc("há relato de uso", "reported by a user")),
+    ("i5-13420H", .reported, Loc("há relato de uso", "reported by a user")), ("i7-12700H", .reported, Loc("há relato de uso", "reported by a user")),
     ("i5-1335U", .reported, Loc("há relato de uso", "reported by a user")), ("358H", .reported, Loc("há relato de uso", "reported by a user"))]
 let knownArgs = ["xegfx", "-xegfx", "xeintelfb", "-xeintelfb", "-xefb", "hc", "-hc", "nv", "-nvrm", "-nvoff", "-nvkms", "amfi", "ctrsmt", "-wegnoegpu", "ipc_control_port_options"]
 

@@ -378,11 +378,9 @@
 "GC6 is on: getting ready" = "GC6 已开启：准备中";
 "GC6 is on: the NVIDIA GPU is awake" = "GC6 已开启：NVIDIA GPU 处于唤醒状态";
 "GPU clock in animations" = "动画期间的 GPU 频率";
-"GPU queue as before" = "GPU 队列沿用旧方式";
 "GitHub did not answer. Try again later." = "GitHub 无响应。请稍后重试。";
 "GitHub's answer was not as expected." = "GitHub 的返回内容不符合预期。";
 "Go back to %@…" = "回退到 %@…";
-"Goes back to the rule of 0.3.0: with heavy programs on the GPU, an ordinary one can wait 2 s. Only to compare." = "回到 0.3.0 的规则：GPU 跑重负载时，普通程序可能要等 2 秒。仅用于对照。";
 "Gradients without bands" = "渐变无色带";
 "Heavier for the GPU. Together with \"Less work in scaled resolutions\" it is lighter." = "GPU 负担更重。配合「减少缩放分辨率下的工作量」可减轻负担。";
 "HiDPI resolutions larger than the panel" = "大于面板尺寸的 HiDPI 分辨率";
@@ -400,9 +398,7 @@
 "It did not work: %@" = "操作失败：%@";
 "It failed:\n%@" = "失败：\n%@";
 "It stays in %@, only the administrator can read it, and it never leaves this Mac. Nothing else changes now." = "密钥保存在 %@，仅管理员可读，且永不离开本机。当前不做其他改动。";
-"Keeps 64 to 256 MB ready for new windows, by the Mac's memory. Without it, 64 MB. That memory is taken all the time." = "按整机内存大小，为新窗口预留 64–256 MB。不加则预留 64 MB。这部分内存会一直被占用。";
 "LP-E cores apart" = "分离 LP-E 核";
-"Larger memory reserve for the GPU" = "为 GPU 预留更多内存";
 "Last power cut not done: %@" = "上次断电未执行：%@";
 "Leave it up, as until 0.3.0" = "保持上电，与 0.3.0 及之前一致";
 "Lowest brightness" = "最低亮度";
@@ -420,7 +416,6 @@
 "NVIDIA GPU sleeps when unused (GC6)" = "NVIDIA GPU 空闲时睡眠（GC6）";
 "NVRM and NVRMFB are kept as a copy and ours take their place. This is a beta, tested on one laptop. It takes effect after a restart. Have a USB stick that starts this Mac." = "NVRM 与 NVRMFB 会备份保留，由我们的版本替换。这是仅在一台笔记本上测试过的 beta 版。重启后生效。请备好能启动这台 Mac 的 U 盘。";
 "Needs the two NullMoth kexts that come with XeGfx (Mux Switch tab). Tested on two laptops." = "需要 XeGfx 自带的那两个 NullMoth kext（见「Mux Switch」标签页）。已在两台笔记本上测试过。";
-"New pictures take their memory page by page again, as in 0.3.0. A little slower." = "新图像恢复 0.3.0 的逐页申请内存方式。稍慢一些。";
 "No EFI/OC with config.plist and OpenCore.efi here." = "这里没有包含 config.plist 和 OpenCore.efi 的 EFI/OC。";
 "No P and E kinds in the system" = "系统中不呈现 P/E 核类型";
 "No choice of cores" = "不指定核心类型";
@@ -450,7 +445,6 @@
 "Panel off" = "关闭面板";
 "Panel off and display in DC9, deeper" = "关闭面板并让显示进入更深的 DC9";
 "Performance" = "性能";
-"Picture memory as before" = "图像内存沿用旧方式";
 "Power cut put off %@ times: something was in use." = "断电被推迟了 %@ 次：有设备正在使用。";
 "Priority to heavy work" = "重负载优先";
 "Raise it: already the normal" = "拉高：本来就是默认行为";
@@ -546,7 +540,6 @@
 "Without an answer in %@ s, it goes back to the Intel GPU by itself." = "若 %@ 秒内没有响应，它会自动切回 Intel GPU。";
 "Without it only the backlight goes out in sleep and the panel stays on." = "没有它，睡眠时只关背光，面板仍然带电。";
 "Without it the display driver forbids sleep. It also logs each step of a sleep." = "没有它，显示驱动会阻止睡眠。它还会记录睡眠的每一步。";
-"Without the memory reserve, the larger one has no effect." = "不预留内存时，更大的预留档无效。";
 "Without the scaled resolutions' settings" = "不写缩放分辨率的设置";
 "Write to the stick %@?" = "要写入 U 盘 %@ 吗？";
 "XeGfx Setup will allow GC6 at the next start." = "XeGfx Setup 将在下次启动时允许 GC6。";
@@ -561,7 +554,8 @@
 "confirmed on three laptops, the latest report with 0.3.0" = "三台笔记本确认，最新报告基于 0.3.0";
 "for display 12 only" = "仅适用于 display 12";
 "for display 13 only" = "仅适用于 display 13";
-"six working reports, the latest with 0.3.1" = "六份成功报告，最近一份基于 0.3.1";
+"eight working reports, the latest with 0.3.2" = "八份成功报告，最近的基于 0.3.2";
+"two working reports, with 0.3.2" = "两份成功报告，基于 0.3.2";
 "in daily use" = "日常使用";
 "in daily use on a Dell G15 5530, and a working report from another laptop" = "在 Dell G15 5530 上日常使用，另有一台笔记本的成功报告";
 "in use now" = "当前生效";

@@ -1,7 +1,7 @@
 import Foundation
 import IOKit
 
-let appVersion = "0.3.2"
+let appVersion = "0.3.3-beta.1"
 /// English unless the user chose another one in the app. Portuguese is in the sources, beside the English; Chinese is in lang/zh-Hans.strings.
 let languages = [("en", "English"), ("pt", "Português"), ("zh", "简体中文")]
 var appLanguage: String { let s = UserDefaults.standard.string(forKey: "language"); return languages.first { $0.0 == s }?.0 ?? "en" }

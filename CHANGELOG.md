@@ -2,7 +2,7 @@
 
 Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the test laptop (Legion 5 15IAX10, Arrow Lake iGPU `8086:7D67`); "built" means it compiled and has not been run. Prereleases with a binary: v0.0.27, v0.0.35, v0.0.36, v0.0.38, v0.0.45, v0.0.46 and v0.0.47.
 
-## rodgod-rr 0.3.3 (in preparation)
+## rodgod-rr 0.3.3 (not released yet; 0.3.3-beta.1 is a pre-release of it)
 
 Tested so far on one laptop (the G15, display 12) and in the simulated machines, with the data people sent. What is new is on by default; each has its switch.
 
@@ -10,8 +10,9 @@ Tested so far on one laptop (the G15, display 12) and in the simulated machines,
   The driver asked the laptop panel's channel (AUX A) for the display's name, and nobody answers there. It now uses the channel of the port the picture leaves by; the owner of that NUC found the same independently and read the name and the refresh rates that way.
   And a monitor that is switched off and on again no longer has to stay black until a restart: the driver looks every two seconds, and when the monitor is back without its link it trains the link again, as Linux does. The log says `monitor:` each time. `xeintelfbext=0` leaves all of this out.
   A USB-C monitor whose cable has to be negotiated again from the start may still stay black: that is not done by this driver.
-- **A built-in screen that stays black after it was off** ([#60](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/60), a ThinkBook 14 G6; 0.3.2 did not fix it). Likely causes only, not yet confirmed there. Three things still differed from Linux: a panel that comes back on another entry of its table of rates gets the old one back,
-  rate and lanes go in one message, and the second try sets the link up from what the panel says it can do, with training pattern 4 where it has it.
+- **A built-in screen that stays black after it was off** ([#60](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/60), a ThinkBook 14 G6; 0.3.2 did not fix it). Likely causes only, not yet confirmed there. What still differed from Linux is now done as it does: a panel that comes back on another entry of its table of rates gets the old one back;
+  rate and lanes go in one message; the second try sets the link up from what the panel says it can do, with training pattern 4 where it has it, says who the source is (Intel's number, which some panels look at) and arms the lanes of the port again.
+  A third try, 0.5 s later, gives the panel back what it had been told while the picture was on. None of the later tries runs on a panel that trains at the first, and the log names every value that came back different (`why: panel's own`).
 - **A GPU that stayed dead after a sleep that cut its power (S3)** ([#64](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/64), an XPS 13 9320, `a7a0`; [#44](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/44) had the same signs). Not yet confirmed on that laptop.
   When the GPU does not finish its work within five seconds before a sleep, the driver leaves it on. S3 cuts its power all the same, and the way up did nothing, as nobody had taken the GPU down: its interrupts stayed off, so no reset could bring it back until a restart.
   Now new work waits while the Mac sleeps, and on the way up the driver looks whether the GPU still has what it was set up with. If not, it sets it up again and resets it, with the work in place and no app blamed.
@@ -20,12 +21,23 @@ Tested so far on one laptop (the G15, display 12) and in the simulated machines,
   Tested outside the kernel (`tools/tests/test_xg_pm_down.sh`). `sudo sysctl debug.xegfx_pm_test=4` does to the GPU what S3 does, while the Mac is awake.
 - **A recorder for a Mac that freezes without a panic report** ([#23](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/23)), off unless you set `xegfxbox=1` or `2`. Ten times a second it notes what the driver, the GPU and the processor's sleep states are doing, and a small program writes that to the disk every second.
   With `2` the kernel also panics on purpose when that program has not come for a minute, so a frozen Mac whose kernel still runs leaves a report. It does not prevent a freeze, and it does not assume that the driver is the cause. How to use it is in `docs/INSTALL.md`.
+- **Green or mixed-up video when two videos play in one app** ([#66](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/66), Apple Music's moving covers). Found and fixed by iqsanfm, who sent the patch; thank you. The H.264 and HEVC decoders kept what they read from the stream in memory that all videos of a process shared. Two H.264 videos at once gave wrong pictures in 18 of 60 tries, and now in none.
+  And an H.264 video that starts between two key pictures now reports an error, as Apple's decoder does, instead of handing over green pictures. HEVC still does not (see [KNOWN-ISSUES](KNOWN-ISSUES.md)).
+- **A shader that only names a function nobody supplies is no longer refused** ([#71](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/71), reported on macOS 27). The call stood on a branch that the app's own constants turn off. macOS 27 itself is still not supported.
 - **The brightness that rose with each restart** ([#41](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/41)): the fix in 0.3.2 is confirmed by its reporter.
+- **Chrome and Electron apps at 4K** ([#63](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/63)). They waited for the GPU at every piece of a page; now WindowServer waits for the piece, as it does for windows. The pieces are kept in tiles, which the GPU draws in about half the time and reads two to four times as fast when they move.
+  Scrolling is what got better. Making a large window fill a 4K screen and back still runs at 42 to 54 frames per second on the G15. Each part has its bit in the second number of `xe-live`.
+- **Full screen shows the new page, not the old one stretched**, in Chrome, Electron and Safari: macOS fades between two pictures of the window, and the second was taken before the page had its new size. In our test with Electron, 0 of 24 go wrong now.
+- **Clearing and drawing into an app's own surface** ([#70](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/70)). `mtlbench` on the G15 at 2560x1600: clear from 3.4 ms to 0.6 or 0.7, draw from 3.7 to 2.3, blit from 1.8 to 1.7. In real apps the gain is smaller: about 7% less GPU time in one scene of an Electron app. Not measured on other GPUs.
+- **Windows and layers that WindowServer reads at another size** are read from tiles where the linear read is slow (4K above all).
 - **Compute on display 12 graphics gets only the parameters it uses** (Mesa). Each thread was given up to 20 registers for about 20 useful bytes. Filling memory from a Vulkan app goes from 5 to 15 GB/s on the G15 (Novabench's two transfer tests).
 - **Up to 75 Hz, the screen's queue is emptied when it stays full.** One late frame used to leave it full, and everything on the screen came one frame later from then on: 33 ms from drawing to the panel at 60 Hz, now 17. `xegfxdrain=0` leaves it out.
 - **Safari no longer waits for the GPU at each piece of a page**; WindowServer waits instead, as it already does for windows. An update of eight pieces takes 15 ms instead of 25 in our test, with 0 wrong of 3,420. Pages scrolled by hand were not measured. `echo "1 2147483648" | sudo tee /Library/GPUBundles/nvmtl-xe/xe-live` turns it off.
 - **Chrome and Electron apps keep their compiled shaders** from one start to the next, until the Mac restarts. In a page with 20 new effects, 6 to 9 late frames became 1 or 2.
 - **macOS is told the right time of the vblank after the panel rested**, and the real length of a frame. Apps wake at the right moment (0.65 ms after the frame, instead of anywhere from 0.6 to 15.6), but no smoother picture was seen on the G15. `xeintelfbvblrest=0` and `xeintelfbvblclock=0` leave them out.
+- **An `xe-live` file from 0.3.1 keeps its meaning.** The installer leaves that file alone, and three of its bits now belong to new choices: who came from 0.3.1 would have had them off.
+- **Twelve boot-args are gone**: `-xegfxnoaging`, `-xegfxnovmstretch`, `-xegfxnovmkpages`, `-xegfxnoholdblock`, `-xegfxvmguard`, `-xegfxnovmguard`, `-xegfxfixedpool`, `-xeintelfbnoedid`, `-xeintelfbnovbl`, `xeintelfbvram`, `-nvaccelnoheadless` and `xegfxagdc_bgra`.
+  Nobody used them in an issue, and the defaults are the same. Left in the EFI they do nothing. For a comparison, `debug.xegfx_aging`, `debug.xegfx_vm_stretch` and the like still change them while the Mac runs.
 
 ## rodgod-rr 0.3.2 (Dell G15 5530, `8086:a78b`, macOS 26.7.5)
 
