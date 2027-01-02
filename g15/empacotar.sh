@@ -10,6 +10,8 @@ P=$XB/pacotes/$(date +%Y%m%d-%H%M%S); G=/Library/GPUBundles/nvmtl-xe
 velho() { local b=$1 f; shift; f=$(find "$@" -type f \( -name '*.m' -o -name '*.c' -o -name '*.cpp' -o -name '*.h' -o -name '*.mm' -o -name '*.rs' -o -name 'Cargo.*' \) -newer "$b" 2>/dev/null | head -1)
   [ -z "$f" ] || { echo "compile de novo: $(basename "$b") e mais velho que ${f#$R/}"; [ -n "${VELHO:-}" ] || exit 1; }; }
 velho "${XEGFX_OUT:-$XB/out}/plugin/NVMTLDriver" "$R/plugin"
+# o plugin de diagnostico le pedidos e escreve em /tmp: so o de entrega vai no pacote (02/01 quase saiu um). DEV=1 aceita
+grep -aq 'NVMTL_FLAVOR=release' "${XEGFX_OUT:-$XB/out}/plugin/NVMTLDriver" || { echo "o plugin nao e o de entrega: RELEASE=1 bash build/build_plugin.sh"; [ -n "${DEV:-}" ] || exit 1; }
 # o tradutor tambem: o pacote de 31/12 saiu com um de 28/12 (copia-pixel dava 15 de 22). So src conta: os testes nao entram nele
 velho "${XEGFX_OUT:-$XB/out}/xlate/libnvmtl_translate.dylib" "$R/translator/translator/src" "$R/translator/wrapper"
 [ -n "${XEGFX_KEXTS:-}" ] || { velho "$R/out/XeGfx.kext/Contents/MacOS/XeGfx" "$R/shim/src" "$R/shim/include"
