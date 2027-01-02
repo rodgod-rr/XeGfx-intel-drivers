@@ -36,6 +36,7 @@
 #include "xg_pgstat.h"
 #include "xg_aging.h"
 #include "xg_wait.h"
+#include "xg_hdmi_boot_poll.h"
 
 /* the FreeBSD side cannot see XNU's headers, so the wait flags it uses are checked here */
 static_assert(XG_THREAD_UNINT == THREAD_UNINT && XG_THREAD_ABORTSAFE == THREAD_ABORTSAFE, "XG_THREAD_* flags");
@@ -899,7 +900,36 @@ xg_boot_wait_fb_open(void)
 	bool open = false;
 
 	OSSafeReleaseNULL(m);
-	for (int i = 0; fb && !open && i < XG_FB_OPEN_WAIT_S * 10; i++) {
+	unsigned hdmi=0, hdmiBoot=0;
+	const bool fastHdmi = PE_parse_boot_argn("xeintelfbhdmi",&hdmi,sizeof hdmi) &&
+	    PE_parse_boot_argn("xeintelfbhdmiboot",&hdmiBoot,sizeof hdmiBoot) &&
+	    XgHdmiBootPoll::enabled(hdmi,hdmiBoot);
+	int slowStart=0;
+	if (fb && fastHdmi) {
+		unsigned dual=0,nvaccel=0;
+		PE_parse_boot_argn("xegfxdual",&dual,sizeof dual);
+		PE_parse_boot_argn("nvaccel",&nvaccel,sizeof nvaccel);
+		const unsigned fastWindow=XgHdmiBootPoll::window(dual,nvaccel);
+		// The first WindowServer's AGDC request can arrive within 20 ms
+		// of open; the old 100 ms poll can miss this window. Keep the
+		// same IOFBUIScale receipt and the same gated arm; only shorten
+		// the sleep for the first 15 seconds, with a normal fallback.
+		// NullMoth can hold the IOKit registry busy until its headless
+		// accelerator finishes; an explicit dual-GPU boot gets 90 s.
+		// The open receipt and all later display gates stay identical.
+		const unsigned start=xg_uptime_ms();
+		unsigned polls=0;
+		while (!open && XgHdmiBootPoll::fast(start,xg_uptime_ms(),fastWindow)) {
+			OSObject *p=fb->copyProperty("IOFBUIScale");
+			open=p!=nullptr;
+			OSSafeReleaseNULL(p);
+			++polls;
+			if (!open) IOSleep(XgHdmiBootPoll::FastSleepMs);
+		}
+		IOLog("XeGfx: HDMI fast open receipt=%d elapsed=%u ms polls=%u window=%u dual=%u nvaccel=%u\n",open,xg_uptime_ms()-start,polls,fastWindow,dual,nvaccel);
+		if (!open) slowStart=XgHdmiBootPoll::slowPollsUsed(fastWindow);
+	}
+	for (int i = slowStart; fb && !open && i < XG_FB_OPEN_WAIT_S * 10; i++) {
 		if (i == 600)
 			IOLog("XeGfx: boot: nobody has opened the framebuffer in 60 s: still waiting\n");
 		OSObject *p = fb->copyProperty("IOFBUIScale");

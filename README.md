@@ -128,6 +128,7 @@ Do not run `spindump` or `stackshot` while the driver is loaded: they have panic
 | `xegfxmux=1` | **beta, needs more testing:** moves the built-in panel of a laptop with a display mux to the NVIDIA GPU and back while macOS runs (off by default; tested on one laptop; `xegfx-mux nvidia`, `intel`, `status`, see [INSTALL](docs/INSTALL.md); needs the two NullMoth kexts that come in the zip, `instalar.sh mux`, and `nvfbmuxpanel=1 nvrmmux=1 nvrmacpibl=1`) |
 | `xegfxboost=0` | turns off a step that is on by default since 0.3.1 (up to 0.3.0 it needs `xegfxboost=1`): the GPU's minimum clock goes up while the desktop's frames are late, and down 200 ms after the last one. Smoother window animations; a load late for more than 10 s, such as a video, does not keep it up |
 | `xegfxpm=0` | does not take the GPU down before a sleep and bring it up after it, as versions up to 0.3.0 did unless `xegfxpm=1` was set. `2` also puts its PCI function in D3 |
+| `xeintelfbhdmi=1` | **experimental, Dell Inspiron 5510 board only:** requires `xegfxboot=1 -xegfxnoflip xegfxpm=0` explicitly, no active mux or `-xefbsleep`; default off. Activation is explicit; display sleep takes HDMI offline until a restart. The verified Dell boot recipe also requires `xeintelfbhdmiboot=1` with a supported sink connected at boot for early preparation and binding; activate stage 3 explicitly. Manual-only setup is not validated on this tree. Hotplug/audio, resume, and other boards are outside this draft. |
 | `xeintelfbhidpi=1` | HiDPI modes, off by default: sharper, but heavy for small GPUs |
 | `xegfxagdc_fbcapex=0` | colour profile, Night Shift and gamma back on the GPU; try it if colours look wrong |
 | `xegfxvideo=0` | turns off the Intel video decoders and encoders |
@@ -204,8 +205,38 @@ metal2vulkan, Intel GuC/HuC firmware.
 Free, with the source code included. It cannot be sold or used commercially.
 
 - Own code: BSD 2-Clause ([LICENSE](LICENSE)).
-- Metal plugin, accelerator and AGDC kexts: **PolyForm Noncommercial 1.0.0** (NullMoth), so the driver as a whole cannot be used commercially.
+- Metal plugin, accelerator and AGDC kexts: **PolyForm Noncommercial 1.0.0** (NullMoth), so the driver as a whole cannot be used commercially. The file-specific exception `kexts/XeGfxIntelFB/xefb_hdmi_native.h` retains the same license and notice.
 - `translator/`: LGPL-3.0-or-later, from metal2vulkan.
 - Mesa, libdrm, drm-kmod, LinuxKPI: their own licenses. Intel firmware: Intel's redistribution license.
 
 Folder by folder in [NOTICE](NOTICE).
+
+
+### Experimental Dell HDMI activation
+
+For the physically verified Dell recipe, add `xeintelfbhdmiboot=1` to the
+required opt-in boot arguments above and boot with a supported sink connected.
+Check `sysctl debug.xeaccel_hdmi_stage debug.xefb_hdmi_prepare_progress`;
+when early preparation and binding have reached stage 2, explicitly request
+stage 3 once AGDC and WindowServer clients are ready. A manual-only
+1/2/3 sequence has not been validated on this tree.
+
+For experimental manual setup issue `sudo sysctl -w debug.xeaccel_hdmi_stage=1`; it can
+return busy while the asynchronous framebuffer preparation is in progress.
+Repeat step 1 only when preparation completed. Then issue
+`sudo sysctl -w debug.xeaccel_hdmi_stage=2` to bind, and
+`sudo sysctl -w debug.xeaccel_hdmi_stage=3` when the real AGDC and
+WindowServer clients are present. In early-boot mode stages 1 and 2 may
+already be complete; do not repeat a completed stage. Stage 0 explicitly
+stops this boot's HDMI session. Do not bypass refused gates or restart
+WindowServer to force activation.
+
+On the original isolated tree, plugging HDMI before stage 1 caused an IRQ
+storm that persisted after unplugging. On the final physically tested DRAIN
+revision (`ddcea078`), a good boot reported
+`XeFBHDMIEarlyIRQ = guard=1 imr=3c853f07->3c873f07 iir=00000000->00000000`.
+The boot without HDMI opt-in and display sleep were also tested. Extended
+1080p/720p, unplug/replug and active-HDMI restart were verified; display
+sleep leaves HDMI offline while the panel recovers. Mirroring can show an
+intermittently disappearing cursor (known issue). HDMI audio, full hotplug,
+resume and physical X-tile validation are not claimed by this draft.

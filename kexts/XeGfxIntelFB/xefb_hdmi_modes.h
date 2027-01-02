@@ -3,8 +3,10 @@
 // Reference attribution and retained notices: licenses/XeGfx-HDMI-references.txt.
 #pragma once
 #include <stdint.h>
+#include <stddef.h>
 #include "xefb_hdmi_timing.h"
 namespace XeModes {
+constexpr unsigned TransportBytes=512, ReceiptBytes=2*TransportBytes+128;
 inline bool checksum(const uint8_t *p){unsigned sum=0;for(unsigned i=0;i<128;++i)sum+=p[i];return (sum&255)==0;}
 // n is the available contiguous byte count, not the advertised total.
 // The two-block DDC probe deliberately returns a checked prefix when the
@@ -113,14 +115,14 @@ inline unsigned preferredMode(const uint8_t *p,unsigned n,uint64_t mask){
  return best?best:1;
 }
 inline int hex(char c){return c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:-1;}
-inline bool decode(const char *s,uint8_t *out,unsigned &n) {
+template<size_t Capacity> inline bool decode(const char *s,uint8_t (&out)[Capacity],unsigned &n) {
     n=0;if(!s)return false;
     const char pref[]="HDMI-V1 status=0 pin=2 bytes=";
     for(unsigned i=0;i<sizeof(pref)-1;++i)if(s[i]!=pref[i])return false;
     s+=sizeof(pref)-1;
     unsigned size=0;
     for(unsigned i=0;i<3;++i){if(s[i]<'0'||s[i]>'9')return false;size=size*10+unsigned(s[i]-'0');}
-    if(size!=128&&size!=256)return false;
+    if(!size||size%128||size>TransportBytes||size>Capacity)return false;
     s+=3;const char sep[]=" edid=";for(unsigned i=0;i<sizeof(sep)-1;++i)if(s[i]!=sep[i])return false;
     s+=sizeof(sep)-1;
     for(unsigned i=0;i<size;++i){
@@ -177,5 +179,5 @@ inline bool rgbQuantRangeSelectable(const uint8_t *p,unsigned n){
   return false;
  });
 }
-inline bool accepts(const char *s){uint8_t b[256];unsigned n;return decode(s,b,n)&&supports(b,n);}
+inline bool accepts(const char *s){uint8_t b[TransportBytes];unsigned n;return decode(s,b,n)&&supports(b,n);}
 }

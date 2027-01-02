@@ -15,6 +15,7 @@
 #include <mach/kmod.h>
 extern "C" kern_return_t _start(kmod_info_t *ki, void *d); extern "C" kern_return_t _stop(kmod_info_t *ki, void *d);
 #ifdef NMX_XEGFX
+#include "../XeGfxIntelFB/xefb_hdmi_consumer.h"
 // the same AGDC for the Intel GPU over XeGfx (branch xe): IOPresentment pairs a framebuffer with its display pipe only
 // through an AGDC service on the GPU, so without one WindowServer finds no pipe for the boot framebuffer (N-249).
 // Own class, bundle and sysctl names, because NVRMAGDC loads on the same machine.
@@ -129,6 +130,17 @@ static char   gAgdcFBMap[kAgdcFBMapBytes] = "never scanned";
 static int    gAgdcMaxFBOut = 0;
 static int    gAgdcK5Asked = 0, gAgdcK5LinkMask = 0, gAgdcK5CapsMask = 0;
 static int    gAgdcK5LastRefusedIdx = -1;
+#ifdef NMX_XEGFX
+// Only the opt-in profile extends the native table. Its slot references
+// are serialized across the 0x980 and K5 replies and retained for each reply.
+static IOLock *gHdmiTableLock=nullptr;
+struct HdmiTableGuard {
+    IOLock *lock=gHdmiTableLock;
+    HdmiTableGuard(){if(lock)IOLockLock(lock);}
+    void unlock(){if(lock){IOLockUnlock(lock);lock=nullptr;}}
+    ~HdmiTableGuard(){unlock();}
+};
+#endif
 
 class NVDADeviceControl : public AppleGraphicsDeviceControl {
     OSDeclareDefaultStructors(NVDADeviceControl)
@@ -253,6 +265,9 @@ IOReturn NVDADeviceControl::vendor_doDeviceAttribute(unsigned int cmd, unsigned 
     }
     if (cmd == 0x980) {
         if (!out || !outSize || *outSize != sizeof(NVAGDCGPUCapability)) return kIOReturnBadArgument;
+#ifdef NMX_XEGFX
+        HdmiTableGuard guard;
+#endif
         nvdaAgdcRescanForReply(fPci);   // a framebuffer that started after boot has to be in this reply
         NVAGDCGPUCapability *c = (NVAGDCGPUCapability *)out; bzero(c, sizeof *c);
         unsigned n = gAgdcNFB;
@@ -266,6 +281,17 @@ IOReturn NVDADeviceControl::vendor_doDeviceAttribute(unsigned int cmd, unsigned 
             c->maxFramebuffers = n; c->pciDevice = fPci;
         }
         gAgdcMaxFBOut = (int)c->maxFramebuffers;
+#ifdef NMX_XEGFX
+        IOService *external=nullptr;
+        if(gHdmiTableLock&&c->maxFramebuffers==2&&c->framebuffer[0]==fFB&&
+           XeHdmiConsumer::sameGroup(fFB,c->framebuffer[1],fPci)) {
+            external=c->framebuffer[1];external->retain();
+        }
+        guard.unlock();
+        // Receipt describes our actual answer, never a fabricated accelerator ID.
+        // Parent verifies the still-published child under its own power lock.
+        if(external){(void)XeHdmiConsumer::call(fFB,"xgHDMIReportAGDC",external);external->release();}
+#endif
         return kIOReturnSuccess;
     }
     if (cmd == 0x2001 && gAgdcClientAck) {
@@ -277,6 +303,9 @@ IOReturn NVDADeviceControl::vendor_doDeviceAttribute(unsigned int cmd, unsigned 
     if (cmd == NVK5_CMD_FBCAPEX && xegfxFbcapexAnswer(in, inSize, out, outSize)) return kIOReturnSuccess;
 #endif
     if (gAgdcK5 && (cmd == NVK5_CMD_LINKCONFIG || cmd == NVK5_CMD_FBCAPEX)) {
+#ifdef NMX_XEGFX
+        HdmiTableGuard guard;
+#endif
         IOReturn k5 = nvdaK5Answer(fFB, cmd, in, inSize, out, outSize);
         if (k5 != kIOReturnUnsupported) return k5;
     }
@@ -294,7 +323,12 @@ static void nvdaAgdcDropTable(void)
     for (unsigned i = 0; i < kAgdcMaxFB; i++) { IOService *f = gAgdcFB[i]; gAgdcFB[i] = nullptr; if (f) f->release(); }
     if (n) snprintf(gAgdcFBMap, sizeof gAgdcFBMap, "released (the last table had %u slot(s))", n);
 }
-static void nvdaAgdcDropFB(void) { if (gAgdcFBRef) { gAgdcFBRef->release(); gAgdcFBRef = nullptr; } nvdaAgdcDropTable(); }
+static void nvdaAgdcDropFB(void) {
+#ifdef NMX_XEGFX
+    HdmiTableGuard guard;
+#endif
+    if (gAgdcFBRef) { gAgdcFBRef->release(); gAgdcFBRef = nullptr; } nvdaAgdcDropTable();
+}
 static void nvdaAgdcTargets(IOService **pci, IOService **fb)
 {
     *pci = nullptr; *fb = nullptr;
@@ -335,6 +369,13 @@ static void nvdaAgdcScan(IOService *pci)
         f->retain(); tab[ix] = f;
     }
     it->release();
+#ifdef NMX_XEGFX
+    // The native child is not a subclass of the panel class. Accept it
+    // only via the actual panel's retained prepared-child query, never a
+    // second broad class sweep or a property standing in for identity.
+    if(gHdmiTableLock&&tab[0]&&tab[0]==gAgdcFBRef&&!tab[1]&&!tab[2]&&!tab[3])
+        tab[1]=XeHdmiConsumer::get(tab[0],pci);
+#endif
     unsigned n = 0; while (n < kAgdcMaxFB && tab[n]) n++;
     for (unsigned i = n; i < kAgdcMaxFB; i++) if (tab[i]) {
         hole++; SCANLOG("slot %u (id %#llx) sits beyond a hole at slot %u: left out", i, (unsigned long long)tab[i]->getRegistryEntryID(), n);
@@ -361,7 +402,11 @@ static void nvdaAgdcWorkBody(void)
     if (gAgdcWant == 1 && !gAgdc) {
         IOService *pci = nullptr, *fb = nullptr; nvdaAgdcTargets(&pci, &fb);
         if (!pci || !fb) { gAgdcState = -1; FBLOG("AGDC: no PCI device or no framebuffer yet (pci %p fb %p)", pci, fb); return; }
+#ifdef NMX_XEGFX
+        { HdmiTableGuard guard;nvdaAgdcScan(pci); }
+#else
         nvdaAgdcScan(pci);
+#endif
         NVDADeviceControl *d = OSTypeAlloc(NVDADeviceControl);
         if (!d) { gAgdcState = -2; FBLOG("AGDC: alloc failed"); nvdaAgdcDropFB(); return; }
         if (!d->init(nullptr)) { gAgdcState = -3; FBLOG("AGDC: init failed"); d->release(); nvdaAgdcDropFB(); return; }
@@ -467,6 +512,8 @@ bool NVDAGDCLoader::start(IOService *provider)
 #endif
     if (!IOService::start(provider)) return false;
 #ifdef NMX_XEGFX
+    { int hdmi=0;if(PE_parse_boot_argn("xeintelfbhdmi",&hdmi,sizeof hdmi)&&hdmi==1&&!gHdmiTableLock)
+        gHdmiTableLock=IOLockAlloc(); }
     { int v = 0; if (PE_parse_boot_argn("xegfxagdc_bgra", &v, sizeof v)) nvk5_bgra = v != 0; }
     { int v = 0; if (PE_parse_boot_argn("xegfxagdc_scaled", &v, sizeof v)) gAgdcScaled = v != 0; }
     { int v = 0; if (PE_parse_boot_argn("xegfxagdc_fbcapex", &v, sizeof v)) gAgdcFbcapex = v & 7; }   // <wtl> 0: off </wtl>

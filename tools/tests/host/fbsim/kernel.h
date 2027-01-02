@@ -85,6 +85,7 @@ inline void unlockIt(SimLock *l) {
 }
 inline IOLock *IOLockAlloc() { auto *l = new SimLock; l->id = ++locks().ids; return l; }
 inline IOSimpleLock *IOSimpleLockAlloc() { auto *l = IOLockAlloc(); l->spin = true; return l; }
+inline void IOSimpleLockFree(IOSimpleLock *l) { if (l->held) fault("a held simple lock is freed"); delete l; }
 inline void IOLockFree(IOLock *l) { if (l->held) fault("a held lock is freed"); delete l; }
 inline void IOLockLock(IOLock *l) { mayBlock("IOLockLock"); lockIt(l); }
 inline void IOLockUnlock(IOLock *l) { unlockIt(l); }
@@ -138,6 +139,8 @@ class OSObject {
 public:
     int refs = 1;
     virtual ~OSObject() {}
+    virtual void free() {}
+    virtual bool init() { return true; }
     virtual const char *cls() const { return "OSObject"; }
     void retain() { refs++; }
     void release() { if (--refs == 0) delete this; }
@@ -176,6 +179,7 @@ public:
     uint64_t n = 0;
     static OSNumber *withNumber(unsigned long long v, unsigned) { auto *o = new OSNumber; o->n = v; return o; }
     uint32_t unsigned32BitValue() const { return (uint32_t)n; }
+    uint64_t unsigned64BitValue() const { return n; }
 };
 class OSDictionary : public OSObject {
 public:
@@ -201,6 +205,7 @@ public:
     static IORegistryEntry *options() { static IORegistryEntry o; return &o; }
     static IORegistryEntry *fromPath(const char *, const IORegistryPlane *) { options()->retain(); return options(); }
     static const IORegistryPlane *getPlane(const char *) { return nullptr; }      // no ACPI tree: no display mux here
+    void removeProperty(const char *k) { auto i=props.m.find(k); if(i!=props.m.end()){i->second->release();props.m.erase(i);} }
     OSObject *getProperty(const char *k) const { return props.getObject(k); }
     OSObject *copyProperty(const char *k) const { auto *o = props.getObject(k); if (o) o->retain(); return o; }
     bool setProperty(const char *k, OSObject *o) { mayBlock("setProperty"); return props.setObject(k, o); }
@@ -222,6 +227,23 @@ class IOService : public IORegistryEntry {
 public:
     IOService *provider = nullptr;
     IOService *getProvider() const { return provider; }
+    // HDMI is not modelled by this panel simulator. Fail if a scenario accidentally reaches it.
+    virtual bool start(IOService *) { fault("unmodelled IOService start"); return false; }
+    virtual void stop(IOService *) { fault("unmodelled IOService stop"); }
+    bool attach(IOService *) { fault("unmodelled HDMI attach"); return false; }
+    void detach(IOService *) { fault("unmodelled HDMI detach"); }
+    bool terminate(unsigned = 0) { fault("unmodelled HDMI terminate"); return false; }
+    bool isInactive() const { return false; }
+    void registerService() { fault("unmodelled HDMI registration"); }
+    void PMinit() { fault("unmodelled HDMI PMinit"); }
+    void PMstop() { fault("unmodelled HDMI PMstop"); }
+    void joinPMtree(IOService *) { fault("unmodelled HDMI PM tree"); }
+    void changePowerStateTo(unsigned long) { fault("unmodelled HDMI power transition"); }
+    unsigned long getPowerState() const { return 0; }
+    virtual IOReturn setPowerState(unsigned long, IOService *) { fault("unmodelled HDMI power state"); return kIOReturnUnsupported; }
+    virtual IOReturn registerPowerDriver(IOService *, struct IOPMPowerState *, unsigned long) { fault("unmodelled HDMI PM driver"); return kIOReturnUnsupported; }
+    void setName(const char *) { fault("unmodelled HDMI naming"); }
+    uint64_t getRegistryEntryID() const { return 0; }
     std::vector<OSObject *> clients;
     OSIterator *getClientIterator() const { auto *i = new OSIterator; i->v = clients; return i; }
     virtual IOReturn callPlatformFunction(const OSSymbol *, bool, void *, void *, void *, void *) { return kIOReturnUnsupported; }
@@ -274,6 +296,7 @@ public:
     static IOBufferMemoryDescriptor *inTaskWithPhysicalMask(int, unsigned, uint64_t bytes, uint64_t) { mayBlock("an allocation"); auto *b = new IOBufferMemoryDescriptor; b->f = physNew(bytes); b->n = bytes; return b; }
     IOReturn prepare() { return kIOReturnSuccess; }
     IOReturn complete() { return kIOReturnSuccess; }
+    void *getBytesNoCopy() { return physPtr(f); }
     uint64_t getLength() const { return n; }
     addr64_t getPhysicalSegment(uint64_t off, IOByteCount *len, unsigned) { if (len) *len = n - off; return f->pa + off; }
     IOMemoryMap *createMappingInTask(int, uint64_t, unsigned) { auto *m = new IOMemoryMap; m->p = physPtr(f); m->n = n; return m; }
@@ -284,6 +307,7 @@ enum { kIOPCIConfigDeviceID = 2, kIOPCIConfigBaseAddress0 = 0x10, kPCIPMCSPowerS
 class IOPCIDevice : public IOService {
 public:
     uint16_t dev = 0; uint8_t *bar = nullptr; int d3 = 0;
+    uint8_t configRead8(int) { return 0; }
     uint16_t configRead16(int r) { return r == kIOPCIConfigDeviceID ? dev : 0; }
     uint32_t configRead32(int) { return 0; }                                       // no OpRegion: the reports so far had no table either
     IOMemoryMap *mapDeviceMemoryWithRegister(int) { auto *m = new IOMemoryMap; m->p = bar; m->n = 16u << 20; return m; }
@@ -292,7 +316,7 @@ public:
 
 // --- boot-args, sysctls ---
 template <class T> static bool PE_parse_boot_argn(const char *n, T *v, size_t) { auto i = sim().args.find(n); if (i == sim().args.end()) return false; *v = (T)i->second; return true; }
-struct sysctl_oid; struct sysctl_req { int *newptr = nullptr; std::string *out = nullptr; int *oldInt = nullptr; };
+struct sysctl_oid; struct sysctl_req { int *newptr = nullptr; size_t newlen = sizeof(int); std::string *out = nullptr; int *oldInt = nullptr; };
 struct sysctl_oid { const char *name; int *ptr; int (*fn)(sysctl_oid *, void *, int, sysctl_req *); };
 #define OID_AUTO 0
 #define CTLFLAG_RD 0
@@ -323,7 +347,7 @@ typedef int kern_return_t; struct kmod_info_t {};
 
 // --- IOGraphics and Apple's boot framebuffer ---
 typedef void (*IOFBInterruptProc)(OSObject *, void *);
-typedef struct IOPMPowerState { unsigned long version, capabilityFlags, outputPowerCharacter, inputPowerRequirement; } IOPMPowerState;
+typedef struct IOPMPowerState { unsigned long version, capabilityFlags, outputPowerCharacter, inputPowerRequirement; unsigned long remaining[8]; } IOPMPowerState;
 #ifndef kIOPMAckImplied
 #define kIOPMAckImplied 0
 #endif
@@ -333,14 +357,40 @@ typedef struct IOPMPowerState { unsigned long version, capabilityFlags, outputPo
 #ifndef kIOPMDeviceUsable
 #define kIOPMDeviceUsable 0x8000
 #endif
-enum { kIOWSAA_Sleep_ = 4 };
-class IONDRVFramebuffer : public IOService {
+enum { kIOWSAA_Sleep_ = 4, kIOPMPowerStateVersion1 = 1, kIODDCBlockTypeEDID = 0, kIOFBNotifyWillPowerOff = 7, kIOFBNotifyDidPowerOn = 8 };
+class IOUserClient;
+class IOTimerEventSource;
+class IOWorkLoop : public OSObject {
+public:
+    IOReturn addEventSource(IOTimerEventSource *) { fault("unmodelled HDMI timer"); return kIOReturnUnsupported; }
+    void removeEventSource(IOTimerEventSource *) { fault("unmodelled HDMI timer"); }
+};
+class IOTimerEventSource : public OSObject {
+public:
+    static IOTimerEventSource *timerEventSource(OSObject *, void (*)(OSObject *, IOTimerEventSource *)) { fault("unmodelled HDMI timer"); return nullptr; }
+    void setTimeoutUS(unsigned) { fault("unmodelled HDMI timer"); }
+    void cancelTimeout() { fault("unmodelled HDMI timer"); }
+};
+class IOFramebuffer : public IOService {
 public:
     IODeviceMemory *gop = nullptr; IOPixelInformation pix {}; unsigned long pmState = 2; int acks = 0;
     virtual IOService *probe(IOService *, SInt32 *) { return this; }
+    virtual IOReturn newUserClient(task_t, void *, UInt32, IOUserClient **) { fault("unmodelled HDMI client"); return kIOReturnUnsupported; }
+    virtual IOReturn enableController() { fault("unmodelled HDMI controller"); return kIOReturnUnsupported; }
+    virtual bool isConsoleDevice() { return false; }
+    virtual const char *getPixelFormats() { return nullptr; }
+    virtual UInt64 getPixelFormatsForDisplayMode(IODisplayModeID, IOIndex) { return 0; }
+    virtual IOReturn getStartupDisplayMode(IODisplayModeID *, IOIndex *) { return kIOReturnUnsupported; }
+    virtual IOItemCount getConnectionCount() { return 1; }
+    virtual IOReturn setGammaTable(UInt32, UInt32, UInt32, void *) { return kIOReturnUnsupported; }
+    virtual IOReturn setGammaTable(UInt32, UInt32, UInt32, void *, bool) { return kIOReturnUnsupported; }
+    virtual IOReturn setCLUTWithEntries(IOColorEntry *, UInt32, UInt32, IOOptionBits) { return kIOReturnUnsupported; }
+    virtual IOReturn setApertureEnable(IOPixelAperture, IOOptionBits) { return kIOReturnUnsupported; }
+    void handleEvent(unsigned) { fault("unmodelled HDMI notification"); }
+    IOWorkLoop *getWorkLoop() { fault("unmodelled HDMI workloop"); return nullptr; }
     virtual bool start(IOService *p) { provider = p; return true; }
     virtual IODeviceMemory *getApertureRange(IOPixelAperture) { if (gop) gop->retain(); return gop; }
-    virtual IODeviceMemory *getVRAMRange() { return IONDRVFramebuffer::getApertureRange(kIOFBSystemAperture); }
+    virtual IODeviceMemory *getVRAMRange() { return IOFramebuffer::getApertureRange(kIOFBSystemAperture); }
     virtual IOItemCount getDisplayModeCount() { return 1; }
     virtual IOReturn getDisplayModes(IODisplayModeID *m) { *m = 1; return kIOReturnSuccess; }
     virtual IOReturn getCurrentDisplayMode(IODisplayModeID *m, IOIndex *d) { *m = 1; if (d) *d = 0; return kIOReturnSuccess; }
@@ -373,3 +423,5 @@ public:
         return true;
     }
 };
+
+class IONDRVFramebuffer : public IOFramebuffer {};
