@@ -37,6 +37,10 @@ echo "1979736576 1" > "$f"; ve "a file from 0.2: on, no choice" "$on"
 echo "1981833728 1139048449" > "$f"; ve "0.3.1 with the low-latency encoder" "1 0 1073741824 | 1 1073741824"
 echo "1981833728 1945959307" > "$f"; ve "all of the choices" "1 0 1879048192 | 1 1879048192"
 echo "1 2147483648" > "$f"; ve "pieces of pages wait again (a choice that turns off)" "1 0 2147483648 | 1 2147483648"
+for b in 1024 4096 8192 1048576 8388608 16777216 33554432 67108864 134217728; do
+  echo "1 $b" > "$f"; ve "$b in a file of today counts" "1 0 $b | 1 $b"
+  echo "1981833728 $b" > "$f"; ve "$b in a file from 0.3.1 does not" "$on"; done
+echo "4194305 8388608" > "$f"; ve "a choice next to the CPU profile" "1 1 8388608 | 1 8388608"
 echo "1 131072" > "$f"; ve "the time of each pass, for measuring" "1 0 131072 | 1 131072"
 echo "4194305" > "$f"; ve "the CPU profile, for measuring" "1 1 0 | 1 0"
 echo 1 > "$f"; r=$("$T/t" "$f" 0 "1 268435456" 1 | tr '\n' ';'); w="$on;0 0 0 | 0 0;1 0 268435456 | 1 268435456;$on;"; [ "$r" = "$w" ] && echo "ok while a process runs" || { echo "FAIL while a process runs: $r, not $w"; n=1; }

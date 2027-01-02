@@ -8396,10 +8396,13 @@ static void nvmtl_late_present(void) {
 // For measuring only: 131072 of the second number, the time of each pass of WindowServer (nvmtl_pt_live), 16777216, what each draw paints (xg_drawlist.h), and 4194304 of the first, the CPU profile.
 #define NVMTL_XE_LIVE_MEASURE 4194304u
 #define NVMTL_XE_LIVE2_CHOICE (1024u | 4096u | 8192u | 131072u | 1048576u | 8388608u | 16777216u | 33554432u | 67108864u | 134217728u | 268435456u | 536870912u | 1073741824u | 2147483648u)
+// Up to 0.3.1 the second number had a bit for each thing that was on, and its default, 65306625, has three of the bits above. The installer keeps the file, so
+// one whose first number is from then (a bit for each thing too, never just 1) has only the choices that there were.
+#define NVMTL_XE_LIVE2_OLD (131072u | 268435456u | 536870912u | 1073741824u | 2147483648u)
 // got: how many numbers the file gave. *a: 1 on, 0 off, and the measuring bit; *b: the choices
 static void nvmtl_xe_live_rule(int got, unsigned *a, unsigned *b) {
     const int off = got >= 1 && *a == 0;
-    *b = off || got < 2 ? 0 : *b & NVMTL_XE_LIVE2_CHOICE;
+    *b = off || got < 2 ? 0 : *b & (*a & ~(1u | NVMTL_XE_LIVE_MEASURE) ? NVMTL_XE_LIVE2_OLD : NVMTL_XE_LIVE2_CHOICE);
     *a = off ? 0 : 1u | (got >= 1 ? *a & NVMTL_XE_LIVE_MEASURE : 0);
 }
 // </wtl>
