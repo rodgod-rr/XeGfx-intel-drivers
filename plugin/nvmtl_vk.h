@@ -37,6 +37,8 @@ typedef struct { void *img; void *mem; void *view; uint32_t w, h; size_t alloc; 
                  uint8_t linear; /* a linear image over a buffer (IOSurface pages) */
                  void *lin_buf; size_t lin_off; uint32_t lin_pitch;   /* <wtl/> that buffer, which outlives the image, for xg_copy.h */
                  uint8_t plain;  /* <wtl/> tiled, 2D, one level and layer, and view shows it as it is */
+                 void *raw_buf; uint32_t raw_tiles;   /* <wtl/> made with t_img_raw: its tiled memory, not compressed, as a buffer, and the tiles of a row (top bit: of 64 KB) */
+                 uint8_t lin_a8;  /* <wtl/> over a buffer: its one byte is seen as alpha */
                  uint64_t fc_cb; uint32_t fc_wrote, fc_w, fc_h; float fc_col[4];   /* nvmtl_pclr_*: cleared whole to fc_col in command buffer fc_cb, only fc_w x fc_h drawn since */
                  uint64_t cid[2]; uint32_t cid_ep, cid_seed; const void *cid_surf;   /* <wtl> what it holds (nvmtl_dup.h, diagnosis only) </wtl> */
                  uint8_t hz_ut; } nvk_image;   /* hazard model: 0 not yet known, 1 tracked, 2 untracked (Metal hazardTrackingMode) */
@@ -132,12 +134,18 @@ typedef struct { void *cb; void *fb; void *pool; void *dset[2]; void *depth_view
                     its real target and surface; scr_e: the one this command buffer took, kept for the copy in that goes ahead of it. Rectangles
                     are x0 y0 x1 y1: scr_sc the scissor, scr_ps drawn by the open pass, scr_out drawn and not copied back, scr_all drawn so far.
                     scr_bad: something in it needs the surface itself after a pass drew there, whether the stand-in is in use or not (the reason, g_scr_why) */
-                 void *scr, *scr_dst, *scr_img, *scr_e, *scr_pre; uint32_t scr_was, scr_surf, scr_tsurf, scr_tid, scr_np, scr_w, scr_h;
+                 void *scr, *scr_dst, *scr_img, *scr_e, *scr_pre; uint32_t scr_was, scr_surf, scr_tsurf, scr_tid, scr_np, scr_nd, scr_w, scr_h;   void *scr_lb; size_t scr_lo; uint32_t scr_lp;   /* <wtl/> the memory of scr_img */
+                
+                 uint8_t scr_new, scr_zero;   /* scr_new: nobody ever drew that surface, it holds zeros; scr_zero: the stand-in starts so */
                  uint8_t scr_bad, scr_first, scr_hold, scr_trk, scr_open, scr_read, scr_clr, scr_off;
                  int32_t scr_sc[4], scr_ps[4], scr_out[4], scr_all[4]; uint64_t scr_sum;
                  /* the same for an app's window, judged by the pixels painted (xg_apptile.h): at_on the mode, at_use the stand-in was wanted, at_pool
                     counts them in at_n passes, at_clr pixels cleared, at_load the first pass kept what the window held, scr_ts the copy in wrote the start time */
                  void *at_pool; uint32_t at_fmt; uint64_t at_clr; uint8_t at_on, at_use, at_n, at_open, at_kern, at_load, scr_ts; /* </wtl> */
+                 struct { struct nvmtl_src_entry *e; nvk_image *from; } src[6]; unsigned nsrc; void *src_pre;   /* <wtl> windows read from a tiled copy, and the command buffer that makes the copies (xg_srctile.h) </wtl> */
+                 /* <wtl> a window kept in tiles (xg_tilekeep.h): tk its image as this command buffer uses it, scr_stray the surface was also written some other
+                    way, tkw the surfaces it writes, said right before it is submitted </wtl> */
+                 void *tk, *tkw[8]; uint32_t tkwp[8]; uint8_t ntkw, tkw_over, scr_stray;
                  struct nvmtl_cov *cov; uint8_t cov_lines;   /* <wtl> covered layers (nvmtl_cov_*) </wtl> */
                  void *bmem[192]; unsigned nbmem;   /* <wtl> use list, checking only: what the buffers and textures bound live in (nvmtl_vk_use_list) </wtl> */
                  /* passtime extras: draws, colour 0 (1 load, 2 linear memory), and a pipeline statistics pool for shaded pixels */
@@ -199,6 +207,8 @@ nvk_image *nvmtl_vk_scr_image(nvk_cmdbuf *c);   /* the stand-in, to be read whol
    nvmtl_cov_rect: the pixels it covers, x0 y0 x1 y1, rounded inward (cover) or outward; 0 when it is not an upright rectangle. */
 typedef struct { const uint8_t *idx, *vtx, *mtx; uint32_t is32, stride; size_t vmax; int32_t base; float vp[6]; int32_t sc[4]; uint32_t w, h; uint8_t hide, cover; } nvmtl_cov_quad;
 int  nvmtl_vk_cov_on(void);
+/* <wtl/> xg_srctile.h */
+int  nvmtl_vk_src_on(void), nvmtl_vk_src_has(void *surf); nvk_image *nvmtl_vk_src_get(nvk_cmdbuf *c, nvk_image *i, void *surf, uint32_t plane); void nvmtl_vk_src_wrote(void *surf); int nvmtl_vk_app_tiles(void);
 int  nvmtl_cov_rect(const nvmtl_cov_quad *q, int cover, int32_t out[4]);
 int  nvmtl_live_reads(void);
 int  nvmtl_vk_cmd_draw_covered_edge(nvk_cmdbuf *c, nvk_buffer *idx, size_t offset, int is32, int32_t baseVertex, const nvmtl_cov_quad *q, int32_t ex, int32_t ey);
@@ -290,6 +300,10 @@ int  nvmtl_vk_pipeline_create_vin_ms(const void *vs, size_t vn, const void *fs, 
 void nvmtl_vk_cmd_set_viewport(nvk_cmdbuf *c, float x, float y, float w, float h, float zn, float zf);
 void nvmtl_vk_cmd_draw(nvk_cmdbuf *c, uint32_t first, uint32_t count, uint32_t instances, uint32_t baseInstance);
 int  nvmtl_vk_cmd_clear_image(nvk_cmdbuf *c, nvk_image *img, const float clear[4]);
+/* <wtl> a window kept in tiles (xg_tilekeep.h) */
+int  nvmtl_vk_tk_on(void), nvmtl_vk_tk_has(uint32_t id);
+void nvmtl_vk_tk_writes(nvk_cmdbuf *c, void *surf, uint32_t plane), nvmtl_vk_tk_wrote(uint32_t id), nvmtl_vk_tk_bump(uint32_t id, int before, uint32_t got);
+void nvmtl_vk_tk_tag(uint32_t id, uint64_t was, int none, uint64_t now), nvmtl_vk_tk_alien(void), nvmtl_vk_tk_shader_writes(void *surf); /* </wtl> */
 void nvmtl_vk_cmd_set_scissor(nvk_cmdbuf *c, int32_t x, int32_t y, uint32_t w, uint32_t h);
 void nvmtl_vk_cmd_set_cull(nvk_cmdbuf *c, int mode);
 int  nvmtl_vk_cmd_set_topology(nvk_cmdbuf *c, unsigned mtlType);
@@ -646,6 +660,8 @@ uint32_t nvmtl_vk_surface_gpu_mark(uint32_t surfaceID, int pending);
 /* Intel, WindowServer: returns once the surface is out of the panel's queue in the kernel (at most 1 s); an XeGfxAccel
    without selector 4 answers at once */
 int  nvmtl_vk_image_create_buffer_alias_x(uint32_t w, uint32_t h, uint32_t vkfmt, uint32_t bpp, int a8, int storage, int render,
+                                          const nvk_buffer *b, size_t offset, size_t row_pitch, nvk_image *out);
+int  nvmtl_vk_image_create_buffer_alias_y(uint32_t w, uint32_t h, uint32_t vkfmt, uint32_t bpp, int a8, int storage, int render,
                                           const nvk_buffer *b, size_t offset, size_t row_pitch, nvk_image *out);
 int  nvmtl_vk_surface_panel_tile(uint32_t surfaceID, uint32_t op);
 void nvmtl_vk_surface_panel_wait(uint32_t surfaceID);

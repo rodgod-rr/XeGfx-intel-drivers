@@ -1,0 +1,25 @@
+// A tiled image of one byte a pixel into linear memory, 16 pixels a write: the text layers of CoreAnimation. Built into plugin/xg_copy_spv.h by
+// tools/shaders/build.sh. The words at the edges of the rectangle keep their other pixels: each belongs to one thread alone.
+#version 460
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform texture2D t;
+layout(set = 0, binding = 1, std430) writeonly buffer B { uvec4 b[]; };
+layout(set = 0, binding = 1, std430) buffer B1 { uint b1[]; };
+layout(push_constant) uniform P { ivec4 r; ivec2 d; uint pitch; };   // x0 y0 x1 y1 in the memory, what to add for the image, the pitch in 16 bytes
+float px(int x, int y) { return texelFetch(t, ivec2(x, y) + d, 0).r; }
+uint four(int x, int y) { return packUnorm4x8(vec4(px(x, y), px(x + 1, y), px(x + 2, y), px(x + 3, y))); }
+void main()
+{
+    const int q = (r.x >> 4) + int(gl_GlobalInvocationID.x), x = q * 16, y = r.y + int(gl_GlobalInvocationID.y);
+    if (y >= r.w || x >= r.z) return;
+    const uint at = uint(y) * pitch + uint(q);
+    if (x >= r.x && x + 16 <= r.z) { b[at] = uvec4(four(x, y), four(x + 4, y), four(x + 8, y), four(x + 12, y)); return; }
+    for (int k = 0; k < 4; k++) {
+        const int x4 = x + 4 * k; if (x4 + 4 <= r.x || x4 >= r.z) continue;
+        const uint i = at * 4u + uint(k);
+        if (x4 >= r.x && x4 + 4 <= r.z) { b1[i] = four(x4, y); continue; }
+        uint m = 0u; for (int j = 0; j < 4; j++) if (x4 + j >= r.x && x4 + j < r.z) m |= 255u << (8 * j);
+        b1[i] = (b1[i] & ~m) | (four(x4, y) & m);
+    }
+}

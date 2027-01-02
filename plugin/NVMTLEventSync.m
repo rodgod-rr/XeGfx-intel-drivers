@@ -333,6 +333,10 @@ static void nvmtl_busy_mark_commit(NVMTLCommandBuffer *cb) {
             @synchronized (nvmtl_busy_lock()) {
                 if (!nvmtl_busy_latest) nvmtl_busy_latest = [NSMutableDictionary new];
                 nvmtl_busy_latest[key] = @(seq);
+                if (!t->_plane && nvmtl_vk_tk_has(IOSurfaceGetID(t->_surf))) {   // <wtl> whose mark it was (xg_tilekeep.h)
+                    nvmtl_busy_tag o; const int has = nvmtl_busy_read(t->_surf, 0, &o);
+                    nvmtl_vk_tk_tag(IOSurfaceGetID(t->_surf), has && o.pid == getpid() && o.pad == NVMTL_BUSY_THIS_GPU ? o.seq : 0, !has, seq);
+                }   // </wtl>
                 nvmtl_busy_write(t->_surf, t->_plane, seq, 0);
             }
         }
@@ -566,7 +570,7 @@ static int nvmtl_skip_empty_on(void) {
         (void)nvmtl_vk_interval_seconds(&_gpuTiming, &deviceStart, &deviceEnd);
     nvmtl_surface_finish_writes(self);
     nvmtl_busy_mark_done(self);
-    nvmtl_rw_landed(self);   // <wtl/>
+    nvmtl_rw_landed(self, deviceEnd > deviceStart ? deviceEnd - deviceStart : 0);   // <wtl/>
     [_completionCondition lock];
     _gpuStart = deviceStart; _gpuEnd = deviceEnd;
     _legacyKernelEnd = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
@@ -710,6 +714,8 @@ static void nvmtl_use_part(nvmtl_use_t *u, NVMTLSubmissionPart *part, NVMTLComma
     if (ok && u->cap && u->n) nvmtl_vk_use_list(u->m, u->how, u->n, u->cap);
 }
 // </wtl>
+static void nvmtl_tk_part(NVMTLSubmissionPart *part) { if (part->surfaces.count && nvmtl_vk_tk_on()) for (NVMTLTexture *t in part->surfaces) if (t->_surf) nvmtl_vk_tk_writes(&part->commands, t->_surf, (uint32_t)t->_plane); }   // <wtl/> xg_tilekeep.h
+static void nvmtl_src_part_wrote(NVMTLSubmissionPart *part) { if (part->surfaces.count && nvmtl_vk_src_on()) for (NVMTLTexture *t in part->surfaces) if (t->_surf) nvmtl_vk_src_wrote(t->_surf); }   // <wtl/> xg_srctile.h
 static void nvmtl_prepare_submission_copies(NVMTLSubmissionPart *part) {
     if (part->copyInputsPrepared) return;
     // A sealed part's membership and its buffers' backing modes do not change.
@@ -778,7 +784,9 @@ static BOOL nvmtl_ahead_no(int why, NVMTLSubmissionPart *part) {
         if (!_legacyKernelStart) _legacyKernelStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9;
         nvmtl_vk_next_submit_band([_queue nvmtlBand]);
         nvmtl_use_t use = { 0 }; nvmtl_use_part(&use, part, _queue);
+        nvmtl_src_part_wrote(part); nvmtl_tk_part(part);   // <wtl/>
         const int r = nvmtl_vk_submit_begin(&part->commands, f);
+        nvmtl_src_part_wrote(part);   // <wtl/>
         free(use.m); free(use.how);
         _nextSubmit++;
         if (r) {
@@ -854,10 +862,12 @@ static void nvmtl_gsub_ahead_pass1(void) {
             // the ahead lane can issue later parts in the same queue.
             nvmtl_inflight *f = nvmtl_vk_inflight_new();
             nvmtl_vk_next_submit_band([_queue nvmtlBand]);
-            if (!f) result = nvmtl_vk_submit_wait(&part->commands);
+            if (!f) { nvmtl_src_part_wrote(part); nvmtl_tk_part(part); result = nvmtl_vk_submit_wait(&part->commands); nvmtl_src_part_wrote(part); }   // <wtl/>
             else {
                 nvmtl_use_t use = { 0 }; nvmtl_use_part(&use, part, _queue);
+                nvmtl_src_part_wrote(part); nvmtl_tk_part(part);   // <wtl/>
                 result = nvmtl_vk_submit_begin(&part->commands, f);
+                nvmtl_src_part_wrote(part);   // <wtl/>
                 free(use.m); free(use.how);
                 if (!result) {
                     @synchronized ([NVMTLCommandBuffer class]) {

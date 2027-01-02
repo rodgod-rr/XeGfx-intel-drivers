@@ -1830,7 +1830,10 @@ static id<MTLTexture> nvmtl_make_y422_texture(MTLTextureDescriptor *d, NVMTLText
 typedef struct { uint32_t magic, seed, gen; } nvmtl_vram_tag;
 #define NVMTL_VRAM_MAGIC 0x564d5634u
 static unsigned long long g_surf_vram, g_surf_private, g_surfin_skip, g_surfin_copy;
-static CFStringRef nvmtl_vram_tag_key(NSUInteger plane) { return CFStringCreateWithFormat(NULL, NULL, CFSTR("NVMTLVramAt:p%lu"), (unsigned long)plane); }
+// The names of the marks of planes 0 to 3, which is all there are in practice: they are read for every surface a command buffer uses. +1, as Create.
+static CFStringRef nvmtl_vram_tag_key(NSUInteger plane) {
+    static const CFStringRef k[4] = { CFSTR("NVMTLVramAt:p0"), CFSTR("NVMTLVramAt:p1"), CFSTR("NVMTLVramAt:p2"), CFSTR("NVMTLVramAt:p3") };
+    return plane < 4 ? CFRetain(k[plane]) : CFStringCreateWithFormat(NULL, NULL, CFSTR("NVMTLVramAt:p%lu"), (unsigned long)plane); }
 static int nvmtl_vram_tag_current(IOSurfaceRef surf, NSUInteger plane, uint32_t seed)
 {
     CFStringRef k = nvmtl_vram_tag_key(plane); CFTypeRef v = IOSurfaceCopyValue(surf, k); CFRelease(k);
@@ -1870,7 +1873,9 @@ typedef struct { uint32_t magic, done; uint64_t stamp_ns, seq; int32_t pid; uint
 #define NVMTL_BUSY_WAIT_NS  (10ull * 1000 * 1000)
 #define NVMTL_BUSY_STALE_NS (100ull * 1000 * 1000)
 #define NVMTL_BUSY_POLL_US 100
-static CFStringRef nvmtl_busy_key(NSUInteger plane) { return CFStringCreateWithFormat(NULL, NULL, CFSTR("NVMTLBusyAt:p%lu"), (unsigned long)plane); }
+static CFStringRef nvmtl_busy_key(NSUInteger plane) {
+    static const CFStringRef k[4] = { CFSTR("NVMTLBusyAt:p0"), CFSTR("NVMTLBusyAt:p1"), CFSTR("NVMTLBusyAt:p2"), CFSTR("NVMTLBusyAt:p3") };
+    return plane < 4 ? CFRetain(k[plane]) : CFStringCreateWithFormat(NULL, NULL, CFSTR("NVMTLBusyAt:p%lu"), (unsigned long)plane); }
 static int nvmtl_busy_read(IOSurfaceRef surf, NSUInteger plane, nvmtl_busy_tag *out)
 {
     CFStringRef k = nvmtl_busy_key(plane); CFTypeRef v = IOSurfaceCopyValue(surf, k); CFRelease(k);
@@ -1888,6 +1893,16 @@ static void nvmtl_busy_write(IOSurfaceRef surf, NSUInteger plane, uint64_t seq, 
     CFDataRef d = CFDataCreate(NULL, (const UInt8 *)&t, sizeof t); CFStringRef k = nvmtl_busy_key(plane);
     IOSurfaceSetValue(surf, k, d); CFRelease(k); CFRelease(d);
 }
+// <wtl> What tells one content of a surface from the next (xg_srctile.h); 0 while the last to draw it has not finished, or when that is not known.
+int nvmtl_src_stamp(IOSurfaceRef s, uint32_t plane, uint64_t out[4]);
+int nvmtl_src_stamp(IOSurfaceRef s, uint32_t plane, uint64_t out[4])
+{
+    nvmtl_busy_tag t; const int has = nvmtl_busy_read(s, plane, &t);
+    out[0] = IOSurfaceGetSeed(s) | (uint64_t)nvmtl_vram_gen(s, plane) << 32;
+    out[1] = has ? t.seq : 0; out[2] = has ? t.stamp_ns : 0; out[3] = has ? (uint32_t)t.pid | (uint64_t)t.pad << 32 : 0;
+    return has && t.done;   // without the mark nobody says when it changes: copied for every command buffer
+}
+// </wtl>
 static int nvmtl_busy_foreign(IOSurfaceRef surf, NSUInteger plane)
 {
     nvmtl_busy_tag t;
@@ -2035,8 +2050,9 @@ static int nvmtl_surface_image_create(NVMTLTexture *t, IOSurfaceRef surf, NSUInt
             && (!nvmtl_vk_surface_host_import(IOSurfaceGetBaseAddress(surf), IOSurfaceGetAllocSize(surf), &t->_hostBuf)
                 || !nvmtl_vk_surface_alias_import(IOSurfaceGetID(surf), &t->_hostBuf, &t->_hostAlias))) {
             const int tx = nplanes <= 1 && !a8 && nvmtl_tile_born(surf, w, h, bpp, row);   // <wtl/> a panel surface already in X tiles
-            if (!(tx ? nvmtl_vk_image_create_buffer_alias_x : nvmtl_vk_image_create_buffer_alias)(w, h, vkf, bpp, a8, stex, 1, &t->_hostBuf, poff, row, &t->_i)) {
-                t->_tiledX = tx;   // <wtl/>
+            const int ty = !tx && nplanes <= 1 && !a8 && nvmtl_page_tiled(surf, w, h, bpp, row);   // <wtl/> a piece of a page in Y tiles
+            if (!(tx ? nvmtl_vk_image_create_buffer_alias_x : ty ? nvmtl_vk_image_create_buffer_alias_y : nvmtl_vk_image_create_buffer_alias)(w, h, vkf, bpp, a8, stex, 1, &t->_hostBuf, poff, ty ? row & ~(size_t)127 : row, &t->_i)) {
+                t->_tiledX = tx; t->_ptOn = ty;   // <wtl/>
                 t->_hostState = 1; t->_hostImg = YES; t->_surfSeed = IOSurfaceGetSeed(surf); t->_surfSynced = YES;
                 static unsigned n; if (n++ < 8 || n % 2000 == 0)
                     nvlog("surface %u %ux%u pitch %zu plane %lu/%zu at +%zu -> an image in the surface's own pages (no copies)", (unsigned)IOSurfaceGetID(surf), w, h, row,
@@ -2158,6 +2174,7 @@ static char nvmtl_surface_cache_key;
         if (surf && [(id)made isKindOfClass:[NVMTLTexture class]]) {
             NVMTLTexture *b = ((NVMTLTexture *)made)->_parent ?: (NVMTLTexture *)made;
             if (b->_hostImg && b->_surf == surf) drop = nvmtl_hkeep_touch(b);
+            if (nvmtl_vk_tk_on() && (!d.usage || (d.usage & MTLTextureUsageShaderWrite))) nvmtl_vk_tk_shader_writes(surf);   // xg_tilekeep.h
         }
         // </wtl>
         return made;
@@ -2182,7 +2199,9 @@ static char nvmtl_surface_cache_key;
     uint32_t vkf = 0, bpp = 0; int a8 = 0;
     if (nvmtl_pixfmt(d.pixelFormat, &vkf, &bpp, &a8)) return nil;
     int wantStex = (d.usage & MTLTextureUsageShaderWrite) != 0;
-    NSArray *key = surf ? @[@(IOSurfaceGetID(surf)), @(plane), @(w), @(h), @(d.pixelFormat), @(t->_ropt), @(t->_fbo)] : nil;
+    // The bytes, not an array of numbers: an NSArray's hash is its count, so every key fell in one bucket and a lookup compared them all.
+    const uint64_t id7[7] = { surf ? IOSurfaceGetID(surf) : 0, plane, w, h, d.pixelFormat, t->_ropt, t->_fbo };
+    NSData *key = surf ? [NSData dataWithBytes:id7 length:sizeof id7] : nil;
     NVMTLTexture *backing = key ? [cache objectForKey:key] : nil;
     // Failed BAR imports use a private image. Repeated wrappers of the same
     // surface must share that image, just as successful family imports do,

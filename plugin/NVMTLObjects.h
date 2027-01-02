@@ -122,11 +122,13 @@ static inline uint32_t nvmtl_vk_layers_for_desc(uint32_t t, uint32_t n, uint32_t
 extern id gNVMTLMainDevice;
 int nvmtl_xe_on(void), nvmtl_xe_on_start(void), nvmtl_xe_measure(void); unsigned nvmtl_xe_opt(void), nvmtl_xe_opt_start(void);
 static int nvmtl_tile_born(IOSurfaceRef surf, uint32_t w, uint32_t h, uint32_t bpp, size_t row);   // <wtl/> NVMTLObjects.m
+static int nvmtl_page_tiled(IOSurfaceRef surf, uint32_t w, uint32_t h, uint32_t bpp, size_t row);   // <wtl/> xg_pagetile.h
+static void nvmtl_pt_say(void); static void nvmtl_pt_born(NVMTLTexture *r);   // <wtl/> xg_pagetile.h
 @interface NVMTLLibrary : NSObject <MTLLibrary> { @public NSDictionary<NSString *, NSData *> *_fns; NSMutableDictionary<NSString *, NSData *> *_compiledFns; NSDictionary<NSString *, NSString *> *_stages, *_airs; NSArray<NSString *> *_externs;
   NSData *_raw; id _appleTwin; BOOL _twinTried; NSString *_rawPath; } @end
 @interface NVMTLRenderPipelineState : NSObject <MTLRenderPipelineState> { @public nvk_pipeline _p;
   NSString *_vname, *_fname, *_blend, *_vdesc; MTLRenderPipelineDescriptor *_descriptor; NSMutableDictionary *_samplerVariants;
-  NVMTLFunction *_linkedVert, *_linkedFrag; uint32_t _a8mask; uint8_t _cov; } @end
+  NVMTLFunction *_linkedVert, *_linkedFrag; uint32_t _a8mask; uint8_t _cov; uint8_t _srcKind; } @end
 @interface NVMTLCommandQueue : NSObject <MTLCommandQueue> {
   // _resSets: the residency sets this queue was given. A set retains its allocations, so holding the
   // set is what keeps them alive; without this nobody did, and an app that handed its only reference
@@ -237,6 +239,7 @@ uint32_t nvmtl_geoms_from_descriptor(id desc, nvmtl_geom *out, uint32_t max, int
   @public NVMTLCommandBuffer *_cb; NVMTLTexture *_target; NVMTLTexture *_snap; float _clear[4]; BOOL _begun;
   uint64_t _snapSlots[NVMTL_SNAPSLOTS / 64];   // fragment indices bound to _snap instead of the target (nvmtlSnapToLive)
   uint64_t _scrSlots[NVMTL_SNAPSLOTS / 64]; BOOL _scrBound;   // <wtl/> fragment indices that read the pass's own target, and whether some hold its stand-in (nvmtlScreenRebind)
+  uint16_t _srcCand; __unsafe_unretained NVMTLTexture *_srcTex[16];   // <wtl/> fragment indices that hold a window drawn at another size may read from a copy (xg_srcdraw.h)
   __strong NVMTLTexture *_selfW[4]; uint8_t _selfWi[4], _selfN; BOOL _selfNow, _selfBar;   // <wtl/> its own target bound as a texture, not yet sampled by a draw (nvmtlSelfSettle)
   NVMTLTexture *_resolve; uint32_t _passSamples;
   int _cull; uint32_t _passFmt; int _passDepth;
@@ -296,7 +299,7 @@ id<MTLCounterSet> nvmtl_timestamp_counter_set(void);
   void *_tbView, *_tbAlias; BOOL _tbStorage;
   int _resRefs;
   int _nviews;
-  nvk_image _tileOther; BOOL _tiledX; uint64_t _tileNext;   // <wtl/> nvmtl_tile_turn: the same pages in the other layout, whether _i is the X-tiled one, when to try again
+  nvk_image _tileOther; BOOL _tiledX, _ptAsked, _ptOn; uint64_t _tileNext;   // <wtl/> nvmtl_tile_turn: the same pages in the other layout, whether _i is the X-tiled one, when to try again
   int _rstate;
   uint64_t _lastUse;
   int _lruReg, _wantOn;
@@ -430,6 +433,12 @@ int nvmtl_y422_blit_refused(id tex, const char *what);
 // pipelines (the function rewritten for one tile size) are made on first use
 @interface NVMTLRenderPipelineState () { @public NVMTLFunction *_tileFn; NSMutableDictionary *_tileCps; uint32_t _tileSamples; } @end
 @interface NVMTLRenderCommandEncoder () { @public NVMTLRenderPipelineState *_tilePs; NVMTLTexture *_colTex[NVMTL_NCOL]; NSMutableDictionary *_tileBuf, *_tileByt, *_tileTex, *_tileTg; uint32_t _tileW, _tileH; NSMutableDictionary *_tileSmp, *_tileVft, *_tileIft, *_tileAs; } @end
+@class NVMTLOpaqueNote, NVMTLOpaquePlan;   // <wtl> xg_opaque.h: what a pass on a Chromium layer leaves of its opacity
+@interface NVMTLRenderPipelineState () { @public uint8_t _opKind; NVMTLOpaquePlan *_opPlan; } @end
+@interface NVMTLRenderCommandEncoder () { @public NVMTLOpaqueNote *_opNote; } @end
+@interface NVMTLCommandBuffer () { @public NSMutableArray *_opNotes; } @end
+@interface NVMTLBuffer () { @public BOOL _gpuWrote; NSMutableData *_opShadow; NSMutableIndexSet *_opKnown; } @end   // some GPU work may have written it: its bytes are not taken for the app's
+// </wtl>
 int nvmtl_tile_on(void);
 #define NVMTL_TILE_TEXTURE_BASE 120u   /* the translator's TILE_TEXTURE_BASE: attachment A is texture 120 + A */
 id nvmtl_tile_compute_pipeline(NVMTLRenderPipelineState *tp, uint32_t tw, uint32_t th, NSString **why);

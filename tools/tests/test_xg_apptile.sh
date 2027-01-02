@@ -21,7 +21,21 @@ int main(void)
     is("starts off", xg_at_want(&t, W, H, 1, now, &c), 0); is("counts the first", c, 1);
     xg_at_result(&t, W, H, 1, 3ull * A, A, A, 1); is("one gain is not enough", xg_at_want(&t, W, H, 1, now += 8 * S, &c), 0);
     xg_at_result(&t, W, H, 1, 3ull * A, A, A, 1); is("two are", xg_at_want(&t, W, H, 1, now += 8 * S, &c), 1);
-    is("another size is still off", xg_at_want(&t, W, H - 1, 1, now, &c), 0);
+    /* a window being resized: a size never seen starts as the last ones of its format did, for half a second */
+    is("a new size right after is on", xg_at_want(&t, W, H - 1, 1, now, &c), 1); is("and counted", c, 1);
+    xg_at_result(&t, W, H - 1, 1, A / 20, A / 20, A, 1); is("a loss there stops the next sizes", xg_at_want(&t, W, H - 2, 1, now += 8 * S, &c), 0);
+    is("not the size that gained", xg_at_want(&t, W, H, 1, now += 8 * S, &c), 1);
+    xg_at_result(&t, W, H - 3, 1, 3ull * A, A, A, 1); is("a size nobody asked about says nothing", xg_at_want(&t, W, H - 4, 1, now += 8 * S, &c), 0);
+    for (int i = 0; i < 2; i++) { xg_at_want(&t, W, H - 10 - i, 1, now += 8 * S, &c); xg_at_result(&t, W, H - 10 - i, 1, A + A / 4, A, 0, 1); }
+    is("two new sizes that gained turn the third on", xg_at_want(&t, W, H - 12, 1, now += 8 * S, &c), 1);
+    /* what new sizes showed in their first command buffers lasts: the next resize starts with it, however late */
+    is("an hour later it is still on", xg_at_want(&t, W, H - 13, 1, now += 3600000ull * S, &c), 1); is("and still counted", c, 1);
+    xg_at_result(&t, W, H - 13, 1, A / 20, A / 20, A, 1); is("until a new size loses", xg_at_want(&t, W, H - 14, 1, now += 8 * S, &c), 0);
+    /* gains of a size that is not new any more say so for half a second only */
+    for (int i = 0; i < 6; i++) xg_at_want(&t, W, H - 15, 1, now += 8 * S, &c);
+    for (int i = 0; i < 2; i++) xg_at_result(&t, W, H - 15, 1, 3ull * A, A, A, 1);
+    is("gains of an old size, right after", xg_at_want(&t, W, H - 16, 1, now += 8 * S, &c), 1);
+    is("half a second later it is off", xg_at_want(&t, W, H - 17, 1, now += 600ull * S, &c), 0);
     is("another format too", xg_at_want(&t, W, H, 2, now, &c), 0);
     /* a neutral one keeps it on, a loss turns it off at once and two gains bring it back */
     xg_at_result(&t, W, H, 1, A + A / 20, A, A, 1); is("hardly any gain keeps it", xg_at_want(&t, W, H, 1, now += 8 * S, &c), 1);
@@ -37,7 +51,7 @@ int main(void)
     /* more sizes than places: the oldest goes, its late answer is ignored */
     for (int i = 0; i < XG_AT_SIZES; i++) xg_at_want(&t, 1000 + i, 700, 1, now += S, &c);
     xg_at_result(&t, W, H, 1, 3ull * A, A, A, 1); is("a size that lost its place", xg_at_find(&t, W, H, 1, 0) == NULL, 1);
-    is("starts off again", xg_at_want(&t, W, H, 1, now += S, &c), 0);
+    is("starts off again", xg_at_want(&t, W, H, 1, now += 600ull * S, &c), 0);
     printf("%d conferidas, %d erradas\n", n, bad); return bad != 0;
 }
 C

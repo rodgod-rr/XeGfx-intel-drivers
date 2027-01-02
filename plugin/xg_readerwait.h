@@ -46,9 +46,10 @@
 #endif
 #define NVMTL_RW_MAX_NS   (30ull * 1000 * 1000)    // the reader's bound per command buffer
 #define NVMTL_RW_SUM_NS   (28ull * 1000 * 1000)    // what one forgiven window and those behind it may add up to
-@interface NVMTLCommandBuffer () { @public NSMutableArray *_rwReads; uint64_t _rwLeftAt, _rwAt; uint32_t _rwId, _rwAsked; BOOL _rwLeaves, _rwPage; } @end
+@interface NVMTLCommandBuffer () { @public NSMutableArray *_rwReads; uint64_t _rwLeftAt, _rwAt; uint32_t _rwId, _rwAsked; BOOL _rwLeaves, _rwPage; } - (void)nvmtlWaitExecuted; @end
 @interface NVMTLTexture () { @public uint32_t _rwSeen; int8_t _rwLayer; } @end
-static _Atomic unsigned gRwOut, gRwLeft, gRwPieceUs; static _Atomic uint64_t gRwLateUntil, gRwLandAt;   // <wtl/> gRwPieceUs: GPU time of a piece of a page, on average
+static _Atomic unsigned gRwOut, gRwLeft, gRwPieceUs, gRwLayerUs;   // <wtl/> gRwLayerUs: the same of an app's window
+static _Atomic uint64_t gRwLayerAt; static _Atomic uint64_t gRwLateUntil, gRwLandAt;   // <wtl/> gRwPieceUs: GPU time of a piece of a page, on average
 static uint64_t nvmtl_rw_now(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 static int nvmtl_rw_ws(void) { static int ws = -1; if (ws < 0) ws = getprogname() && !strcmp(getprogname(), "WindowServer"); return ws; }
 static int nvmtl_rw_key(void) {
@@ -100,7 +101,7 @@ static void nvmtl_rw_say(void) {   // at each commit; the notify call itself at 
     if (said && now - said < 500000000ull) return;
     if (!atomic_compare_exchange_strong(&gRwSaid, &said, now)) return;
     const int t = nvmtl_rw_token(); if (t >= 0) notify_set_state(t, now);
-    nvmtl_rw_say_late();
+    nvmtl_rw_say_late(); nvmtl_pt_say();   // xg_pagetile.h
     if (!said) nvlog("reader-waits: this process waits for the windows it reads (state %s)", t >= 0 ? "published" : "NOT published");
 }
 static NVMTLCommandBuffer *nvmtl_rw_other_queue(NVMTLCommandBuffer *cb, NVMTLTexture *r);   // NVMTLEventSync.m: this process writes r on another queue
@@ -168,8 +169,65 @@ static BOOL nvmtl_rw_pages(void) {
     static int env = -2; if (env == -2) { const char *e = getenv("NVMTL_PAGE_LAYERS"); env = e && (*e == '0' || *e == '1') ? *e - '0' : -1; }
     return env >= 0 ? env : (nvmtl_xe_opt() & 2147483648u) == 0;
 }
+#include "xg_fullscreen.h"
+// Chromium and every Electron app. Their GPU process draws each piece of a page into a surface of its own and gives it to a CALayer; every
+// piece was waited for here (190 a second at 4K, 85 % of the thread's time). The same rules as Safari's pages, with these differences:
+//  - the surfaces have no name to go by. What says that one is for the compositor is the process itself: it has been a layer's contents. A
+//    surface's first drawing, before that, is waited for; so is one that never goes to a layer (a capture, a video being encoded), which somebody may read with the CPU.
+//    A page whose width changes gets new surfaces all the time, though, and nine first drawings waited for one by one stopped it for 50 ms: one that is
+//    as high as a piece shown a moment ago, in the same format and in whole steps of 32 points as Chromium cuts them, is let go the first time.
+//    It is asked once per surface; drawn again without having been shown, it is waited for.
+//  - Chromium itself waits, before it shows a frame, until the GPU has done the one before: what the compositor may have to wait for is one frame's
+//    pieces, not a queue without end. So the GPU time on its way may be twice the limit (NVMTL_RW_PAGE_NS at most, under the compositor's own bound),
+//    not one limit: a 4K page of nine pieces of 1.7 ms waited in the middle of every frame, 38 frames a second with the GPU idle 40 % of the time.
+//  - a late piece halves that for half a second, a second one leaves one on its way at most; it does not go back to waiting for each of its own.
+// NVMTL_CHROMIUM_LAYERS=0 for one process; the switch for Safari's pages turns this off too.
+static BOOL nvmtl_rw_chromium(void) {
+    static int on = -1;
+    if (on < 0) { int is = 0; for (int i = 1; i < *_NSGetArgc() && !is; i++) is = !strcmp((*_NSGetArgv())[i], "--type=gpu-process");
+        const char *v = getenv("NVMTL_CHROMIUM_LAYERS"); on = is && !(v && *v == '0'); }
+    return on;
+}
+static const void *const nvmtl_rw_shown_key = &nvmtl_rw_shown_key;
+static IMP gRwSetContents;
+static struct { uint32_t h, fmt; uint64_t at; } gRwCut[8]; static os_unfair_lock gRwCutLock = OS_UNFAIR_LOCK_INIT;   // how high the pieces shown lately were
+static BOOL nvmtl_rw_cut(IOSurfaceRef s, BOOL shown) {
+    const uint32_t w = (uint32_t)IOSurfaceGetWidth(s), h = (uint32_t)IOSurfaceGetHeight(s), f = IOSurfaceGetPixelFormat(s); if (!w || !h || (w | h) & 31 || w < 256 || IOSurfaceGetPlaneCount(s)) return NO;
+    const uint64_t now = nvmtl_rw_now(); BOOL y = NO; int old = 0; os_unfair_lock_lock(&gRwCutLock);
+    for (int i = 0; i < 8 && !y; i++) { if (gRwCut[i].h == h && gRwCut[i].fmt == f && now - gRwCut[i].at < 2000000000ull) { y = YES; old = i; } else if (gRwCut[i].at < gRwCut[old].at) old = i; }
+    if (shown) { gRwCut[old].h = h; gRwCut[old].fmt = f; gRwCut[old].at = now; }
+    os_unfair_lock_unlock(&gRwCutLock); return y;
+}
+static const void *const nvmtl_rw_first_key = &nvmtl_rw_first_key;
+static BOOL nvmtl_rw_first(IOSurfaceRef s) {   // may its first drawing go on? NVMTL_FIRST_PIECE=0 for one process: never
+    static int on = -1; if (on < 0) { const char *v = getenv("NVMTL_FIRST_PIECE"); on = !(v && *v == '0'); }
+    if (!on || objc_getAssociatedObject((__bridge id)s, nvmtl_rw_first_key)) return NO;
+    objc_setAssociatedObject((__bridge id)s, nvmtl_rw_first_key, @YES, OBJC_ASSOCIATION_RETAIN); return nvmtl_rw_cut(s, NO);
+}
+static void nvmtl_rw_set_contents(id layer, SEL sel, id what) {
+    if (what && CFGetTypeID((__bridge CFTypeRef)what) == IOSurfaceGetTypeID()) nvmtl_rw_cut((__bridge IOSurfaceRef)what, YES);
+    if (what && CFGetTypeID((__bridge CFTypeRef)what) == IOSurfaceGetTypeID() && !objc_getAssociatedObject(what, nvmtl_rw_shown_key)) objc_setAssociatedObject(what, nvmtl_rw_shown_key, @YES, OBJC_ASSOCIATION_RETAIN);
+    nvmtl_op_layer(layer, what);   // xg_opaque.h
+    nvmtl_fs_wanted(layer);   // xg_fullscreen.h
+    ((void (*)(id, SEL, id))gRwSetContents)(layer, sel, what);
+    nvmtl_fs_given(layer);
+}
+static void nvmtl_rw_hook_contents(void) {
+    static dispatch_once_t once; dispatch_once(&once, ^{
+        Method m = class_getInstanceMethod(objc_getClass("CALayer"), sel_registerName("setContents:"));
+        if (m) { gRwSetContents = method_getImplementation(m); method_setImplementation(m, (IMP)nvmtl_rw_set_contents); } });
+}
+static BOOL nvmtl_rw_shown(IOSurfaceRef s) {   // has this process given it to a layer?
+    nvmtl_rw_hook_contents();
+    return objc_getAssociatedObject((__bridge id)s, nvmtl_rw_shown_key) != nil;
+}
 static BOOL nvmtl_rw_layer(NVMTLTexture *r) {
     if (!r->_surf || !r->_hostImg) return NO;
+    if (nvmtl_rw_chromium() && r->_rwLayer != 3) {   // asked again until it has been shown
+        if (IOSurfaceGetPlaneCount(r->_surf)) return NO;
+        if (!nvmtl_rw_shown(r->_surf)) { if (!nvmtl_rw_first(r->_surf)) return NO; r->_rwLayer = 4; return YES; }
+        r->_rwLayer = 3; return YES;
+    }
     if (!r->_rwLayer) { CFTypeRef n = IOSurfaceCopyValue(r->_surf, kIOSurfaceName); const BOOL s = n && CFGetTypeID(n) == CFStringGetTypeID();
         r->_rwLayer = s && CFEqual(n, CFSTR("CA Whippet Drawable")) ? 1 : s && nvmtl_rw_webkit() && CFEqual(n, CFSTR("WebKit LayerBacking")) ? 3 : 2; if (n) CFRelease(n); }
     return r->_rwLayer == 1 || (r->_rwLayer == 3 && nvmtl_rw_pages());
@@ -180,17 +238,60 @@ static unsigned nvmtl_rw_room(uint64_t limit, unsigned piece_us) {
     const uint64_t l = (limit ? limit : NVMTL_RW_LATE_NS) / 1000, n = piece_us ? l / piece_us : 2;
     return n < 1 ? 1 : n > 8 ? 8 : (unsigned)n;
 }
+#define NVMTL_RW_PAGE_NS (24ull * 1000 * 1000)
+#define NVMTL_RW_COLD_NS (100ull * 1000 * 1000)   // nothing drawn for so long: the GPU has gone to a low clock, and what a piece takes is not known
+#define NVMTL_RW_COLD_US 12000
+static _Atomic int gRwTight; static _Atomic uint64_t gRwTightAt;   // 0 the whole time, 1 half of it, 2 one piece
+static uint64_t nvmtl_rw_page_time(uint64_t limit) { const uint64_t l = 2 * (limit ? limit : NVMTL_RW_LATE_NS); return l < NVMTL_RW_PAGE_NS ? l : NVMTL_RW_PAGE_NS; }
+static int nvmtl_rw_tight(uint64_t now) {   // one step looser after each half second without a late one
+    int k = atomic_load(&gRwTight); uint64_t at = atomic_load(&gRwTightAt);
+    if (k > 0 && now > at && now - at > NVMTL_RW_BACK_NS && atomic_compare_exchange_strong(&gRwTightAt, &at, now)) atomic_store(&gRwTight, --k);
+    return k;
+}
+static unsigned nvmtl_rw_page_room(uint64_t limit, unsigned piece_us, int tight) {
+    if (tight >= 2) return 1;
+    const uint64_t n = nvmtl_rw_page_time(limit) / (tight ? 2000 : 1000) / (piece_us ? piece_us : NVMTL_RW_COLD_US);
+    return n < 1 ? 1 : n > 16 ? 16 : (unsigned)n;
+}
+static void nvmtl_rw_page_took(uint64_t now, uint64_t took, uint64_t limit) {
+    if (took <= nvmtl_rw_page_time(limit) + (NVMTL_RW_SUM_NS - NVMTL_RW_PAGE_NS)) return;   // the compositor's own frame is drawn in between: 7 ms at 4K
+    const int k = atomic_load(&gRwTight); uint64_t at = atomic_load(&gRwTightAt); if (k && now > at && now - at < 50000000ull) { atomic_store(&gRwTightAt, now); return; }   // the same lateness, seen by the pieces behind it
+    atomic_store(&gRwTight, k < 2 ? k + 1 : 2); atomic_store(&gRwTightAt, now);
+}
+// Chromium's pieces on their way, oldest first. A new one waits until fewer than most are.
+static NSMutableArray *gRwLine; static NSObject *nvmtl_rw_line_lock(void) { static NSObject *l; static dispatch_once_t o; dispatch_once(&o, ^{ l = [NSObject new]; gRwLine = [NSMutableArray new]; }); return l; }
+static void nvmtl_rw_line_room(unsigned most) {
+    for (;;) {
+        NVMTLCommandBuffer *old = nil;
+        @synchronized (nvmtl_rw_line_lock()) { if (gRwLine.count >= most) { old = gRwLine[0]; [gRwLine removeObjectAtIndex:0]; } }
+        if (!old) return;
+        [old nvmtlWaitExecuted];
+    }
+}
 static BOOL nvmtl_busy_marks_on(void);   // NVMTLEventSync.m
+// <wtl> An app's windows go by the same line. A window that changes size is two layers or more a frame, of 2 to 4 ms each at 3840x2160: counted by their number, two at
+// most, the second frame was waited for in nearly every step, and one late layer made the app wait for each of its own for half a second, longer than the whole
+// animation: 45 steps a second and not 60. So the GPU time on its way is bounded, by the limit itself and not twice, for no one else holds an app back.
+static unsigned nvmtl_rw_window_room(uint64_t limit, unsigned layer_us, int tight) { return nvmtl_rw_page_room((limit ? limit : NVMTL_RW_LATE_NS) / 2, layer_us, tight); }
+// </wtl>
 static BOOL nvmtl_rw_leave(NVMTLCommandBuffer *cb) {   // at commit, before the last part is sealed
     const int key = nvmtl_rw_ws() ? 0 : nvmtl_rw_key();
     if (!key || !nvmtl_busy_marks_on() || cb->_parts.count || !cb->_surfDirty.count || cb->_presentations.count || cb->_present || cb->_scheduleAfterPublish) return NO;
     BOOL page = NO;   // <wtl/>
-    for (NVMTLTexture *t in cb->_surfDirty) { NVMTLTexture *r = t->_parent ? t->_parent : t; if (!nvmtl_rw_layer(r)) return NO; if (r->_rwLayer == 3) page = YES; }
+    for (NVMTLTexture *t in cb->_surfDirty) { NVMTLTexture *r = t->_parent ? t->_parent : t; if (!nvmtl_rw_layer(r)) return NO; if (r->_rwLayer >= 3) page = YES; }
     cb->_rwPage = page;
     const uint64_t now = cb->_rwAt = nvmtl_rw_now();
     static _Atomic unsigned why[3];   // waited for: the compositor said nothing, a late window, enough on their way
-    if (key < 2) {
-        const int w = !nvmtl_rw_told() ? 0 : now < atomic_load(&gRwLateUntil) ? 1 : atomic_load(&gRwOut) >= (page ? nvmtl_rw_room(atomic_load(&gRwLateNs), atomic_load(&gRwPieceUs)) : nvmtl_rw_most(atomic_load(&gRwLateNs))) ? 2 : -1;
+    if (key < 2 && (!page || nvmtl_rw_chromium())) {
+        if (!nvmtl_rw_told()) { atomic_fetch_add(&why[0], 1); return NO; }
+        const uint64_t last = atomic_load(page ? &gRwLandAt : &gRwLayerAt); _Atomic unsigned *us = page ? &gRwPieceUs : &gRwLayerUs; if (!atomic_load(&gRwOut) && now > last && now - last > NVMTL_RW_COLD_NS) atomic_store(us, 0);
+        const int tight = nvmtl_rw_tight(now); if (tight) atomic_fetch_add(&why[1], 1);
+        const uint64_t limit = atomic_load(&gRwLateNs);
+        nvmtl_rw_line_room(page ? nvmtl_rw_page_room(limit, atomic_load(us), tight) : nvmtl_rw_window_room(limit, atomic_load(us), tight));
+        cb->_rwAt = nvmtl_rw_now();
+        @synchronized (nvmtl_rw_line_lock()) { [gRwLine addObject:cb]; }
+    } else if (key < 2) {
+        const int w = !nvmtl_rw_told() ? 0 : now < atomic_load(&gRwLateUntil) ? 1 : atomic_load(&gRwOut) >= nvmtl_rw_room(atomic_load(&gRwLateNs), atomic_load(&gRwPieceUs)) ? 2 : -1;
         if (w >= 0) { atomic_fetch_add(&why[w], 1); return NO; }
     }
     atomic_fetch_add(&gRwOut, 1); cb->_rwLeftAt = now; cb->_rwLeaves = YES;
@@ -233,24 +334,29 @@ static void nvmtl_rw_asked(NVMTLCommandBuffer *cb) {
     const BOOL first = cb->_rwAsked++ == 0;
     if (nvmtl_rw_key() == 3) return;
     void *b[40]; const int n = backtrace(b, 40);
-    if (cb->_rwPage) { if (first && nvmtl_rw_page_asked(b, n)) return; }   // <wtl/>
+    if (cb->_rwPage) { if (first && (nvmtl_rw_chromium() || nvmtl_rw_page_asked(b, n))) return; }   // <wtl/>
     else for (int i = 1; i < n; i++) { const int w = nvmtl_rw_who(b[i]); if (w == 1 || (w == 2 && first)) return; }
     static _Atomic unsigned reads; const unsigned k = atomic_fetch_add(&reads, 1) + 1;
     if (k <= 2 || k % 5000 == 0) nvlog("reader-waits: %u times the GPU was waited for, a window may be read by the CPU", k);
     [cb waitUntilCompleted];
 }
-static void nvmtl_rw_landed(NVMTLCommandBuffer *cb) {
+static void nvmtl_rw_landed(NVMTLCommandBuffer *cb, double gpu) {   // gpu: seconds it ran there, 0 not known
     if (!cb->_rwAt) return;   // not a layer's
     const uint64_t now = nvmtl_rw_now();
     static _Atomic int score;   // two finishing at once may lose one count
     const uint64_t took = now - cb->_rwAt, limit = atomic_load(&gRwLateNs); int k = atomic_load(&score);
-    if (limit ? nvmtl_rw_slow(&k, took, limit) : took > NVMTL_RW_LATE_NS) atomic_store(&gRwLateUntil, now + NVMTL_RW_BACK_NS);
+    const BOOL line = !cb->_rwPage || nvmtl_rw_chromium();   // <wtl/>
+    if (line) nvmtl_rw_page_took(now, took, limit);   // <wtl/>
+    else if (limit ? nvmtl_rw_slow(&k, took, limit) : took > NVMTL_RW_LATE_NS) atomic_store(&gRwLateUntil, now + NVMTL_RW_BACK_NS);
     atomic_store(&score, k);
     if (cb->_rwPage) {   // <wtl> the GPU's own time for it: since it was committed, or since the one before it was done
         const uint64_t was = atomic_exchange(&gRwLandAt, now), from = was > cb->_rwAt ? was : cb->_rwAt; const unsigned us = (unsigned)MIN((now > from ? now - from : 0) / 1000, 100000), a = atomic_load(&gRwPieceUs);
         atomic_store(&gRwPieceUs, MAX(1u, a ? (a * 7 + us) / 8 : us));
+    } else {
+        const uint64_t was = atomic_exchange(&gRwLayerAt, now), from = was > cb->_rwAt ? was : cb->_rwAt; const unsigned us = (unsigned)MIN(gpu > 0 ? (uint64_t)(gpu * 1e6) : (now > from ? now - from : 0) / 1000, 100000), a = atomic_load(&gRwLayerUs);   // by the GPU's clock: the compositor's own frames run in between
+        atomic_store(&gRwLayerUs, MAX(1u, a ? (a * 7 + us) / 8 : us));
     }   // </wtl>
     cb->_rwAt = 0;
-    if (cb->_rwLeftAt) { cb->_rwLeftAt = 0; atomic_fetch_sub(&gRwOut, 1); }
+    if (cb->_rwLeftAt) { cb->_rwLeftAt = 0; atomic_fetch_sub(&gRwOut, 1); if (line) @synchronized (nvmtl_rw_line_lock()) { [gRwLine removeObjectIdenticalTo:cb]; } }
 }
 #endif
