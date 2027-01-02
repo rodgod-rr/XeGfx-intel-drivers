@@ -255,8 +255,9 @@ static StdVideoH264LevelIdc level(int idc)
 static int update_params(XeH264Dec *d)
 {
     XeVk *v = d->vk;
-    static StdVideoH264SequenceParameterSet sps[32]; static StdVideoH264PictureParameterSet pps[256];
-    static StdVideoH264ScalingLists ssl[32], psl[256]; static int32_t off[32][256];
+    // per thread: an app can open several decoders at once, each on its own thread (issue 66)
+    static __thread StdVideoH264SequenceParameterSet sps[32]; static __thread StdVideoH264PictureParameterSet pps[256];
+    static __thread StdVideoH264ScalingLists ssl[32], psl[256]; static __thread int32_t off[32][256];
     uint32_t ns = 0, np = 0;
     for (int i = 0; i < 32; i++) {
         const H264Sps *s = &d->params.sps[i]; if (!s->valid) continue;
@@ -463,6 +464,12 @@ static int decode_pending(XeH264Dec *d)
             }
         }
     }
+    // a session that starts between key pictures has nothing to predict from: an error, as Apple's decoder answers, not a green
+    // picture (issue 66). A recovery point is a start of its own: the stream fills the picture in over the next ones
+    bool have_ref = false; for (int k = 0; k < d->ndpb; k++) if (d->dpb[k].ref && !d->dpb[k].nonexist) have_ref = true;
+    if (!have_ref && !second && !sl->idr && sl->slice_type != 2 && !d->recovery) {
+        d->auN = 0; d->auSlices = 0; XERR("no reference picture (the session starts between key pictures)"); return -1; }
+    d->recovery = false;
     int top, bot; h264_poc(&d->poc, sps, sl, &top, &bot);
     int surf = second ? d->fld.surf : -1;
     for (int i = 0; i < XEDEC_SURFACES && surf < 0; i++) {
@@ -576,6 +583,7 @@ int xeh264dec_nal(XeH264Dec *d, const uint8_t *nal, size_t len)
     int r = (t == H264_NAL_SPS || t == H264_NAL_PPS || t == H264_NAL_AUD || t == H264_NAL_SEI || t == H264_NAL_EOSEQ) ? decode_pending(d) : 0;
     if (t == H264_NAL_SPS) { if (!h264_parse_sps(&d->params, nal, len)) d->params_dirty = true; }
     else if (t == H264_NAL_PPS) { if (!h264_parse_pps(&d->params, nal, len)) d->params_dirty = true; }
+    else if (t == H264_NAL_SEI && h264_sei_recovery(nal, len)) d->recovery = true;
     return r;
 }
 

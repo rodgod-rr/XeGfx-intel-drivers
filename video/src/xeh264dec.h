@@ -22,6 +22,7 @@ typedef struct {
     int x0[XEDEC_SURFACES], y0[XEDEC_SURFACES];
     XeDecRef dpb[16]; int ndpb;
     H264Params params; H264PocState poc;
+    bool recovery;                  // a recovery point was announced: the next picture may start the stream
     bool params_dirty;              // an SPS or PPS changed: new session parameters before the next picture
     int max_long_term_frame_idx, prev_ref_frame_num, last_ref_surf, last_top, last_bot;
     struct { bool valid; int surf, par, frame_num, ref, top, bot, w, h; } fld;

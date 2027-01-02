@@ -24,4 +24,5 @@ xcrun clang $CF -o "$O/xeenctest" tools/xeenctest.c src/xeenc.c
 xcrun clang $CF -fobjc-arc -o "$O/xevtenctest" tools/xevtenctest.m $VTSRC $FW -framework AVFoundation -framework Foundation
 xcrun swiftc -O -o "$O/encpsnr" tools/encpsnr.swift
 xcrun clang $CF -fobjc-arc -o "$O/xevtmovtest" tools/xevtmovtest.m $VTSRC $FW -framework AVFoundation -framework Foundation
+xcrun clang $CF -fobjc-arc -o "$O/xevtpair" tools/xevtpair.m $VTSRC $FW -framework AVFoundation -framework Foundation -framework Metal
 echo "built: $O/xeh264test $O/xevp9test $O/h264ref $O/libnmxvt.dylib $O/xevttest"

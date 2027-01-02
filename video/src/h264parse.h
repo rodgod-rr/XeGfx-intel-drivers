@@ -68,6 +68,7 @@ bool h264_next_lenpfx(const uint8_t *buf, size_t size, int n, size_t *pos, const
 // unsupported unit (slice groups, unknown parameter set). For slices *out is filled; parameter sets update *p.
 int h264_parse_sps(H264Params *p, const uint8_t *nal, size_t len);
 int h264_parse_pps(H264Params *p, const uint8_t *nal, size_t len);
+bool h264_sei_recovery(const uint8_t *nal, size_t len);
 int h264_parse_slice_header(const H264Params *p, const uint8_t *nal, size_t len, H264Slice *out);
 
 // Picture order count of the picture whose first slice is s (8.2.1); updates the state after a reference picture.
