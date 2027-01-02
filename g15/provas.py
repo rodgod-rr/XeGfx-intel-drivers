@@ -7,6 +7,7 @@
   python3 g15/provas.py feito jogo [nota]     voce fez e deu certo (sono, noite, dia e energia: ele confere no log antes de aceitar)
   python3 g15/provas.py falhou jogo nota      voce fez e deu errado
   python3 g15/provas.py dispensa dia motivo   quem publica decidiu sair sem ela: fica escrito, nao vira ok (uma que falhou nao se dispensa)
+  python3 g15/provas.py provocado X.panic motivo   aquela queda foi de proposito, num teste: deixa de contar, e a prova de falhas diz que houve
   python3 g15/provas.py pronto [--final]      diz o que falta (beta, ou versao oficial com --final)
 
 A versao e a do pacote ($XB/pacote). Se o codigo do driver mudar depois do pacote, as provas dele nao valem para o codigo novo. Resultados em out/provas/."""
@@ -121,12 +122,17 @@ def video(d):
     for n, o in (('dois H.264 juntos', 'c'), ('H.264 e HEVC juntos', 'b')): passo(n, [b + '/xevtpair', 'pair', d + '/a.mov', f'{d}/{o}.mov', '10'], r'hardware yes, 20 sessions, 0 with', **P)
     passo('comeco no meio', [b + '/xevtpair', 'middle', d + '/a.mov', '3', '20'], r'hardware yes, 18 samples, 0 pictures, 18 errors', **P)
     ruins = [n for n, c in r if not c]; return not ruins, f'{len(r) - len(ruins)} de {len(r)}' + (': falhou ' + ', '.join(ruins) if ruins else '')
-RELATOS = ('/Library/Logs/DiagnosticReports', os.path.expanduser('~/Library/Logs/DiagnosticReports'))
+# o macOS passa o relatorio para Retired minutos depois da queda: as duas pastas contam
+RELATOS = tuple(d + s for d in ('/Library/Logs/DiagnosticReports', os.path.expanduser('~/Library/Logs/DiagnosticReports')) for s in ('', '/Retired'))
+PROVOCADOS = f'{RAIZ}/out/provas/provocados.tsv'
+provocados = lambda: {l.split('\t')[0]: l.split('\t')[-1] for l in le(PROVOCADOS).split('\n') if l}
 def caidos(desde):
     """Panicos, e programas que cairam com o nosso driver carregado. As nossas proprias provas (a pasta do repositorio e as temporarias) nao contam."""
-    r = []
+    r = []; vistos = set(provocados())
     for d in RELATOS:
         for f in glob.glob(d + '/*.panic') + glob.glob(d + '/*.ips'):
+            if os.path.basename(f) in vistos: continue
+            vistos.add(os.path.basename(f))
             try:
                 if os.path.getmtime(f) < desde: continue
                 t = open(f, encoding='utf-8', errors='replace').read()
@@ -135,6 +141,10 @@ def caidos(desde):
             if f.endswith('.panic') or 'panicString' in t: r.append('panico ' + os.path.basename(f))
             elif re.search(r'"bug_type"\s*:\s*"309"', t) and re.search(r'NVMTLDriverXe|libvulkan_intel|libnmxvt|libnvmtl_translate', t) and not re.search(r'^/(private/)?(tmp|var/folders)/|/XeGfx-341/|/xegfx-build/', p): r.append(os.path.basename(f))
     return r
+def depropos(desde):
+    """As quedas de proposito desta versao, para a nota."""
+    p = provocados(); n = sorted({os.path.basename(f) for d in RELATOS for f in glob.glob(d + '/*.panic') if os.path.basename(f) in p and os.path.getmtime(f) >= desde})
+    return ''.join(f'; de proposito: {x} ({p[x]})' for x in n)
 def mac():
     ligou = time.time() - int(re.search(r'sec = (\d+)', roda(['sysctl', '-n', 'kern.boottime'])[0])[1]); ruim = []
     if le(INST) != versao(): ruim.append(f'instalada {le(INST) or "nenhuma"}, pacote {versao()}')
@@ -153,7 +163,7 @@ def mac():
     ruins, q = desenhos(NVMTL_PROCESS_ENV='1', NVMTL_AIRCACHE=d + '/aircache'); novos = sum(len(f) for _, _, f in os.walk(d)); certo &= grava('cache-vazio', not ruins and novos > 20, f'{q - len(ruins)} de {q}, {novos} arquivos refeitos' + (': falhou ' + ', '.join(ruins) if ruins else ''))
     t, c = roda(['out/webgl-pontos', '16'], 40); certo &= grava('webgl', not c and 'contexto vivo' in t, t.strip().split('\n')[-1])
     certo &= grava('video', *video(d)); depois = int(roda(['sysctl', '-n', 'debug.xeaccel_iop_fail'])[0] or 0); x = caidos(os.path.getmtime(INST))
-    roda(['/usr/bin/trash', d]); return certo & grava('falhas', not depois and not x, f'envios perdidos {depois}' + (f' ({depois - antes} nestas provas)' if depois else '') + (', ' + ', '.join(x[:5]) if x else ', nada caiu desde a instalacao'))
+    roda(['/usr/bin/trash', d]); return certo & grava('falhas', not depois and not x, f'envios perdidos {depois}' + (f' ({depois - antes} nestas provas)' if depois else '') + (', ' + ', '.join(x[:5]) if x else ', nada caiu desde a instalacao') + depropos(os.path.getmtime(INST)))
 
 # ---- o que voce faz: o que da para conferir no log e conferido
 def dormiu():
@@ -205,6 +215,10 @@ def main():
         r = estado().get(a[1])
         if r and r[1] == 'FALHOU': sys.exit(f'nao gravei: {a[1]} falhou nesta versao ({r[3]})')
         grava(a[1], 'pulada', ' '.join(a[2:])); return
+    if modo == 'provocado':
+        if len(a) < 3 or not a[1].endswith('.panic') or not any(os.path.exists(f'{d}/{a[1]}') for d in RELATOS): sys.exit('qual relatorio .panic, e por que? So vale um que exista')
+        with open(PROVOCADOS, 'a', encoding='utf-8') as f: f.write(f'{a[1]}\t{time.strftime("%d/%m %H:%M")}\t{re.sub(chr(92) + "s+", " ", " ".join(a[2:]))[:200]}\n')
+        print(f'de proposito: {a[1]}'); return
     if modo not in ('', 'pronto'): sys.exit(__doc__)
     falta = mostra(final or not modo); print(f'\n{"versao oficial" if final or not modo else "beta"}: ' + ('PRONTO' if not falta else 'falta ' + ', '.join(falta)))
     if modo: sys.exit(bool(falta))

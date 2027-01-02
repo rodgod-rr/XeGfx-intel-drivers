@@ -62,9 +62,13 @@ for prog, ruim in {'out/alinha4': 'ERRO', 'out/amostras': '56 casos, 10 com erro
                    'out/mpsgraph-matriz': 'wrong 12', 'out/solta-superficie': 'rounds 40, failed 3', 'out/pagina-solta': 'no buffer', 'out/dois-processos': 'quadros errados na tela 40 de 300', 'out/copia-pixel': 'FAILED: 15 of 22 copies are the picture itself'}.items():
     P.roda = lambda cmd, seg=60, **a: (ruim if cmd[0] == prog else certo[cmd[0]], 0); r = cala(P.desenhos)[0][0]; ok(r and all(x.startswith(prog) for x in r), f'{prog}: "{ruim}" is a failure')
 P.roda = lambda cmd, seg=60, **a: (certo[cmd[0]], 134 if cmd[0] == 'out/pontos' else 0); ok(len(cala(P.desenhos)[0][0]) == 5, 'the right words and then a crash: a failure')
-os.makedirs(T + '/r'); P.RELATOS = (T + '/r',); j = lambda f, tipo, prog, lib: open(f'{T}/r/{f}', 'w').write('{"app_name":"x","bug_type":"%s"}\n{ "procPath" : "%s", "usedImages" : [ {"name":"%s"} ] }' % (tipo, prog.replace('/', '\\/'), lib))
+os.makedirs(T + '/r'); RELATOS = P.RELATOS; P.RELATOS = (T + '/r',); P.PROVOCADOS = T + '/prov.tsv'; j = lambda f, tipo, prog, lib: open(f'{T}/r/{f}', 'w').write('{"app_name":"x","bug_type":"%s"}\n{ "procPath" : "%s", "usedImages" : [ {"name":"%s"} ] }' % (tipo, prog.replace('/', '\\/'), lib))
 j('Safari-1.ips', '309', '/Applications/Safari.app/Contents/MacOS/Safari', 'NVMTLDriverXe'); j('mds-1.ips', '309', '/usr/bin/mds', 'libSystem'); j('banca-1.ips', '309', '/private/tmp/x/banca', 'NVMTLDriverXe'); j('uso-1.ips', '202', '/Applications/Safari.app/Contents/MacOS/Safari', 'NVMTLDriverXe')
 ok(P.caidos(0) == ['Safari-1.ips'], 'a crash with our driver loaded counts; without it, of a test of ours, or a report that is not a crash does not'); j('Kernel-1.ips', '210', '', 'panicString'); ok('panico Kernel-1.ips' in P.caidos(0), 'a panic counts'); ok(P.caidos(time.time() + 60) == [], 'only what came after the installation')
+ok(any(d.endswith('/Retired') for d in RELATOS), 'the folder where macOS puts a panic away is looked at too'); os.makedirs(T + '/r/Retired'); P.RELATOS = (T + '/r', T + '/r/Retired'); P.PROVOCADOS = T + '/prov.tsv'
+for n in ('Kernel-2.panic', 'Kernel-3.panic'): open(f'{T}/r/Retired/{n}', 'w').write('panic')
+open(T + '/r/Kernel-2.panic', 'w').write('panic'); ok(P.caidos(0).count('panico Kernel-2.panic') == 1 and 'panico Kernel-3.panic' in P.caidos(0), 'a panic in Retired counts, and one in both folders counts once')
+open(P.PROVOCADOS, 'w').write('Kernel-2.panic\t02/01 14:00\ttest of the recorder\n'); c = P.caidos(0); ok('panico Kernel-2.panic' not in c and 'panico Kernel-3.panic' in c and 'test of the recorder' in P.depropos(0), 'one caused on purpose does not count and is told; the others still count')
 P.roda = real; ok(P.roda(['sleep', '5'], 1)[1] == 124, 'a program that hangs is stopped and counts as a failure')
 print('failures:', erros); sys.exit(bool(erros))
 P

@@ -102,14 +102,14 @@ If macOS refuses the command, use **Reset NVRAM** in OpenCore. Do not leave thes
 For a Mac that stops completely, with no panic report. This only records; it does not prevent the freeze.
 
 1. Add `xegfxbox=2` to the boot-args and restart. Use the Mac as usual.
-2. When it freezes, note the time and what still reacts (pointer, Caps Lock light, sound). **Wait two full minutes** before you hold the power button. It may restart by itself after one: that is the recorder's panic, and a good result.
+2. When it freezes, note the time and what still reacts (pointer, Caps Lock light, sound). **Wait two full minutes**, then hold the power button until the Mac is off. After one minute the recorder makes the Mac panic; some restart by themselves then, others stay frozen (the test laptop did, with `debug=0x100` in its boot-args). The report is saved either way.
 3. Start the Mac again and, before another restart, run:
 
 ```bash
-cd /Library/XeGfx-G15/logs && D=$(ls -d 2* | tail -2 | head -1) && zip ~/Desktop/xegfx-box.zip $D/box-*.txt $D/guarda.log $D/xegfx.log
+cd /Library/XeGfx-G15/logs && D=$(ls -d 2* | tail -2 | head -1) && zip ~/Desktop/xegfx-box.zip $D/box-*.txt $D/guarda.log $D/xegfx.log $(find /Library/Logs/DiagnosticReports -name 'Kernel*.panic' -mtime -1 2>/dev/null)
 ```
 
-4. Attach `xegfx-box.zip` to your issue, and the newest `.panic` file in `/Library/Logs/DiagnosticReports` if there is one from that time. Say whether you waited the two minutes.
+4. Attach `xegfx-box.zip` to your issue: the command also puts the panic report in it, if there is one from the last day. Say whether you waited the two minutes and whether the Mac restarted by itself.
 5. Take `xegfxbox=2` out when you are done: it writes to the disk every second.
 
 What it tells: lines that go on until the power was cut mean that programs still ran, and only the picture or the keyboard was gone. Lines that stop and a panic report that names `XeGfx box` mean that the kernel still ran and programs did not. Lines that stop and no report mean that no processor answered any more, which points below the driver's own code: power, sleep states, memory or another part of the machine.

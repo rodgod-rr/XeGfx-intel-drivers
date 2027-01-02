@@ -101,14 +101,14 @@ XeGfx 会在 NVRAM 中为每次启动计数，直到桌面运行满三分钟，�
 适用于完全停住且没有 panic 报告的 Mac。它只做记录，不能防止卡死。
 
 1. 在 boot-args 中加入 `xegfxbox=2` 并重启，照常使用。
-2. 卡死时，记下时间以及还有什么有反应（指针、Caps Lock 灯、声音）。**等满两分钟**再按住电源键。它可能在一分钟后自行重启：那是记录器触发的 panic，是好结果。
+2. 卡死时，记下时间以及还有什么有反应（指针、Caps Lock 灯、声音）。**等满两分钟**，然后按住电源键直到关机。一分钟后记录器会触发 panic：有的 Mac 会自行重启，有的会一直停住（我们的测试笔记本在 boot-args 中有 `debug=0x100` 时就是这样）。两种情况下报告都会保存。
 3. 重新开机，在再次重启之前运行：
 
 ```bash
-cd /Library/XeGfx-G15/logs && D=$(ls -d 2* | tail -2 | head -1) && zip ~/Desktop/xegfx-box.zip $D/box-*.txt $D/guarda.log $D/xegfx.log
+cd /Library/XeGfx-G15/logs && D=$(ls -d 2* | tail -2 | head -1) && zip ~/Desktop/xegfx-box.zip $D/box-*.txt $D/guarda.log $D/xegfx.log $(find /Library/Logs/DiagnosticReports -name 'Kernel*.panic' -mtime -1 2>/dev/null)
 ```
 
-4. 把 `xegfx-box.zip` 附到你的 issue；如果 `/Library/Logs/DiagnosticReports` 中有那个时间的 `.panic` 文件，也请附上。请说明你是否等了两分钟。
+4. 把 `xegfx-box.zip` 附到你的 issue：如果最近一天内有 panic 报告，该命令也会把它放进去。请说明你是否等了两分钟，以及 Mac 是否自行重启。
 5. 用完后去掉 `xegfxbox=2`：它每秒都写磁盘。
 
 ## 回退（卸载）
