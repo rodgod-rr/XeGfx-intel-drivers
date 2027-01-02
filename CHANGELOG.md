@@ -4,7 +4,7 @@ Versions are the kext's `CFBundleVersion`. "Booted" means the version ran on the
 
 ## rodgod-rr 0.3.3 (not released yet; 0.3.3-beta.1 is a pre-release of it)
 
-Tested so far on one laptop (the G15, display 12) and in the simulated machines, with the data people sent. What is new is on by default; each has its switch.
+Tested so far on one laptop (the G15, display 12) and in the simulated machines, with the data people sent. Not tested yet: a monitor on HDMI or USB-C. Power on the G15, against a build from just before 0.3.2: 1.8 to 1.9 W instead of 1.6 to 1.7 with a still screen, and 5.9 and 8.6 W instead of 6.1 and 8.9 with a small window moving at 60 and 120 Hz. What is new is on by default; each has its switch.
 
 - **A monitor as the only display, on DisplayPort, USB-C or an HDMI port that is DisplayPort inside** ([#42](https://github.com/rodgod-rr/XeGfx-intel-drivers/issues/42), a NUC11, `9a49`). Not yet confirmed on that machine as a whole.
   The driver asked the laptop panel's channel (AUX A) for the display's name, and nobody answers there. It now uses the channel of the port the picture leaves by; the owner of that NUC found the same independently and read the name and the refresh rates that way.
