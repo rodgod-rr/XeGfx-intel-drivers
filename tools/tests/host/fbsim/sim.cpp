@@ -300,6 +300,7 @@ int main(int argc, char **argv) {
     hw().forgets = opt["forgets"];                                       // a panel that forgets who sets its brightness (issue 43)
     hw().oneWrite = opt["onewrite"];                                     // a panel that wants pattern and levels in one message (issue 46)
     hw().ownEntry = opt["entry"]; hw().wantPair = opt["pair"]; hw().wantTable = opt["table"]; hw().wantTps4 = opt["tps4"];   // what a panel may ask for once it was off (issue 60)
+    hw().wantArmed = opt["armed"]; hw().wantName = opt["name"]; hw().wantKept = opt["kept"];
     hw().noLock = opt["nolock"];                                         // a panel that never gets symbol lock once it was off (issue 46)
     hw().flaky = opt["flaky"]; hw().remux = opt["remux"]; hw().dsc = opt["dsc"];   // hw.h says what each is
     hw().fast = opt["fast"]; hw().dispFast = opt["dispfast"]; hw().noStamp = opt["nostamp"];   // the clocks, ppm (xifb_vblclock.h)

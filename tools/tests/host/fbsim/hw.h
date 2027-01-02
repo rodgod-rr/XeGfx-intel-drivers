@@ -159,12 +159,17 @@ struct Hw {
     // What a panel could hold the driver to once it was off; which of them issue 60's does is not known. It comes back on entry 3 of its rates and
     // wants the firmware's back; wants rate and lanes in one message; only takes a rate from its table; only locks on TPS4
     bool ownEntry = false, inPair = false, wantPair = false, wantTable = false, wantTps4 = false, cold = false;
+    // and three more, after its owner had ruled some of those out: the lanes' levels armed again once the port's PLL runs, the source's name, and what
+    // the firmware had told it with the picture on
+    bool wantArmed = false, armed = false, wantName = false, wantKept = false;
+    void armedBy(uint32_t was, uint32_t now) { if (!(was >> 31) && now >> 31 && pllGood(pll())) armed = true; }
+    bool kept() { return dpcd[0x10d] == 0x21 && dpcd[0x32a] == 0x5a; }
     static unsigned entryRate(unsigned i) { static const unsigned t[8] = { 8100, 10800, 12150, 13500, 16200, 21600, 27000, 0 }; return t[i & 7]; }
     void caps() {
         if (wantTable) { dpcd[0x700] = 3; for (unsigned i = 0; i < 8; i++) { dpcd[0x10 + 2 * i] = (uint8_t)entryRate(i); dpcd[0x11 + 2 * i] = (uint8_t)(entryRate(i) >> 8); } }
         if (wantTps4) { dpcd[0] = 0x14; dpcd[3] |= 0x80; }
     }
-    void sinkReset() { sinkClear(); caps(); cold = true; inPair = false; if (ownEntry) dpcd[0x115] = 3; if (wantTable) dpcd[0x100] = m->dpcd.at(0x100); }
+    void sinkReset() { sinkClear(); caps(); cold = true; armed = false; inPair = false; if (ownEntry) dpcd[0x115] = 3; if (wantTable) dpcd[0x100] = m->dpcd.at(0x100); }
     void sinkClear() { dpcd = m->dpcd; ownLight(false); for (uint32_t a : { 0x100u, 0x101u, 0x102u, 0x107u, 0x108u, 0x115u, 0x120u, 0x160u, 0x170u, 0x202u, 0x203u, 0x204u, 0x2008u }) dpcd[a] = 0; dpcd[0x600] = 1; }
     // does what the port sends and what the sink was told go together
     void train() {
@@ -178,7 +183,8 @@ struct Hw {
         else if (cr && ((told == 2 && pat == 1) || (told == 3 && pat == 4) || (told == 7 && pat == 5 && !(dpcd[0x102] & 0x20)))) { if (!eq) trainings++; eq = true; if (mon) shown = true; }
         else if (told == 0 && pat != 3) cr = eq = false;
         if (((noLock && trainedOnce) || badStart) && told) eq = false;
-        const bool deaf = told > 1 && ((oneWrite && !inOne) || (cold && ownEntry && dpcd[0x115] != m->dpcd.at(0x115)) || (cold && wantTps4 && told != 7)); if (deaf) eq = false;      // wants the pattern and the lanes' levels in one message
+        const bool deaf = told > 1 && ((oneWrite && !inOne) || (cold && ownEntry && dpcd[0x115] != m->dpcd.at(0x115)) || (cold && wantTps4 && told != 7) ||
+                                       (cold && ((wantArmed && !armed) || (wantName && !(dpcd[0x300] == 0 && dpcd[0x301] == 0xaa && dpcd[0x302] == 1)) || (wantKept && !kept())))); if (deaf) eq = false;      // wants the pattern and the lanes' levels in one message
         const uint8_t l = (uint8_t)((cr ? 1 : 0) | (eq ? 6 : (noLock || deaf || badStart) && cr && told > 1 ? 2 : 0)); trainedOnce = true;
         dpcd[0x202] = n > 1 ? (uint8_t)(l | l << 4) : l; dpcd[0x203] = n > 2 ? (uint8_t)(l | l << 4) : 0; dpcd[0x204] = eq ? 0x81 : 0x80;
     }
@@ -225,7 +231,7 @@ struct Hw {
         if (o >= 0x800000) { r(o) = v; return; }
         const int w = needs(o);
         if (!well(w)) { fault(str("%05x is written with its power well (%d) off", o, w)); return; }
-        look(o); if (in(o, 0x162600, 0x162700)) { r(o + 0x200) = v; return; }
+        look(o); if (in(o, 0x162600, 0x162700)) { if (o == 0x162694) armedBy(r(0x162894), v); r(o + 0x200) = v; if (o == 0x162694) train(); return; }
         const uint32_t was = r(o); r(o) = v;
         const bool set = v & ~was & 1u << 31, clr = was & ~v & 1u << 31;
         if (ext() && o == 0x64000 && v >> 31) fault("port A is turned on, the picture leaves by another");
@@ -327,7 +333,7 @@ struct Hw {
         memset(bar + 0x42000, 0, 0x90000 - 0x42000); memset(bar + 0xc2000, 0, 0x8000); memset(bar + 0x162000, 0, 0x3000);
         r(0x42000) = 0x88000000; r(0x46000) = 0x00800518; r(0x70028) = 0xa0f; r(0x7003c) = 0xb1034602; r(0xc6204) = raw; r(0x51004) = strap; r(0x46434) = dcpr;
         for (uint32_t d : { 0x45008u, 0x44fe8u, 0x44300u, 0x44304u }) if (fw.count(d)) r(d) = fw[d] & ~(3u << 30);
-        r(0x164280) = 0x01e07c00; r(0x64c00) = 0x23000000; r(0xc2000) = 0x900; r(0x162014) = 0x12040448; r(0x162028) = 0x0003000a; r(0x1628a0) = 0x50035b7c;   // every port's clock gated, PLL 0 chosen
+        r(0x164280) = 0x01e07c00; r(0x64c00) = 0x23000000; r(0xc2000) = 0x900; r(0x162014) = 0x12040448; r(0x162028) = 0x0003000a; r(0x1628a0) = 0x50035b7c; r(0x162894) = 0x90280000;   // every port's clock gated, PLL 0 chosen
         r(0x162100) = fw[0x162100] & ~(1u << 31) & ~0xeu; r(0x162104) = 0x81440404; r(0x162120) = 0x000d0280; r(0x64000) = 0x80;
     }
     void boot(const Machine &mm, uint8_t *b) {
@@ -335,9 +341,10 @@ struct Hw {
         for (auto &x : m->regs) { if (x.first == 1) lat[0] = x.second; else if (x.first == 2) lat[1] = x.second; else if (x.first == 3) sagv = x.second; else r(x.first) = x.second; }
         if (pwm != 0xc8250) for (uint32_t o : { 0u, 4u, 8u }) { r(pwm + o) = r(0xc8250 + o); r(0xc8250 + o) = 0; }
         port = r(0x60400) >> 27 & 15; if (dsc) r(0x78004) = 1u << 31;
+        if (!r(0x162894)) r(0x162894) = 0x90280000;                      // TX_DW5 of lane 0, with training enable: a link that is up has it
         for (uint32_t o = 0; o < 0x200000; o += 4) if (r(o)) fw[o] = r(o);
         cfgWant[0] = r(cfg(pll(), 0)); cfgWant[1] = r(cfg(pll(), 1));
-        dpcd = m->dpcd; dpcd[0x160] = dsc; caps(); ownLight(true); dpcd[0x600] = 1; lit = ratesRead = true; litAt = 0; cr = eq = true; frameAt = sim().ns; train();
+        dpcd = m->dpcd; dpcd[0x160] = dsc; caps(); ownLight(true); if (wantKept) { dpcd[0x10d] = 0x21; dpcd[0x32a] = 0x5a; } dpcd[0x600] = 1; lit = ratesRead = true; litAt = 0; cr = eq = true; frameAt = sim().ns; train();
     }
 };
 inline Hw &hw() { static Hw h; return h; }

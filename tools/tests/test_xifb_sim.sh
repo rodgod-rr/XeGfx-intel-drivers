@@ -47,7 +47,7 @@ for m in g15 xps9320 lat7430 legion46a6 aspire46a6 lat3450 yoga46a6; do
     # panels other people met: one that wants the training in one message (46), one that trains only the second time it gets power, and all at once
     go $m panel +onewrite=1; go $m sleep $ALL +flaky=1; go $m s3 $ALL +flaky=1 +onewrite=1 +forgets=1 +remux=1 +slow=300
     # what a panel may hold the driver to once it was off (60): one at a time, then together
-    for o in entry pair table tps4; do go $m panel +$o=1; done; go $m sleep $ALL +table=1 +tps4=1; go $m s3 $ALL +entry=1 +pair=1 +onewrite=1
+    for o in entry pair table tps4 armed name kept; do go $m panel +$o=1; done; go $m sleep $ALL +table=1 +tps4=1; go $m s3 $ALL +entry=1 +pair=1 +onewrite=1; go $m s3 $ALL +armed=1 +name=1; go $m sleep $ALL +armed=1 +kept=1
     go $m sleep $ALL +dsc=1                                              # a firmware that compresses the picture: the panel is never turned off
 done
 # a small PC with a monitor on DisplayPort, on each of its ports (issue 42): switched off and on, one that answers in standby, a compressed picture
@@ -105,12 +105,17 @@ slot; plant no-backlight 's/wr\(0xc7204, rd\(0xc7204\) \| 4u\);$/;/' xps9320 sle
 slot; plant levels-apart 's/(msg\[0\] = tps == 4 .*; xifbDpcdPut\(0x102, msg, )1 \+ \(int\)lanes/\11/' legion46a6 panel +onewrite=1 &   # 46
 slot; plant entry-not-back 's/&& now != fPnlDpcd\[4\]/\&\& false/' legion46a6 panel +entry=1 &                                                        # 60
 slot; plant rate-alone 's/xifbDpcdPut\(0x100, two, 2\); \}$/xifbDpcdPut(0x100, two, 1); xifbDpcdPut(0x101, two + 1, 1); }/' g15 panel +pair=1 &             # 60
-slot; plant same-again 's/sinkTrain\(true\)/sinkTrain(false)/' aspire46a6 panel +table=1 &                                                            # 60
+slot; plant same-again 's/sinkTrain\(how\)/sinkTrain(0)/' aspire46a6 panel +table=1 &                                                            # 60
 slot; plant entry-ignored 's/two\[2\] = \{ 0, fPnlDpcd\[1\] \}; if \(old\)/two[2] = { 0, fPnlDpcd[1] }; if (false)/' g15 panel +table=1 &                 # 60
 slot; plant no-tps4 's/fTps4 = rev >= 0x14.*$/fTps4 = false;/' legion46a6 panel +tps4=1 &                                                            # 60
 slot; plant tps4-plain 's/tps == 4 \? 7 :/tps == 4 ? 0x27 :/' legion46a6 panel +tps4=1 &                                                            # 60
-slot; plant one-try 's/if \(!trained && !fMux\.foreign\)/if (false)/' g15 sleep $ALL +flaky=1 &
-slot; plant rates-not-read 's/xifbDpcdGet\(0x010, rates, 16\);//;s/\(edp >= 3 \|\| own\) \&\&/edp >= 3 \&\&/' xps9320 sleep $ALL +remux=1 &
+slot; plant lanes-not-armed 's/if \(lanes\) xifbLanesAgain\(io, fWhy\);/;/' aspire46a6 panel +armed=1 &                                                # 60
+slot; plant lanes-stay-armed 's/h\.wr\(0x162694, h\.rd\(0x162894\) \& ~\(1u << 31\)\);/;/' g15 panel +armed=1 &                                     # 60
+slot; plant no-name 's/how == 1 \&\& !fExt\.port \&\& xifbSourceName/false \&\& xifbSourceName/' legion46a6 panel +name=1 &                                  # 60
+slot; plant kept-not-given 's/xifbSinkGive\(io, fSinkKept, true\)/xifbSinkGive(io, fSinkKept, false)/' xps9320 panel +kept=1 &                         # 60
+slot; plant no-last-try 's/fPanelSink \? 2u : 1u/1u/' legion46a6 panel +kept=1 &                                                                     # 60
+slot; plant one-try 's/!trained && !fMux\.foreign && how <=/false \&\& how <=/' g15 sleep $ALL +flaky=1 &
+slot; plant rates-not-read 's/xifbDpcdGet\(0x010, rates, 16\);//;s/\(edp >= 3 \|\| own\) \&\&/edp >= 3 \&\&/;s/fPanelSink \? 2u : 1u/1u/' xps9320 sleep $ALL +remux=1 &
 slot; plant compressed-off 's/return !fDsc \&\& /return /' legion46a6 sleep $ALL +dsc=1 &
 slot; plant vblank-old 's/&gVblRest, sizeof gVblRest\);/\&gVblRest, sizeof gVblRest); gVblRest = 0;/' g15 vblank $V &
 slot; plant clock-not-held 's/ \* disp \/ mac;/;/' g15 clock $C +fast=123 +dispfast=41667 &

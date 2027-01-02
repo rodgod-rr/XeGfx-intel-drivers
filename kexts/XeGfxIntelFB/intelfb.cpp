@@ -193,6 +193,7 @@ static bool xifbReadEdid(uint8_t *edid, int *len)
 #include "xifb_vbt.h"
 #include "xifb_wm.h"
 #include "xifb_why.h"
+#include "xifb_again.h"
 #include "xifb_ext.h"
 #include "xifb_auxbl.h"
 #include "xifb_blkeep.h"
@@ -1018,6 +1019,7 @@ private:
     }
     void panelRead() {
         linkRead();
+        if (!fSinkKept.held && fPanelErr <= 0) { WhyIo io = { this }; xifbSinkKeep(io, fSinkKept); }   // xifb_again.h: once, as the firmware left it
         if (fMuxOn) { MuxAux a; xifbMuxSinkRead(a, fMuxSink); }
         if (!fPanelCount && !fPnlBl.valid) {
             MuxAux a; xifbPnlBlSave(a, fPnlBl); uint8_t c[2] = {}; a.get(0x701, &c[0]); a.get(0x702, &c[1]);
@@ -1048,9 +1050,10 @@ private:
         return lost;
     }
     // xifb_why.h: kept with the picture on, said when the link does not come back
-    XifbWhy fWhy = {}; static XifbWhy gWhyNow;
+    XifbWhy fWhy = {}; static XifbWhy gWhyNow; XifbSinkKept fSinkKept = {};
     struct WhyIo {
         XeGfxIntelFramebuffer *f; uint32_t rd(uint32_t r) { return f->rd(r); } bool dpcd(uint32_t a, uint8_t *v) { return xifbDpcd(a, v, false); }
+        void wr(uint32_t r, uint32_t v) { f->wr(r, v); } bool dpcdGet(uint32_t a, uint8_t *b, int n) { return xifbDpcdGet(a, b, n); } bool dpcdPut(uint32_t a, const uint8_t *b, int n) { return xifbDpcdPut(a, b, n); }
         void line(const char *s) { XIFBLOG("panel: %s", s); }
         int put(char *b, size_t n, const char *fmt, ...) __attribute__((format(printf, 4, 5))) {
             va_list ap; va_start(ap, fmt); const int w = vsnprintf(b, n, fmt, ap); va_end(ap); return w < 0 ? 0 : (size_t)w < n ? w : n ? (int)n - 1 : 0;
@@ -1060,7 +1063,7 @@ private:
     void panelWhy() {
         WhyIo io = { this }; uint8_t a[3] = {}, b[3] = {};
         for (unsigned i = 0; i < 3; i++) xifbDpcd(0x202 + i, &a[i], false);
-        xifbWhyRead(io, gWhyNow, !isMtl()); xifbWhySay(io, fWhy, gWhyNow); xifbWhyCaps(io);
+        xifbWhyRead(io, gWhyNow, !isMtl()); xifbWhySay(io, fWhy, gWhyNow); xifbWhyCaps(io); xifbSinkGive(io, fSinkKept, false);
         IOSleep(20); for (unsigned i = 0; i < 3; i++) xifbDpcd(0x202 + i, &b[i], false);
         XIFBLOG("panel: why: lanes %02x %02x align %02x, 20 ms later %02x %02x align %02x", a[0], a[1], a[2], b[0], b[1], b[2]);
     }
@@ -1199,16 +1202,22 @@ private:
         fPanelAuxMs = 200 + auxWait;
     }
     // sink to D0, the link settings the firmware chose, the port on, training. The port's clock and the transcoder's set-up are there
-    bool sinkTrain(bool anew) {
+    // how: 0 as the firmware had it, 1 as i915 starts a link from nothing, 2 as the firmware had it with all the panel was told then (xifb_again.h)
+    bool sinkTrain(unsigned how) {
         const XifbPanel &s = fPnl;
         uint8_t b = 1; xifbDpcd(0x600, &b, true); IOSleep(1);
         if (fMux.foreign && fPanelSink) { MuxAux a; fMuxFixed = xifbMuxSinkWrite(a, fMuxSink); }
         const uint8_t code[2] = { fPnlDpcd[2], 1 }; xifbDpcdPut(0x107, code, 2);   // spread, and 8b/10b coding: always 1, as i915 does, since a sink may read back 0 there
-        if (anew) linkAnew(); else linkAsBefore();
+        WhyIo io = { this }; const bool lanes = how && !fExt.port && !isMtl();   // port A's combo PHY
+        if (how == 1 && !fExt.port && xifbSourceName(io)) XIFBLOG("panel: it did not know who drives it: told");
+        if (how == 2) { const unsigned n = xifbSinkGive(io, fSinkKept, true); XIFBLOG("panel: %u of its own settings given back", n); }
+        if (how == 1) linkAnew(); else linkAsBefore();
+        if (lanes) xifbLanesAgain(io, fWhy);                         // i915 does this twice as well: before the port is on, and with the first pattern
         // TPS1 on the port, then the port buffer (intel_ddi_prepare_link_retrain)
         wr(0x60540, (s.tp & ~(7u << 8)) | (1u << 31));
         wr(fDdi, s.ddi | (1u << 31)); IODelay(600);
         if (!waitReg(fDdi, 1u << 7, 0, 10)) XIFBLOG("panel: port buffer still idle (%08x)", rd(fDdi));
+        if (lanes) xifbLanesAgain(io, fWhy);
         return linkTrain();
     }
     // --- a monitor on DisplayPort (xifb_ext.h); boot-arg xeintelfbext=0: the port is not looked at, as before ---
@@ -1267,7 +1276,7 @@ private:
         const uint64_t t0 = mach_absolute_time(); const int was = fPanelErr; fPanelErr = 0; const uint32_t fec = 1u << 30;
         fPnl.tp |= rd(0x60540) & fec; portOff(); fPnl.tp &= ~fec; wr(0x60540, rd(0x60540) & ~fec);
         uint8_t b = fDsc; xifbDpcd(0x120, &b, true); if (fDsc) xifbDpcd(0x160, &fExtDsc, true);
-        bool ok = sinkTrain(false); if (!ok) { portOff(); fPanelErr = 0; ok = sinkTrain(true); }
+        bool ok = sinkTrain(0); if (!ok) { portOff(); fPanelErr = 0; ok = sinkTrain(1); }
         const uint32_t tp = (fPnl.tp & ~(7u << 8)) | (1u << 31) | (3u << 8);
         wr(0x60540, tp); b = 0; xifbDpcd(0x102, &b, true); if (fDsc) wr(0x60540, tp | fec);
         fExt.done(ok, extState());
@@ -1334,14 +1343,15 @@ private:
         // the choice too and leaves PLL 0: a panel on PLL 1 stayed dark (i915 icl_ddi_combo_enable_clock(): the choice, then the gate)
         if ((rd(0x164280) & 3u) != s.dpll) wr(0x164280, (rd(0x164280) & ~3u) | s.dpll);
         wr(0x164280, rd(0x164280) & ~(1u << 10)); wr(0x46140, s.clk); wr(0x60400, s.func & ~(1u << 31));
-        const int before = fPanelErr; bool trained = sinkTrain(false);
+        const int before = fPanelErr; bool trained = sinkTrain(0);
         // Once more with the panel's power off in between, and set up from nothing: i915 also gives a link that fails a second whole mode set before it gives up
-        // (intel_dp_start_link_train, seq_train_failures). Not on a mux: xifb_mux.h has its own second try, and the panel may be away
-        if (!trained && !fMux.foreign) {
-            XIFBLOG("panel: the link did not train (err %d, lanes %02x %02x align %02x, %s in %u ms): once more, after 500 ms without power", fPanelErr,
-                    fPanelSt[0], fPanelSt[1], fPanelSt[2], fPanelSink ? "answered" : "no answer", fPanelAuxMs);
+        // (intel_dp_start_link_train, seq_train_failures). Then a last time with all the panel had been told while it had a picture. Not on a mux:
+        // xifb_mux.h has its own second try, and the panel may be away
+        for (unsigned how = 1; !trained && !fMux.foreign && how <= (fPanelSink ? 2u : 1u); how++) {
+            XIFBLOG("panel: the link did not train (err %d, lanes %02x %02x align %02x, %s in %u ms): %s, after 500 ms without power", fPanelErr,
+                    fPanelSt[0], fPanelSt[1], fPanelSt[2], fPanelSink ? "answered" : "no answer", fPanelAuxMs, how == 1 ? "once more" : "a last time");
             portPanelOff(); IOSleep(500);
-            fPanelErr = before; fPanelAgain++; sinkOn(); trained = sinkTrain(true);
+            fPanelErr = before; fPanelAgain++; sinkOn(); trained = sinkTrain(how);
         }
         if (!trained) panelWhy();
         // normal pixels; the sink out of training (intel_dp_stop_link_train)
