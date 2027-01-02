@@ -1,4 +1,5 @@
 use crate::fxhash::{HashMap, HashSet};
+use std::borrow::Cow;
 
 pub(super) fn location_index_with_static(
     body: &str,
@@ -1067,6 +1068,71 @@ pub(super) fn static_init_foldable_values(ll: &str) -> HashMap<String, StaticVal
         return HashMap::default();
     }
     static_init_global_values(ll).into_iter().filter(|(name, _)| foldable.contains_key(name)).collect()
+}
+
+// `load iN, ptr addrspace(2) getelementptr (.., @global, ..)` of one word of a vector the initializer leaves behind
+fn vector_word(ll: &str, rhs: &str, values: &HashMap<String, StaticValue>, layouts: &Layouts) -> Option<StaticValue> {
+    let (ty, address) = rhs.strip_prefix("load ")?.split_once(", ptr addrspace(2) ")?;
+    let (width, mask) = integer_result_width_and_mask(ty.trim())?;
+    let address = address.split(", align").next()?;
+    let (base, src_ty, path) = gep_parts(address)?;
+    let StaticValue::Vector(words) = values.get(&base)? else { return None };
+    let element = format!(" x {}> ", ty.trim());
+    if width % 8 != 0 || !ll.lines().any(|l| l.starts_with(&format!("{base} = ")) && l.contains(&element)) {
+        return None;
+    }
+    let bytes = u64::from(width) / 8;
+    let at = match path[..] {
+        [at] if src_ty == "i8" => u64::try_from(at).ok()?,
+        [0, word] if src_ty.starts_with('<') && src_ty.contains(&format!(" x {}>", ty.trim())) => u64::try_from(word).ok()? * bytes,
+        _ => layouts.gep_offset(&src_ty, &path)?,
+    };
+    (at % bytes == 0).then(|| words.get((at / bytes) as usize).map(|w| StaticValue::Int(w & mask))).flatten()
+}
+
+/// A shader may call a `[[visible]]` function that nothing supplies, behind a branch its function constants decide (RenderBox's
+/// `custom_blend` on macOS 27, issue 71). With the constants known, that branch is written as taken or not, so that the call goes
+/// away with its block instead of refusing the shader. Only functions with such a call are looked at: nothing else changes.
+pub(crate) fn decide_branches_around_visible_calls(ll: &str) -> Option<String> {
+    let calls = |l: &str| l.contains("call ") && (l.contains(".MTL_VISIBLE_FN_REF(") || l.contains(".MTL_UNRESOLVED_VISIBLE_FN("));
+    if !ll.lines().any(calls) {
+        return None;
+    }
+    // a word read from a vector is a read like the others: without those lines, the vector stays among what is known
+    let word = |l: &str| l.contains(" = load ") && l.contains(", ptr addrspace(2) getelementptr");
+    let values = static_init_foldable_values(&ll.split_inclusive('\n').filter(|l| !word(l)).collect::<String>());
+    let layouts = Layouts::new(ll);
+    let mut lines: Vec<Cow<'_, str>> = ll.split_inclusive('\n').map(Cow::Borrowed).collect();
+    let mut decided = false;
+    for (init, range) in function_bodies(ll) {
+        if init || !lines[range.clone()].iter().any(|l| calls(l)) {
+            continue;
+        }
+        let mut env: HashMap<String, StaticValue> = HashMap::default();
+        for li in range {
+            let line = lines[li].split(';').next().unwrap_or("").trim().to_string();
+            if let Some((name, rhs)) = line.split_once(" = ") {
+                let value = if word(&line) {
+                    let value = vector_word(ll, rhs, &values, &layouts);
+                    if let (Some(StaticValue::Int(v)), Some((ty, _))) = (&value, rhs[5..].split_once(',')) {
+                        lines[li] = Cow::Owned(format!("  {name} = or {ty} 0, {v}\n"));   // the same value, and the numbering stays
+                    }
+                    value
+                } else {
+                    eval_static_rhs(rhs, &env, &values)
+                };
+                if let Some(value) = value {
+                    env.insert(name.trim().to_string(), value);
+                }
+            } else if let Some((condition, targets)) = line.strip_prefix("br i1 ").and_then(|rest| rest.split_once(", ")) {
+                if let (true, Some(taken)) = (condition.starts_with('%'), eval_bool_operand(condition, &env, &values)) {
+                    lines[li] = Cow::Owned(format!("  br i1 {taken}, {targets}\n"));
+                    decided = true;
+                }
+            }
+        }
+    }
+    decided.then(|| lines.concat())
 }
 
 pub(crate) fn fold_static_init_struct_fields(ll: &str) -> Option<String> {
