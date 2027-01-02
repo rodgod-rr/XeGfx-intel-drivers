@@ -4,21 +4,32 @@
 // newest picture instead of the next one, and both are over at the same vblank. Outside the kernel: tools/tests/test_xe_drain.sh
 #pragma once
 #include <stdint.h>
-#define XE_DRAIN_FULL   30u             // pictures in a row that found the next one waiting: half a second at 60 Hz
+#define XE_DRAIN_FULL   12u             // pictures in a row that found the next one waiting: 0.2 s at 60 Hz, past most of a window's own animations
 #define XE_DRAIN_WAIT   3000000ull      // ns the next one must have waited to count, and the time kept free before the vblank
-#define XE_DRAIN_GAP    1000000000ull   // ns between two tries; doubles up to the next while the queue fills again soon after
+#define XE_DRAIN_GAP    250000000ull    // ns between two tries; while the queue fills again soon after a skip, four times longer each, up to the next;
+                                        // twice after a try that skipped nothing, which cannot be seen
 #define XE_DRAIN_GAPMAX 4000000000ull   // 8 s left a queue full for 6 s on the G15: a second heavy frame had filled it 0.06 s after it was emptied
 // Shortest refresh it works for, us: 75 Hz. At 120 Hz the pictures that take longer than one refresh fill the queue again every 0.3 to 2 s, each
 // time with a picture shown twice, and the full queue is what hides the others: on the G15, 14.5 ms and 24 late pictures with it, 14.5 and 25 without.
 #define XE_DRAIN_FRAME  13000u
-struct XeDrain { unsigned streak; uint64_t last, gap; };
-// a picture is on the panel; `frame`: the refresh, us, 0 = not known; `waited`: ns since the one after it was queued, 0 = none is
-static inline void xe_drain_shown(XeDrain &d, uint32_t frame, uint64_t waited) { d.streak = frame >= XE_DRAIN_FRAME && waited >= XE_DRAIN_WAIT ? d.streak + 1 : 0; }
+// Nothing new on the panel for this long: the movement ended, and the next one owes nothing to it. A window dragged with the mouse at 4K on the
+// G15 found the queue full at the start of every drag, and the 4 s left by the drag before kept it full to the end: 63 ms from the mouse to the
+// window against 48 with it empty.
+#define XE_DRAIN_REST   100000000ull
+struct XeDrain { unsigned streak; uint64_t last, gap, seen; };
+// a picture is on the panel; `now`: ns; `frame`: the refresh, us, 0 = not known; `waited`: ns since the one after it was queued, 0 = none is
+static inline void xe_drain_shown(XeDrain &d, uint64_t now, uint32_t frame, uint64_t waited)
+{
+    if (now - d.seen > XE_DRAIN_REST) { d.streak = 0; d.last = d.gap = 0; }
+    d.seen = now;
+    d.streak = frame >= XE_DRAIN_FRAME && waited >= XE_DRAIN_WAIT ? d.streak + 1 : 0;
+}
 static inline bool xe_drain_due(const XeDrain &d, uint64_t now) { return d.streak >= XE_DRAIN_FULL && (!d.last || now - d.last >= d.gap); }
 static inline void xe_drain_tried(XeDrain &d, uint64_t now, bool skipped)
 {
     const bool soon = d.last && now - d.last < 2 * d.gap;
-    d.gap = !d.gap || (skipped && !soon) ? XE_DRAIN_GAP : d.gap >= XE_DRAIN_GAPMAX / 2 ? XE_DRAIN_GAPMAX : d.gap * 2;
+    const uint64_t next = d.gap * (skipped ? 4 : 2);
+    d.gap = !d.gap || (skipped && !soon) ? XE_DRAIN_GAP : next > XE_DRAIN_GAPMAX ? XE_DRAIN_GAPMAX : next;
     d.last = now; d.streak = 0;
 }
 // us until a picture handed over now lands: the start of the next vblank. 0 = the counters make no sense

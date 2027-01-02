@@ -19,6 +19,8 @@ broken "no look at the line and the clock after the GPU" 'return end && end <= n
 broken "the line looked at but not the clock" ' && d.ns() - t0 < (uint64_t)left * 1000;' '; (void)t0;'
 broken "the GPU not waited for" 'if (!d.ready(xe_drain_wait(now))) return false;' 'd.ready(0);'
 broken "a try at every full queue" 'd.gap = !d.gap || (skipped && !soon) ? XE_DRAIN_GAP' 'd.gap = skipped || !soon || soon ? 1'
+broken "the pause kept from one movement to the next" 'd.last = d.gap = 0;' '(void)0;'
+broken "half a second of full queue before the first try" 'XE_DRAIN_FULL   12u' 'XE_DRAIN_FULL   30u'
 broken "a try at the first full picture" 'd.streak >= XE_DRAIN_FULL' 'd.streak >= 1'
 broken "a pause of up to 8 s between tries" 'XE_DRAIN_GAPMAX 4000000000ull' 'XE_DRAIN_GAPMAX 8000000000ull'
 broken "every refresh rate allowed" 'frame >= XE_DRAIN_FRAME && ' 'frame > 0 && '

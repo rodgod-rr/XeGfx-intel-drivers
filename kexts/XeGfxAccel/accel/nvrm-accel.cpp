@@ -2583,7 +2583,7 @@ static void nvXeDrainShown(void)
     IOLockLock(gXePanelLock);
     const uint64_t ns = nvXeDrainNext(gXeSwap.pipe, gXeSwap.turn, nullptr, nullptr);
     IOLockUnlock(gXePanelLock);
-    xe_drain_shown(gXeDrain, (uint32_t)((uint64_t)((vt >> 16) + 1) * gXeLineNs / 1000), ns);
+    xe_drain_shown(gXeDrain, nvXeNowNs(), (uint32_t)((uint64_t)((vt >> 16) + 1) * gXeLineNs / 1000), ns);
     if (gXeDrain.streak) OSAddAtomic64(1, &gCntXeDrainFull);
 }
 // performTransaction, for the frame shown before its turn: is it still what the plane reads? Armed again to find out: refused while a mode
