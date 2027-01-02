@@ -59,4 +59,6 @@ git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-fixes-20261226.patch
 git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-full-scalar-halves.patch"
 # um programa de calculo que so le poucos registradores recebe so esses (frente 2, 31/12: preenchimento e copia do MoltenVK em dobro)
 git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-compute-registers.patch"
+# WindowServer e Chromium em 4K (frente 2, 31/12 e 01/01): tabela lida uma vez por thread, so com XEGFX_FLAT_UNIFORM, que o plugin poe; cor calculada em 16 bits escrita em 16 (XEGFX_HALF_COLOR=0 desliga)
+git -C "$S/xe-userland/mesa" apply "$R/package/patches/mesa-half-colour-and-flat-tables.patch"
 echo FIM

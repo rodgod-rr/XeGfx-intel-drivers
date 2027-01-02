@@ -1,0 +1,192 @@
+--- a/src/intel/compiler/brw/brw_compile_fs.cpp
++++ b/src/intel/compiler/brw/brw_compile_fs.cpp
+@@ -1511,6 +1511,11 @@
+ 
+    } else {
+       bool simd16_failed = false;
++      /* XeGfx: with its tables read once per thread a long shader with branches
++       * fits SIMD32, and the estimate below takes it. It measures 35 to 70%
++       * slower than SIMD16 on Gfx12.2: such shaders stay SIMD16, as before.
++       */
++      bool simd16_branches = false;
+ 
+       if (min_dispatch_width <= 16 && max_dispatch_width >= 16 &&
+           (max_dispatch_width == 16 || INTEL_SIMD_FORCE(16) ||
+@@ -1538,13 +1543,15 @@
+             throughput = MAX2(throughput, perf.throughput);
+             has_spilled = v16->spilled_any_registers;
+             allow_spilling = false;
++            simd16_branches = v16->cfg->num_blocks > 1;
+          }
+       }
+ 
+       if (max_dispatch_width == 32 &&
+           (INTEL_SIMD_FORCE(32) ||
+            (!has_spilled && !beyond_threshold[2] &&
+-            !simd16_failed && INTEL_SIMD(FS, 32)))) {
++            !simd16_failed && INTEL_SIMD(FS, 32) &&
++            !(simd16_branches && compiler->single_polygon_threads)))) {
+          assert(!prog_data->base.ray_queries);
+ 
+          /* Try a SIMD32 compile */
+--- a/src/intel/compiler/brw/brw_compiler.c
++++ b/src/intel/compiler/brw/brw_compiler.c
+@@ -270,6 +270,9 @@
+    insert_u64_bit(&config, compiler->lower_dpas);
+    bits++;
+    insert_u64_bit(&config, compiler->merge_constant_tables);
++   insert_u64_bit(&config, compiler->single_polygon_threads);
++   bits++;
++   insert_u64_bit(&config, compiler->half_color_writes);
+    bits++;
+    insert_u64_bit(&config, compiler->full_scalar_halves);
+    bits++;
+--- a/src/intel/compiler/brw/brw_compiler.h
++++ b/src/intel/compiler/brw/brw_compiler.h
+@@ -89,6 +89,19 @@
+    bool merge_constant_tables;
+ 
+    /**
++    * XeGfx: a colour the shader computed in half floats is written in half
++    * floats (rt_write_half_color, Gfx12.0).
++    */
++   bool half_color_writes;
++
++   /**
++    * XeGfx: a flat input is the same for a whole pixel shader thread. Always so
++    * without the multipolygon dispatch, which Gfx12.x only uses when
++    * INTEL_SIMD_DEBUG asks for it.
++    */
++   bool single_polygon_threads;
++
++   /**
+     * XeGfx: write a uniform 16-bit half as a whole register, so that copy propagation can remove it.
+     */
+    bool full_scalar_halves;
+--- a/src/intel/compiler/brw/brw_from_nir.cpp
++++ b/src/intel/compiler/brw/brw_from_nir.cpp
+@@ -3617,6 +3617,59 @@
+            nir_scalar_as_uint(a) == nir_scalar_as_uint(b));
+ }
+ 
++/* XeGfx: Metal shaders compute their colour in half floats and it was widened only to be written. A render target write
++ * takes half floats as they are, 4 registers instead of 8 for 16 pixels, and nothing is rounded: the widening was exact.
++ * "The half precision Render Target Write messages have data payloads that can pack a full SIMD16 payload into 1 register
++ * instead of two" (PRM vol. 7), descriptor bit 30.
++ */
++static brw_reg
++rt_write_half_color(nir_to_brw_state &ntb, const brw_builder &bld,
++                    nir_intrinsic_instr *instr)
++{
++   const struct brw_fs_prog_data *fs_prog_data = brw_fs_prog_data(ntb.s.prog_data);
++
++   if (!ntb.s.compiler->half_color_writes || ntb.devinfo->verx10 != 120 || bld.dispatch_width() < 16 ||
++       ntb.s.key->use_efficient_64bit ||
++       nir_intrinsic_target(instr) != 0 || !nir_src_is_undef(instr->src[2]) ||
++       (!nir_src_is_undef(instr->src[4]) && fs_prog_data->uses_omask) ||
++       !nir_src_is_undef(instr->src[5]) || !nir_src_is_undef(instr->src[6]) ||
++       instr->src[1].ssa->num_components != 4 || instr->src[1].ssa->bit_size != 32)
++      return brw_reg();
++
++   nir_scalar half[4];
++   uint16_t imm[4];
++   unsigned widened = 0;
++   for (unsigned c = 0; c < 4; c++) {
++      const nir_scalar s = nir_scalar_resolved(instr->src[1].ssa, c);
++      half[c] = nir_scalar();
++      if (nir_scalar_is_const(s)) {
++         const float f = nir_scalar_as_float(s);
++         imm[c] = _mesa_float_to_half(f);
++         if (_mesa_half_to_float(imm[c]) != f)   /* also refuses a NaN */
++            return brw_reg();
++      } else if (nir_scalar_is_alu(s) && nir_scalar_alu_op(s) == nir_op_f2f32) {
++         half[c] = nir_scalar_chase_alu_src(s, 0);
++         if (half[c].def->bit_size != 16)
++            return brw_reg();
++         widened++;
++      } else {
++         return brw_reg();
++      }
++   }
++   if (!widened)
++      return brw_reg();
++
++   const brw_reg color = bld.vgrf(BRW_TYPE_HF, 4);
++   for (unsigned c = 0; c < 4; c++) {
++      if (half[c].def)
++         bld.MOV(offset(color, bld, c),
++                 retype(get_nir_src(ntb, nir_src_for_ssa(half[c].def), half[c].comp), BRW_TYPE_HF));
++      else
++         bld.MOV(offset(color, bld, c), retype(brw_imm_uw(imm[c]), BRW_TYPE_HF));
++   }
++   return color;
++}
++
+ static void
+ brw_from_nir_emit_fs_intrinsic(nir_to_brw_state &ntb,
+                          nir_intrinsic_instr *instr)
+@@ -4075,7 +4128,9 @@
+             bld.emit_uniformize(get_nir_src(ntb, instr->src[0], 0));
+       }
+ 
+-      sources[FB_WRITE_LOGICAL_SRC_COLOR0] = get_nir_src(ntb, instr->src[1], -1);
++      sources[FB_WRITE_LOGICAL_SRC_COLOR0] = rt_write_half_color(ntb, bld, instr);
++      if (sources[FB_WRITE_LOGICAL_SRC_COLOR0].file == BAD_FILE)
++         sources[FB_WRITE_LOGICAL_SRC_COLOR0] = get_nir_src(ntb, instr->src[1], -1);
+       if (!nir_src_is_undef(instr->src[2]))
+           sources[FB_WRITE_LOGICAL_SRC_COLOR1] = get_nir_src(ntb, instr->src[2], -1);
+ 
+--- a/src/intel/compiler/brw/brw_lower_logical_sends.cpp
++++ b/src/intel/compiler/brw/brw_lower_logical_sends.cpp
+@@ -445,6 +445,30 @@
+ 
+    payload_header_size = length;
+ 
++   /* XeGfx: a colour in half floats, see rt_write_half_color() */
++   if (color0.type == BRW_TYPE_HF) {
++      assert(length == 0 && bld.dispatch_width() == 16 && components == 4);
++      const brw_reg h = retype(brw_allocate_vgrf_units(*bld.shader, 4), BRW_TYPE_HF);
++      for (unsigned i = 0; i < 4; i++)
++         bld.MOV(byte_offset(h, REG_SIZE * i), offset(color0, bld, i));
++      brw_send_inst *send = brw_transform_inst_to_send(bld, write);
++      send->sfid = GEN_SFID_RENDER_CACHE;
++      send->src[SEND_SRC_PAYLOAD1] = retype(h, BRW_TYPE_UD);
++      send->src[SEND_SRC_PAYLOAD2] = brw_reg();
++      send->mlen = 4;
++      send->ex_mlen = 0;
++      send->header_size = 0;
++      send->check_tdr = true;
++      send->has_side_effects = true;
++      send->desc = (send->group / 16) << 11 | 1u << 30 |
++         brw_fb_write_desc(devinfo, target, brw_fb_write_msg_control(send, prog_data), last_rt, 0) |
++         (prog_data->coarse_pixel_dispatch ? (1 << 18) : 0);
++      send->ex_desc = target << 12 | null_rt << 20;
++      send->src[SEND_SRC_DESC] = brw_imm_ud(0);
++      send->src[SEND_SRC_EX_DESC] = brw_imm_ud(0);
++      return;
++   }
++
+    setup_color_payload(bld, &sources[length], color0, components);
+    length += 4;
+ 
+--- a/src/intel/vulkan/anv_physical_device.c
++++ b/src/intel/vulkan/anv_physical_device.c
+@@ -3264,9 +3264,18 @@
+    {
+       const char *merge = os_get_option("XEGFX_CONST_TABLES");
+       device->compiler->merge_constant_tables = merge && merge[0] == '1';
++      const char *flat = os_get_option("XEGFX_FLAT_UNIFORM");
++      if (flat && flat[0] == '1' && device->info.ver == 12 &&
++          !(intel_simd & DEBUG_FS_SIMD2X8)) {
++         device->compiler->single_polygon_threads = true;
++         device->compiler->nir_options[MESA_SHADER_FRAGMENT].divergence_analysis_options |=
++            nir_divergence_single_prim_per_subgroup;
++      }
+       /* on unless asked otherwise */
+       const char *halves = os_get_option("XEGFX_FULL_SCALAR_HF");
+       device->compiler->full_scalar_halves = !halves || halves[0] != '0';
++      const char *half_color = os_get_option("XEGFX_HALF_COLOR");
++      device->compiler->half_color_writes = !half_color || half_color[0] != '0';
+       const char *light = os_get_option("XEGFX_LIGHT_BARRIERS");
+       anv_xegfx_light_barriers = light && light[0] == '1';
+    }
