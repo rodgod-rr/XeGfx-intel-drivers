@@ -8,7 +8,7 @@
 cd "$(dirname "$0")/../.." || exit 1
 K=${KEXT:-kexts/XeGfxIntelFB}; S=tools/tests/host/fbsim; T=$(mktemp -d "${TMPDIR:-/tmp}/xifbsim.XXXXXX") || exit 1; trap 'rm -rf "$T"' EXIT
 # macOS's kernel headers, empty: kernel.h has what the kext uses of them
-for h in IOKit/{IOBufferMemoryDescriptor,IODeviceTreeSupport,IOLib,IOLocks,IORegistryEntry,IOService}.h IOKit/acpi/IOACPIPlatformDevice.h IOKit/ndrvsupport/IONDRVFramebuffer.h IOKit/pci/IOPCIDevice.h \
+for h in IOKit/{IOBufferMemoryDescriptor,IODeviceTreeSupport,IOLib,IOLocks,IORegistryEntry,IOService}.h IOKit/acpi/IOACPIPlatformDevice.h IOKit/ndrvsupport/IONDRVFramebuffer.h IOKit/graphics/IOFramebuffer.h IOKit/{IOWorkLoop,IOMessage,IOTimerEventSource}.h IOKit/pci/IOPCIDevice.h \
          kern/{clock,thread_call}.h libkern/c++/{OSData,OSString}.h libkern/libkern.h mach/kmod.h pexpert/pexpert.h; do
     mkdir -p "$T/inc/$(dirname "$h")"; echo '#pragma once' > "$T/inc/$h"
 done

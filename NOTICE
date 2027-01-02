@@ -24,6 +24,8 @@ BSD-2. Each folder keeps the licence of the code it came from:
 
   shim/, harness/, tools/, kext/, docs/      BSD 2-Clause (LICENSE)
   kexts/XeGfxIntelFB/                        BSD 2-Clause, written for XeGfx
+  kexts/XeGfxIntelFB/xefb_hdmi_native.h      PolyForm Noncommercial 1.0.0
+                                             (file-specific exception; NullMoth)
   xkpi/                                      per file, see xkpi/NOTICE.md
                                              (MIT, BSD-2, PolyForm Noncommercial
                                              for the NullMoth dma-buf files)

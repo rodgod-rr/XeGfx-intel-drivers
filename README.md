@@ -123,6 +123,7 @@ Do not run `spindump` or `stackshot` while the driver is loaded: they have panic
 | `xegfxmux=1` | **beta, needs more testing:** moves the built-in panel of a laptop with a display mux to the NVIDIA GPU and back while macOS runs (off by default; tested on one laptop; `xegfx-mux nvidia`, `intel`, `status`, see [INSTALL](docs/INSTALL.md); needs the two NullMoth kexts that come in the zip, `instalar.sh mux`, and `nvfbmuxpanel=1 nvrmmux=1 nvrmacpibl=1`) |
 | `xegfxboost=0` | turns off a step that is on by default since 0.3.1 (up to 0.3.0 it needs `xegfxboost=1`): the GPU's minimum clock goes up while the desktop's frames are late, and down 200 ms after the last one. Smoother window animations; a load late for more than 10 s, such as a video, does not keep it up |
 | `xegfxpm=0` | does not take the GPU down before a sleep and bring it up after it, as versions up to 0.3.0 did unless `xegfxpm=1` was set. `2` also puts its PCI function in D3 |
+| `xeintelfbhdmi=1` | **experimental, Dell Inspiron 5510 board only:** requires `xegfxboot=1 -xegfxnoflip xegfxpm=0` explicitly, no active mux or `-xefbsleep`; default off. The reviewed staged framebuffer/accelerator contribution does not automatically activate at boot; display sleep takes HDMI offline until a restart. Hotplug/audio, resume, and other boards are outside this draft. |
 | `xeintelfbhidpi=1` | HiDPI modes, off by default: sharper, but heavy for small GPUs |
 | `xegfxagdc_fbcapex=0` | colour profile, Night Shift and gamma back on the GPU; try it if colours look wrong |
 | `xegfxvideo=0` | turns off the Intel video decoders and encoders |
@@ -200,7 +201,7 @@ metal2vulkan, Intel GuC/HuC firmware.
 Free, with the source code included. It cannot be sold or used commercially.
 
 - Own code: BSD 2-Clause ([LICENSE](LICENSE)).
-- Metal plugin, accelerator and AGDC kexts: **PolyForm Noncommercial 1.0.0** (NullMoth), so the driver as a whole cannot be used commercially.
+- Metal plugin, accelerator and AGDC kexts: **PolyForm Noncommercial 1.0.0** (NullMoth), so the driver as a whole cannot be used commercially. The file-specific exception `kexts/XeGfxIntelFB/xefb_hdmi_native.h` retains the same license and notice.
 - `translator/`: LGPL-3.0-or-later, from metal2vulkan.
 - Mesa, libdrm, drm-kmod, LinuxKPI: their own licenses. Intel firmware: Intel's redistribution license.
 
