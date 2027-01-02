@@ -24,7 +24,7 @@ private let cpuKnown: [(String, Level, Loc)] = [
     ("i9-13900H", .reported, Loc("há relato de uso", "reported by a user")), ("i7-12700F", .reported, Loc("há relato de uso", "reported by a user")),
     ("i5-1235U", .reported, Loc("há relato de uso", "reported by a user")), ("i7-1265U", .reported, Loc("há relato de uso", "reported by a user")),
     ("i5-12450H", .reported, Loc("há relato de uso", "reported by a user")), ("i5-12500H", .reported, Loc("há relato de uso", "reported by a user")),
-    ("i5-13420H", .reported, Loc("há relato de uso", "reported by a user")), ("i7-12700H", .reported, Loc("há relato de uso", "reported by a user")),
+    ("i5-13420H", .reported, Loc("há relato de uso", "reported by a user")),
     ("i5-1335U", .reported, Loc("há relato de uso", "reported by a user")), ("358H", .reported, Loc("há relato de uso", "reported by a user"))]
 let knownArgs = ["xegfx", "-xegfx", "xeintelfb", "-xeintelfb", "-xefb", "hc", "-hc", "nv", "-nvrm", "-nvoff", "-nvkms", "amfi", "ctrsmt", "-wegnoegpu", "ipc_control_port_options"]
 
