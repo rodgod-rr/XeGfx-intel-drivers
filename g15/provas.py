@@ -91,10 +91,10 @@ DESENHOS = [(['out/alinha4'], r'^OK'), (['out/amostras'], r'\b0 com erro'), (['o
            [(['out/pontos', a, b], r'errados +0 +ok') for a, b in (('ref', '4'), ('sujo', '4'), ('pc', '8'), ('pr', '4'), ('ambos', '16'))]
 def desenhos(**amb):
     ruins = []
-    for cmd, certo in DESENHOS + ([] if amb else [(['out/mpsgraph-matriz'], 'all right'), (['out/solta-superficie'], 'failed 0'), (['out/pagina-solta', '20'], r'^ok'), (['out/dois-processos'], 'errados na tela 0 de')]):
+    for cmd, certo in DESENHOS + ([] if amb else [(['out/mpsgraph-matriz'], 'all right'), (['out/solta-superficie'], 'failed 0'), (['out/pagina-solta', '20'], r'^ok'), (['out/copia-pixel', 'certo'], r'\b22 of 22 '), (['out/dois-processos'], 'errados na tela 0 de')]):
         t, c = roda(cmd, 60, **amb)
         if c or (certo and not re.search(certo, t, re.M)) or (not certo and re.search(r'wrong|bad|fail', t, re.I)): ruins.append(' '.join(cmd)); print(f'--- {ruins[-1]} (saiu com {c})\n' + '\n'.join(t.strip().split('\n')[-4:]))
-    return ruins, len(DESENHOS) + (0 if amb else 4)
+    return ruins, len(DESENHOS) + (0 if amb else 5)
 def video(d):
     sys_v = roda(['git', 'log', '-1', '--format=%h', '--', 'video'])[0].strip() + ('-novo' if roda(['git', 'status', '--porcelain', 'video'])[0].strip() else ''); b = f'{RAIZ}/out/provas/bin-{sys_v}'
     if sys_v.endswith('-novo') or not os.path.exists(b + '/pronto'):
@@ -116,6 +116,10 @@ def video(d):
     # a chave so nesta prova: no xe-live de fabrica ela vem desligada, e ai quem recusa e o macOS (-12902)
     passo('baixa latencia', ['out/enc-baixa-latencia'], r'H\.264 baixa latencia, exige hardware +erro +0 +codificador org\.xegfx\S+ +quadros 10', XEVT_LOWLAT='1')
     passo('baixa latencia desligada', ['out/enc-baixa-latencia'], r'H\.264 baixa latencia, exige hardware +erro +-12902', XEVT_LOWLAT='0')
+    # issue 66: dois videos ao mesmo tempo no mesmo programa, e um que comeca entre duas imagens-chave
+    roda([b + '/h264ref', 'gen', d + '/c.h264', d + '/c.nv12', '40', '960', '540'], 90); roda([b + '/h264mov', d + '/c.h264', d + '/c.mov'])
+    for n, o in (('dois H.264 juntos', 'c'), ('H.264 e HEVC juntos', 'b')): passo(n, [b + '/xevtpair', 'pair', d + '/a.mov', f'{d}/{o}.mov', '10'], r'hardware yes, 20 sessions, 0 with', **P)
+    passo('comeco no meio', [b + '/xevtpair', 'middle', d + '/a.mov', '3', '20'], r'hardware yes, 18 samples, 0 pictures, 18 errors', **P)
     ruins = [n for n, c in r if not c]; return not ruins, f'{len(r) - len(ruins)} de {len(r)}' + (': falhou ' + ', '.join(ruins) if ruins else '')
 RELATOS = ('/Library/Logs/DiagnosticReports', os.path.expanduser('~/Library/Logs/DiagnosticReports'))
 def caidos(desde):
