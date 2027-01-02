@@ -682,8 +682,6 @@ public:
         it->release();
     }
     void armHeadlessCheck() {
-        int off = 0;
-        if (PE_parse_boot_argn("-nvaccelnoheadless", &off, sizeof off)) { ALOG("headless check: off (-nvaccelnoheadless)"); return; }
         fHeadlessCall = thread_call_allocate(&NVAccel::headlessCheck, this);
         if (!fHeadlessCall) { ALOG("headless check: thread_call_allocate FAILED -- a GPU with no display stays hidden from Metal"); return; }
         fHeadlessWaited = 0;

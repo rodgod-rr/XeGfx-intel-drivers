@@ -119,12 +119,7 @@ Do not run `spindump` or `stackshot` while the driver is loaded: they have panic
 | `xegfxflippause=0` | on a fast panel set to a slower rate (120 Hz at 60 or 48), polls for each frame as up to 0.3.1 instead of sleeping until it is shown; `debug.xeaccel_iop_xe_flip_pause` until the next start |
 | `-xegfxnochunk` | allocates GPU object pages one at a time, as before 0.1.3 |
 | `xegfxagdc_scaled=0` | macOS copies the whole screen once more per frame in every resolution but the panel's own, as up to 0.3.0; try it if the picture is wrong only there |
-| `-xegfxnoaging` | the GPU's queue as up to 0.3.0: behind heavy programs an ordinary one can wait 2 s (`debug.xegfx_aging`) |
-| `-xegfxnovmstretch`, `-xegfxnovmkpages` | memory of new pictures taken page by page, and nothing kept for their lists, as up to 0.3.0 (`debug.xegfx_vm_stretch`, `debug.xegfx_vm_kpages`) |
-| `-xegfxnovmguard` | allows the contiguous memory search inside a frame again, as in 0.1.3 to 0.1.5 (can freeze the screen when memory is nearly full) |
-| `-xegfxvmguard` | larger store of ready pages, by the memory (64 to 256 MB) |
 | `-xegfxvtd` | starts even when VT-d translates the iGPU's memory addresses, which XeGfx does not support (it stops and says so in the log) |
-| `-xegfxfixedpool` | the store of ready pages stays at its boot size instead of growing with a large desktop |
 | `xegfxmux=1` | **beta, needs more testing:** moves the built-in panel of a laptop with a display mux to the NVIDIA GPU and back while macOS runs (off by default; tested on one laptop; `xegfx-mux nvidia`, `intel`, `status`, see [INSTALL](docs/INSTALL.md); needs the two NullMoth kexts that come in the zip, `instalar.sh mux`, and `nvfbmuxpanel=1 nvrmmux=1 nvrmacpibl=1`) |
 | `xegfxboost=0` | turns off a step that is on by default since 0.3.1 (up to 0.3.0 it needs `xegfxboost=1`): the GPU's minimum clock goes up while the desktop's frames are late, and down 200 ms after the last one. Smoother window animations; a load late for more than 10 s, such as a video, does not keep it up |
 | `xegfxpm=0` | does not take the GPU down before a sleep and bring it up after it, as versions up to 0.3.0 did unless `xegfxpm=1` was set. `2` also puts its PCI function in D3 |

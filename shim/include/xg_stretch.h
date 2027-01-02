@@ -1,5 +1,5 @@
 /*
- * Pages of a GEM object in stretches (debug.xegfx_vm_stretch, on by default; -xegfxnovmstretch). The pages of a new
+ * Pages of a GEM object in stretches (debug.xegfx_vm_stretch, on by default). The pages of a new
  * object already come from the store 16 at a time (xg_vm_alloc_chunk), but i915 then asked for them, and gave them back,
  * one by one: per page an object lock, a tree walk and a busy round on the way in, and on the way out the lock and the
  * tree of all runs, twice. A 3840x2160 picture has 8100 pages. Here one visit covers what is left of the run the first

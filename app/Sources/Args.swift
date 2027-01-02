@@ -39,8 +39,6 @@ let argList12 = "249881", argInfos: [ArgInfo] = [
         what: Loc("O normal é subir o relógio mínimo da GPU enquanto as janelas estão atrasadas e devolvê-lo 0,2 s depois. Com vídeo na tomada gastou no máximo 0,1 W a mais; na bateria não foi medido.",
                   "Normally the GPU's lowest clock goes up while windows are late and back 0.2 s later. With video on AC it took 0.1 W more at most; not measured on battery."),
         picks: [ArgPick(value: "0", text: Loc("Não subir, como até a 0.3.0", "Do not raise it, as until 0.3.0")), ArgPick(value: "1", text: Loc("Subir: já é o normal", "Raise it: already the normal"))]),
-    ArgInfo(id: "vmguard", use: .speed, args: ["-xegfxvmguard"], title: Loc("Reserva maior de memória para a GPU", "Larger memory reserve for the GPU"),
-        what: Loc("Deixa de 64 a 256 MB prontos para janelas novas, conforme a memória do Mac. Sem ele são 64 MB. Essa memória fica ocupada o tempo todo.", "Keeps 64 to 256 MB ready for new windows, by the Mac's memory. Without it, 64 MB. That memory is taken all the time.")),
     // display
     ArgInfo(id: "aux", use: .display, args: ["xeintelfbaux=1"], title: Loc("Brilho em tela OLED", "Brightness on an OLED panel"),
         what: Loc("Para painéis que recebem o brilho pelo cabo da tela, como a maioria dos OLED. Ligue se a barra de brilho não faz nada.", "For panels that take the brightness over the display cable, as most OLED ones do. Turn it on if the brightness slider does nothing."), beta: true,
@@ -107,10 +105,6 @@ let argList12 = "249881", argInfos: [ArgInfo] = [
     ArgInfo(id: "noscaled", use: .trouble, args: ["xegfxagdc_scaled=0"], title: Loc("Cópia extra nas resoluções reduzidas", "Extra copy in scaled resolutions"),
         what: Loc("Tente se a imagem só aparece errada fora da resolução do painel. O macOS volta a copiar a tela inteira mais uma vez por quadro, como até a 0.3.0. Gasta mais.",
                   "Try it if the picture is wrong only at resolutions other than the panel's own. macOS copies the whole screen once more per frame again, as until 0.3.0. It takes more power.")),
-    ArgInfo(id: "noaging", use: .trouble, args: ["-xegfxnoaging"], title: Loc("Fila da GPU como antes", "GPU queue as before"),
-        what: Loc("Volta à regra da 0.3.0: com programas pesados na GPU, um programa comum pode esperar 2 s. Só para comparar.", "Goes back to the rule of 0.3.0: with heavy programs on the GPU, an ordinary one can wait 2 s. Only to compare.")),
-    ArgInfo(id: "novmnew", use: .trouble, args: ["-xegfxnovmstretch", "-xegfxnovmkpages"], title: Loc("Memória de imagens como antes", "Picture memory as before"),
-        what: Loc("As imagens novas voltam a pegar a memória página por página, como na 0.3.0. Um pouco mais lento.", "New pictures take their memory page by page again, as in 0.3.0. A little slower.")),
     ArgInfo(id: "nochunk", use: .trouble, args: ["-xegfxnochunk"], title: Loc("Sem reserva de memória", "No memory reserve"), what: Loc("A GPU pede a memória página por página. Mais lento; separa defeito de memória de defeito de desenho.", "The GPU asks for memory page by page. Slower; tells a memory fault from a drawing one.")),
     ArgInfo(id: "vmloose", use: .trouble, args: ["-xegfxvmloose"], title: Loc("Memória em páginas espalhadas", "Memory in scattered pages"),
         what: Loc("A GPU deixa de pedir pedaços contínuos de memória. Para Macs com mais de 48 GB, onde a reserva fica desligada e as janelas são mais lentas.",
@@ -186,7 +180,6 @@ func argWarnings(_ l: [String], cores: Bool = true) -> [Loc] {
     if !some.isEmpty && some.count < muxArgs.count { o.append(Loc("O mux está pela metade: faltam ", "The mux is half set: missing ") + Loc(muxArgs.filter { !l.contains($0) }.joined(separator: " "))) }
     if on("hcmode") && on("hcpower") { o.append(Loc("O modo por bateria e tomada manda; o modo fixo só vale até ele agir.", "The battery and AC mode wins; the fixed mode only counts until it acts.")) }
     if on("nomodes") && on("hidpi") { o.append(Loc("Só com a resolução do firmware, as HiDPI não aparecem.", "With the firmware's resolution only, the HiDPI ones do not show up.")) }
-    if on("nochunk") && on("vmguard") { o.append(Loc("Sem a reserva de memória, a reserva maior não vale.", "Without the memory reserve, the larger one has no effect.")) }
     let hc = l.contains { $0.hasPrefix("hc") || $0.hasPrefix("-hc") }
     if on("hcoff") && l.contains(where: { ($0.hasPrefix("hc") || $0.hasPrefix("-hc")) && $0 != "-hcoff" }) { o.append(Loc("Com o IntelHybridCores desligado, as outras opções dele não valem.", "With IntelHybridCores off, its other options have no effect.")) }
     if hc && !cores { o.append(Loc("Esta EFI não tem o IntelHybridCores: as opções dos núcleos não valem.", "This EFI has no IntelHybridCores: the core options have no effect.")) }

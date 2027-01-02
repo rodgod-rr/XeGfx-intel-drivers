@@ -2886,14 +2886,11 @@ public:
             if (OSData *m = OSData::withBytes(model, (unsigned)strlen(model) + 1)) { provider->setProperty("model", m); m->release(); }
         }
         // System Profiler shows VRAM,totalMB of an Intel PCI device as "VRAM (Dynamic, Max)", else the 15 MB GOP
-        // framebuffer. Same size ANV gives its heap: 3/4 of RAM above 4 GB, half below. xeintelfbvram=<MB> overrides.
+        // framebuffer. Same size ANV gives its heap: 3/4 of RAM above 4 GB, half below.
         if (!provider->getProperty("VRAM,totalMB")) {
-            uint32_t mb = 0;
-            if (!PE_parse_boot_argn("xeintelfbvram", &mb, sizeof mb)) {
-                uint64_t ram = 0; size_t len = sizeof ram;
-                if (!sysctlbyname("hw.memsize", &ram, &len, nullptr, 0) && ram)
-                    mb = (uint32_t)((ram <= (4ull << 30) ? ram / 2 : ram / 4 * 3) >> 20);
-            }
+            uint32_t mb = 0; uint64_t ram = 0; size_t len = sizeof ram;
+            if (!sysctlbyname("hw.memsize", &ram, &len, nullptr, 0) && ram)
+                mb = (uint32_t)((ram <= (4ull << 30) ? ram / 2 : ram / 4 * 3) >> 20);
             if (mb) { provider->setProperty("VRAM,totalMB", (unsigned long long)mb, 32); XIFBLOG("VRAM,totalMB %u", mb); }
         }
         // the guard is for boots that hang: still running 120 s after start clears it. IOGraphics keeps the
@@ -2902,41 +2899,38 @@ public:
         if (!tc) tc = thread_call_allocate([](thread_call_param_t, thread_call_param_t) { xifbGuardClear(); }, nullptr);
         if (tc) { uint64_t dl; clock_interval_to_deadline(120, kSecondScale, &dl); thread_call_enter_delayed(tc, dl); }
         if (IOPCIDevice *pci = OSDynamicCast(IOPCIDevice, provider)) {
-            int off = 0;
-            if (!PE_parse_boot_argn("-xeintelfbnoedid", &off, sizeof off))
-                if (IOMemoryMap *m = pci->mapDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0)) {
-                    gRegs = fR = (volatile uint32_t *)m->getVirtualAddress();
-                    wmLatency(); extFind();
-                    if (xifbReadEdid(fEdid, &fEdidLen)) {
-                        xifbSizeMm(fEdid, fEdidLen, &fMmW, &fMmH);
-                        if (!fExt.port) setProperty("built-in-edid", fEdid, (unsigned)fEdidLen);   // for the other GPU's driver of a laptop with a display mux
-                        XIFBLOG("EDID %d B, maker %02x%02x product %02x%02x, %ux%u mm", fEdidLen, fEdid[8], fEdid[9], fEdid[11],
-                                fEdid[10], fMmW, fMmH);
-                    }
-                    else { fEdidLen = 0; XIFBLOG("EDID: read failed over AUX %05x, the display stays unnamed", gAux); }
-                    XifbStamp s0, s1; uint32_t meas = xifbMeasureHz(&s0, &s1);
-                    bool dtd = false;
-                    uint32_t t[NVK5_TIMING_WORDS] = {};
-                    fHz16 = fEdidLen ? xifbSnapHz(fEdid, fEdidLen, meas, t, &dtd) : meas;
-                    int nopipe = 0;
-                    const bool pipe = !dtd && !PE_parse_boot_argn("-xeintelfbnopipetiming", &nopipe, sizeof nopipe) &&
-                                      xifbTimingFromPipe(meas, t);
-                    if (pipe) XIFBLOG("no EDID timing fits the running mode: timing from transcoder A");
-                    if (dtd || pipe) {
-                        bcopy(t, fT, sizeof fT);
-                        int novbl = 0;
-                        fTimingOk = !PE_parse_boot_argn("-xeintelfbnovbl", &novbl, sizeof novbl) && t[NVK5_T_PCLK] != 0;
-                        if (OSData *rec = OSData::withBytes(t, sizeof t)) { setProperty("NVRMTiming", rec); rec->release(); }
-                        XIFBLOG("timing from %s: %ux%u total %ux%u pixel clock %u", dtd ? "EDID" : "transcoder A", t[NVK5_T_HVIS], t[NVK5_T_VVIS],
-                                t[NVK5_T_HTOT], t[NVK5_T_VTOT], t[NVK5_T_PCLK]);
-                        fClock = xifbRealClock(t[NVK5_T_PCLK], (uint64_t)t[NVK5_T_HTOT] * t[NVK5_T_VTOT], s0, s1); gVblClockHz = (int)fClock;
-                        XIFBLOG("pixel clock measured %u (%d ppm; %u frames in %u us, display clock %u us)%s", fClock, (int)(((int64_t)fClock - t[NVK5_T_PCLK]) * 1000000 / t[NVK5_T_PCLK]),
-                                s1.frame - s0.frame, s1.at - s0.at, s1.clock - s0.clock, gVblClock ? "" : ", not used (xeintelfbvblclock=0)");
-                    }
-                    XIFBLOG("refresh measured %u.%02u Hz, reported %u.%02u Hz", meas >> 16, ((meas & 0xffff) * 100) >> 16,
-                            fHz16 >> 16, ((fHz16 & 0xffff) * 100) >> 16);
-                    fMmio = m;
+            if (IOMemoryMap *m = pci->mapDeviceMemoryWithRegister(kIOPCIConfigBaseAddress0)) {
+                gRegs = fR = (volatile uint32_t *)m->getVirtualAddress();
+                wmLatency(); extFind();
+                if (xifbReadEdid(fEdid, &fEdidLen)) {
+                    xifbSizeMm(fEdid, fEdidLen, &fMmW, &fMmH);
+                    if (!fExt.port) setProperty("built-in-edid", fEdid, (unsigned)fEdidLen);   // for the other GPU's driver of a laptop with a display mux
+                    XIFBLOG("EDID %d B, maker %02x%02x product %02x%02x, %ux%u mm", fEdidLen, fEdid[8], fEdid[9], fEdid[11],
+                            fEdid[10], fMmW, fMmH);
                 }
+                else { fEdidLen = 0; XIFBLOG("EDID: read failed over AUX %05x, the display stays unnamed", gAux); }
+                XifbStamp s0, s1; uint32_t meas = xifbMeasureHz(&s0, &s1);
+                bool dtd = false;
+                uint32_t t[NVK5_TIMING_WORDS] = {};
+                fHz16 = fEdidLen ? xifbSnapHz(fEdid, fEdidLen, meas, t, &dtd) : meas;
+                int nopipe = 0;
+                const bool pipe = !dtd && !PE_parse_boot_argn("-xeintelfbnopipetiming", &nopipe, sizeof nopipe) &&
+                                  xifbTimingFromPipe(meas, t);
+                if (pipe) XIFBLOG("no EDID timing fits the running mode: timing from transcoder A");
+                if (dtd || pipe) {
+                    bcopy(t, fT, sizeof fT);
+                    fTimingOk = t[NVK5_T_PCLK] != 0;
+                    if (OSData *rec = OSData::withBytes(t, sizeof t)) { setProperty("NVRMTiming", rec); rec->release(); }
+                    XIFBLOG("timing from %s: %ux%u total %ux%u pixel clock %u", dtd ? "EDID" : "transcoder A", t[NVK5_T_HVIS], t[NVK5_T_VVIS],
+                            t[NVK5_T_HTOT], t[NVK5_T_VTOT], t[NVK5_T_PCLK]);
+                    fClock = xifbRealClock(t[NVK5_T_PCLK], (uint64_t)t[NVK5_T_HTOT] * t[NVK5_T_VTOT], s0, s1); gVblClockHz = (int)fClock;
+                    XIFBLOG("pixel clock measured %u (%d ppm; %u frames in %u us, display clock %u us)%s", fClock, (int)(((int64_t)fClock - t[NVK5_T_PCLK]) * 1000000 / t[NVK5_T_PCLK]),
+                            s1.frame - s0.frame, s1.at - s0.at, s1.clock - s0.clock, gVblClock ? "" : ", not used (xeintelfbvblclock=0)");
+                }
+                XIFBLOG("refresh measured %u.%02u Hz, reported %u.%02u Hz", meas >> 16, ((meas & 0xffff) * 100) >> 16,
+                        fHz16 >> 16, ((fHz16 & 0xffff) * 100) >> 16);
+                fMmio = m;
+            }
         }
         fCurWanted = curAlloc(); curArm();
         blSetup(OSDynamicCast(IOPCIDevice, provider));

@@ -45,8 +45,8 @@ int main(void) {
 		boot("-xegfxnochunk -xegfxvmloose"); xg_vm_defaults(); is("nochunk vale mais", xg_vm_loose + xg_vm_chunk, 0); }
 	mem = 16 * G;
 	is("0", xg_vm_pool_desk_mb(0, 1080, 16 * G), 0); is("absurdo", xg_vm_pool_desk_mb(1u << 31, 9, 16 * G), 0);
-	boot("-xegfxnovmstretch"); xg_vm_defaults(); is("em blocos, desligado pelo boot-arg", xg_vm_stretch, 0);
-	boot(""); xg_vm_defaults(); is("folhas, por padrao", kpages, 256); boot("-xegfxnovmkpages"); xg_vm_defaults(); is("folhas, desligadas pelo boot-arg", kpages, 0);
+	boot(""); xg_vm_defaults(); is("em blocos, por padrao", xg_vm_stretch, 1);
+	boot(""); xg_vm_defaults(); is("folhas, por padrao", kpages, 256); boot("-xegfxnochunk"); xg_vm_defaults(); is("folhas, nao com -xegfxnochunk", kpages, 0);
 	boot("-xegfxnochunk"); xg_vm_defaults(); is("em blocos, nao com -xegfxnochunk", xg_vm_stretch, 0);
 	boot(""); xg_vm_defaults(); is("em blocos, por padrao", xg_vm_stretch, 1); is("boot", cap, 64); xg_vm_pool_desktop(1920, 1080); is("1080p fica", cap, 64);
 	xg_vm_pool_desktop(3840, 2160); is("vai a 4K", cap, 128); xg_vm_pool_desktop(1920, 1080); is("volta", cap, 64);
@@ -57,8 +57,7 @@ int main(void) {
 	boot(""); xg_vm_pool_desktop(3840, 2160); is("antes do boot nao liga", cap, -1); xg_vm_defaults(); is("e vale depois", cap, 128);
 	boot("-xegfxnochunk"); xg_vm_defaults(); xg_vm_pool_desktop(3840, 2160); is("sem blocos", cap, -1);
 	is("sem blocos, -1", xg_vm_pool_hand(-1), 0); is("sem blocos, nada", cap, -1);
-	boot("-xegfxfixedpool"); xg_vm_defaults(); xg_vm_pool_desktop(3840, 2160); is("fixa", cap, 64);
-	boot("-xegfxvmguard"); xg_vm_defaults(); xg_vm_pool_desktop(3840, 2160); is("pela memoria", cap, 256);
+	boot(""); xg_vm_defaults(); is("por padrao, 64 MB", cap, 64);
 	boot("-xegfxnochunk"); xg_vm_defaults(); is("-xegfxnochunk, bloco", xg_vm_chunk, 0); is("-xegfxnochunk, folhas", kpages, 0);
 	mem = 64 * G; boot(""); xg_vm_defaults(); is("64 GB, bloco", xg_vm_chunk, 0); is("64 GB, em blocos", xg_vm_stretch, 0); is("64 GB, folhas", kpages, 0);
 	xg_vm_pool_desktop(3840, 2160); is("64 GB, sem reserva", cap, -1);

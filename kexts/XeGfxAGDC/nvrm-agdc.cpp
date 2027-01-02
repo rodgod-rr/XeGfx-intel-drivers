@@ -467,7 +467,6 @@ bool NVDAGDCLoader::start(IOService *provider)
 #endif
     if (!IOService::start(provider)) return false;
 #ifdef NMX_XEGFX
-    { int v = 0; if (PE_parse_boot_argn("xegfxagdc_bgra", &v, sizeof v)) nvk5_bgra = v != 0; }
     { int v = 0; if (PE_parse_boot_argn("xegfxagdc_scaled", &v, sizeof v)) gAgdcScaled = v != 0; }
     { int v = 0; if (PE_parse_boot_argn("xegfxagdc_fbcapex", &v, sizeof v)) gAgdcFbcapex = v & 7; }   // <wtl> 0: off </wtl>
 #endif

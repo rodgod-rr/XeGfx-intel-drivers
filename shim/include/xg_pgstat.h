@@ -67,14 +67,14 @@ xg_pgstat_add(int k, unsigned long long t0, unsigned long long pages)
 /* pages per object page chunk (debug.xegfx_vm_chunk; 0 or 1 = one IOKit allocation per page, the old way) */
 extern int xg_vm_chunk;
 /*
- * debug.xegfx_vm_guard (on by default; -xegfxnovmguard or 0 = off): with the pool on, a caller that finds it empty takes single pages and
+ * debug.xegfx_vm_guard (on by default; 0 = off): with the pool on, a caller that finds it empty takes single pages and
  * never searches for contiguous memory, and the pool thread refills from 3/4 of the cap instead of half. With memory
  * nearly full that search held WindowServer's execbuf for seconds (G15, 16 GB, 15.7 s without a frame).
  */
 extern int xg_vm_guard;
-/* debug.xegfx_hold_block (on by default; -xegfxnoholdblock or 0 = off): user pages held in batches (xg_hold.h) */
+/* debug.xegfx_hold_block (on by default; 0 = off): user pages held in batches (xg_hold.h) */
 extern int xg_vm_hold_block;
-/* debug.xegfx_vm_stretch (on by default; -xegfxnovmstretch or 0 = off): i915 takes and gives back an object's pages a run at
+/* debug.xegfx_vm_stretch (on by default; 0 = off): i915 takes and gives back an object's pages a run at
  * a time (xg_stretch.h) */
 extern int xg_vm_stretch;
 /* the kernel's own mappings of pages the shim did not allocate (xg_vm_phys_to_kva): now, made, given back, found over new memory, of no run */
@@ -88,7 +88,7 @@ int xg_vm_loose_set(int on);
 extern int xg_vm_trace;
 extern unsigned long xg_vm_trace_seen, xg_vm_trace_bad, xg_vm_trace_pages;
 int xg_vm_trace_set(int on);
-/* debug.xegfx_vm_kpages (256 by default; -xegfxnovmkpages = 0): freed single pages of kernel memory kept for the next caller */
+/* debug.xegfx_vm_kpages (256 by default; 0 = off): freed single pages of kernel memory kept for the next caller */
 extern int xg_vm_kpages;
 int xg_vm_kpages_set(int n);
 struct vm_page;
@@ -102,7 +102,7 @@ xg_vm_pool_low(unsigned long cap, int guard)
 {
 	return (guard ? cap - cap / 4 : cap / 2);
 }
-/* pool size with -xegfxvmguard: 1/64 of the memory, 64 to 256 MB */
+/* the most the pool grows to with a large desktop: 1/64 of the memory, 64 to 256 MB */
 static inline int
 xg_vm_pool_auto_mb(unsigned long long mem)
 {
@@ -127,13 +127,12 @@ xg_vm_pool_desk_mb(unsigned long long w, unsigned long long h, unsigned long lon
 }
 /* zeroed chunk pool (debug.xegfx_vm_pool, MB; 0 = off): set the cap, read the state */
 int xg_vm_pool_set(int mb);
-/* the size by hand, which then stays; -1 = follow the desktop again (the default, off with -xegfxfixedpool) */
+/* the size by hand, which then stays; -1 = follow the desktop again (the default) */
 int xg_vm_pool_hand(int mb);
 /* the desktop's size now: the pool grows for a large one and goes back to the boot size after it */
 void xg_vm_pool_desktop(unsigned int w, unsigned int h);
 void xg_vm_pool_info(int *mb, unsigned long *clean, unsigned long *dirty);
-/* boot defaults: chunk 16 and pool 64 MB, both off with the boot-arg -xegfxnochunk (start stage 1);
- * -xegfxnovmstretch turns xg_vm_stretch off; -xegfxnovmkpages xg_vm_kpages off; -xegfxnovmguard leaves xg_vm_guard off; -xegfxvmguard sizes the pool by the memory */
+/* boot defaults: chunk 16 and pool 64 MB, both off with the boot-arg -xegfxnochunk (start stage 1). */
 void xg_vm_defaults(void);
 int xg_vm_x_boot_flag(const char *name);
 

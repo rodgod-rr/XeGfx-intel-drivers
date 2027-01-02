@@ -148,12 +148,7 @@ cd /Library/XeGfx-G15/logs && D=$(ls -d 2* | tail -2 | head -1) && zip ~/Desktop
 | `xegfxflippause=0` | 高刷新率面板设为较低刷新率时（120 Hz 设为 60 或 48），像 0.3.1 及更早版本那样轮询每一帧，而不是睡眠等待其显示；`debug.xeaccel_iop_xe_flip_pause` 在下次启动前有效 |
 | `xegfxagdc_scaled=0` | 在非面板原生分辨率下，macOS 每帧多复制一次整个屏幕，与 0.3.0 及更早版本相同；仅在这些分辨率下画面异常时可试此项 |
 | `xegfxrevive=<0-100>` | 驱动已放弃的 GPU 在十分钟内最多重新启动几次（默认 3；0 = 从不）；`debug.xegfx_revive` |
-| `-xegfxnoaging` | GPU 队列与 0.3.0 及更早版本相同：排在繁重程序之后的普通程序可能等待 2 秒（`debug.xegfx_aging`） |
-| `-xegfxnovmstretch`、`-xegfxnovmkpages` | 新图像的内存逐页获取，且不为其页表保留内存，与 0.3.0 及更早版本相同（`debug.xegfx_vm_stretch`、`debug.xegfx_vm_kpages`） |
 | `-xegfxnochunk` | 逐页处理 GPU 对象页，不使用清零预留区（0.1.3）；`debug.xegfx_vm_chunk`、`debug.xegfx_vm_pool`。内存超过 48 GB 时这是默认行为 |
-| `-xegfxvmguard` | 按内存大小使用更大的就绪页储备（64 到 256 MB） |
-| `-xegfxnovmguard` | 重新允许在一帧之内搜索连续内存，如 0.1.3 到 0.1.5（内存几乎用满时可能卡住屏幕） |
-| `-xegfxfixedpool` | 就绪页储备保持启动时的大小，不随大桌面增长 |
 | `-xegfxvmloose` | 16 页的块可来自内存任何位置，不请求连续内存；内存超过 48 GB 时也适用。仅用于测试；`debug.xegfx_vm_loose` |
 | `-xegfxvmtrace` | 归还的图像内存保留 10 秒，之后对它的写入会记入日志（`LATE WRITE`）。仅用于测试 issue 32；`debug.xegfx_vm_trace` |
 | `-xegfxchunk` | 内存超过 48 GB 时也使用 16 页的块；因 issue 32 的 panic，默认在这种机器上关闭。仅用于测试 |

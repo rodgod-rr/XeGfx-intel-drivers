@@ -1348,39 +1348,19 @@ void
 xg_vm_defaults(void)
 {
 	const bool off = xg_vm_chunk_off();
-	int mb = 64;
+	const int mb = 64;
 
 	if (xg_vm_x_boot_flag("-xegfxvmtrace"))
 		(void)xg_vm_trace_set(1);
 
-	if (xg_vm_x_boot_flag("-xegfxnoholdblock")) {
-		atomic_store_rel_int(&xg_vm_hold_block, 0);
-		printf("xegfx: vm: -xegfxnoholdblock: user pages held one by one\n");
-	}
-	/* on by default since 0.3.1 (it needed -xegfxvmstretch in our test builds, which now changes nothing); not without the chunks, which is the plainest way */
-	if (xg_vm_x_boot_flag("-xegfxnovmstretch")) {
-		atomic_store_rel_int(&xg_vm_stretch, 0);
-		printf("xegfx: vm: -xegfxnovmstretch: the pages of an object one by one\n");
-	} else
-		atomic_store_rel_int(&xg_vm_stretch, !off);
-	if (xg_vm_x_boot_flag("-xegfxnovmkpages")) {
-		(void)xg_vm_kpages_set(0);
-		printf("xegfx: vm: -xegfxnovmkpages: freed kernel pages not kept\n");
-	} else
-		(void)xg_vm_kpages_set(off ? 0 : 256);
+	/* on since 0.3.1; not without the chunks, which is the plainest way. Each can be turned off while running (debug.xegfx_vm_*) */
+	atomic_store_rel_int(&xg_vm_stretch, !off);
+	(void)xg_vm_kpages_set(off ? 0 : 256);
 	if (off)
 		return;
 	atomic_store_rel_int(&xg_vm_chunk, 16);
-	if (xg_vm_x_boot_flag("-xegfxnovmguard")) {
-		printf("xegfx: vm: -xegfxnovmguard: contiguous search in the frame allowed\n");
-	} else {
-		atomic_store_rel_int(&xg_vm_guard, 1);
-		if (xg_vm_x_boot_flag("-xegfxvmguard"))
-			mb = xg_vm_pool_auto_mb(xg_vm_x_memsize());
-		printf("xegfx: vm: no contiguous search in the frame, pool %d MB\n", mb);
-	}
-	if (xg_vm_x_boot_flag("-xegfxfixedpool"))
-		atomic_store_int(&xg_pool_byhand, mb + 1);
+	atomic_store_rel_int(&xg_vm_guard, 1);
+	printf("xegfx: vm: no contiguous search in the frame, pool %d MB\n", mb);
 	atomic_store_int(&xg_pool_base, mb);
 	if (xg_vm_pool_follow() != 0)
 		printf("xegfx: vm: page chunk pool did not start\n");

@@ -13,7 +13,7 @@
 extern "C" {
 #endif
 
-/* debug.xegfx_aging (on by default; -xegfxnoaging or 0 = off): time without service; 0 = the age of the request, as before */
+/* debug.xegfx_aging (on by default; 0 = off): time without service; 0 = the age of the request, as before */
 extern int xg_aging_fair;
 /* requests that went up a band, and looks at an old request whose context was being served and stayed where it was */
 extern unsigned long long xg_aging_raised, xg_aging_spared;
